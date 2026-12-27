@@ -138,6 +138,12 @@
 //! the wish for that.** What the computer still has is then in the rows of "nothing", so the next meeting asks
 //! again, and until one succeeds the bot has its folder there.
 //!
+//! **When the two have a bot in different folders**, which is in different generations, the rows of the bot do not
+//! hold. One that is `Changing` to the generation after the service's is on a move that the service knows
+//! nothing of, and is taken back. Any other is stopped, after a `keep` where the computer stops none without it,
+//! with a line on the standard error: an old copy of the store or of the computer's records came back, and the
+//! bot would work where the owner does not see it. Nothing of it is deleted.
+//!
 //! ## Edited, paused, resumed and removed
 //!
 //! What only the service holds changes in the one transaction of the command: a name, a job, a role, a look,
@@ -147,7 +153,7 @@
 //! 1. The service writes the change, with the command. A bot has one at a time: another that needs the
 //!    computer is `busy` meanwhile, and `computerUnreachable` while the last one is being taken back.
 //! 2. It asks the computer for the part that can be undone, for up to the same 20 seconds: to change what the
-//!    bot may publish, or, for a removal, to stop the bot.
+//!    bot may publish, to have it in another folder, or, for a removal, to stop it.
 //! 3. It writes the change, its events and the answer in one transaction. **This is the moment it happened.**
 //! 4. It tells the computer that this is for good: to keep the change, or to let the bot go.
 //!
@@ -169,9 +175,28 @@
 //! What waited for it is dropped, its open requests end as `taskCancelled`, and nothing its engine reports is
 //! taken any more. Its name is free, and its id is never used again. Its folder stays where it is.
 //!
-//! What the two have is compared by the bot's id alone. The generation goes with every question, and every bot
-//! is in its first, because none moves to another folder yet. No test holds what happens when the two have
-//! another one each: the slice that changes a bot's folder (slice 9 of the bots from the app) is to hold it.
+//! ## Another folder
+//!
+//! An `editBot` with a `folder` has the bot begin again there: it knows no word that was said before, in its own
+//! conversation or in a channel. The generation of a bot counts its folders from 1. It goes with every question
+//! to the computer, which keeps what the bot remembers by it, and to the engine ([`engine::AppBot`]). The
+//! computer is asked for the next one ([`computer::Computer::go_to`]), and takes back by the one before. The
+//! folder is chosen by the rules of a new bot, and all of the edit is made or nothing of it. To choose the
+//! folder it has is no move, and takes nothing from the bot.
+//!
+//! It is refused as `botWorking` while the bot is at a turn. One that begins after that look is cut, and is no
+//! reason to refuse any more: the bot is in its new folder by then. **Nothing is delivered from step 1 on**, until
+//! the bot is there or back. In the transaction of step 3 the service also:
+//!
+//! - ends what the bot asked and what it was writing, and drops what the owner allowed there;
+//! - counts all that was said in its channels as heard, and takes it out of the messages that wait for the bot;
+//! - leaves the notice of a folder that existed, as for a new bot. A bot with 20 of them is refused first, as
+//!   `noticesFull`;
+//! - writes [`Body::Moved`](engine::Body::Moved), which goes to the engine before anything else: what that
+//!   had taken and the bot did not answer goes on in the new folder.
+//!
+//! The conversation stays to be read, and so do the old folder and all that is in it. A paused bot goes too, and
+//! stays paused.
 //!
 //! No frame and no line of this service holds a folder's real path. The computer gives the one from the
 //! owner's home on, and an answer with another is no answer. A real path without its first `/` looks the same
@@ -187,15 +212,13 @@
 //! elsewhere by the next start. Only on the way to the page there is none, because one refuses the start.
 //!
 //! **What the state lists.** An [`Ability`](client_contract::Ability) is there when the computer says that it
-//! can and this service does its part: `makeBots`, and `existingFolders`, `asksFirst`, `editBots`, `pauseBots`
-//! and `removeBots` with it. Whether a
+//! can and this service does its part: `makeBots`, and `existingFolders`, `asksFirst`, `editBots`, `pauseBots`,
+//! `removeBots` and `changeFolder` with it. Whether a
 //! bot asks first is for the engine to hold, which hears it before the bot's first message
 //! ([`Engine::runs`](engine::Engine::runs)). `channels` and `spaces` ask nothing of the computer, and come with
 //! `makeBots` all the same: without it no bot can be put in another space. What a channel takes of an engine is
-//! in [`Engine::deliver`](engine::Engine::deliver). The others are not there:
-//!
-//! - `publishOnItsOwn`: the rule has no effect on the computer yet.
-//! - `changeFolder`: an `editBot` with a `folder` is `notOffered`.
+//! in [`Engine::deliver`](engine::Engine::deliver). `publishOnItsOwn` is not there: the rule has no effect on the
+//! computer yet.
 //!
 //! `foldbots-central` has no computer to ask ([`computer::OutOfReach`]), and neither has a program whose
 //! `prepare` names no node service ([`Prepared::node`]), as when that one's file takes no bots from the app. The

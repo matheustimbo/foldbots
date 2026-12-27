@@ -6,7 +6,8 @@
 //! `Node::stop`, `Node::keep`, `Node::take_back`, `Node::change` and `Node::forget`, each a `match` on the state of the bot's record, and
 //! `Node::record`, which refuses another generation and a bot that is not there. `Node::undo` writes that the
 //! bot is being undone before `Node::away` removes it, so one that `StillRuns` or `Stays` is `Undoing` from
-//! then on. A change there is a change here.
+//! then on. A change there is a change here, and one with another folder is asked as the generation after, and
+//! taken back as the one before.
 
 use super::client::SECRET;
 use super::soon;
@@ -30,6 +31,7 @@ pub enum Question {
     TakeBack(BotId),
     Stop(BotId),
     Change(BotId),
+    GoTo(BotId),
     Forget(BotId),
 }
 
@@ -123,7 +125,7 @@ pub struct Resident {
     /// What it publishes by itself, once a change is kept or before.
     pub publishes: Option<Publishes>,
     /// What it goes back to when a change is taken back.
-    pub before: Option<Publishes>,
+    pub before: Option<Box<Resident>>,
     /// What it was made with. None compares with one the test put there by hand.
     pub with: Option<(FolderChoice, Publishes)>,
 }
@@ -161,6 +163,7 @@ impl Tower {
             Ability::PauseBots,
             Ability::RemoveBots,
             Ability::AsksFirst,
+            Ability::ChangeFolder,
         ])
     }
 
@@ -359,31 +362,9 @@ impl Tower {
             return Err(why);
         }
         if !has.bots.contains_key(&id) {
-            let refused = |problem, bot| Err(NotMade::Folder { problem, bot });
-            let (folder, own) = match &make.folder {
-                FolderChoice::Fresh(fresh) => {
-                    let first = format!("FoldBots/{}", fresh.name.0);
-                    let next = (2..).map(|n| format!("{first}-{n}"));
-                    let free = std::iter::once(first.clone())
-                        .chain(next)
-                        .find(|folder| !has.folders.contains(folder));
-                    (free.expect("one is free"), true)
-                }
-                FolderChoice::Make(MakeFolder { path }) if has.folders.contains(&path.0) => {
-                    return refused(FolderProblem::Exists, None);
-                }
-                FolderChoice::Make(MakeFolder { path }) => (path.0.clone(), true),
-                FolderChoice::Use(UseFolder { path }) => (path.0.clone(), false),
-                FolderChoice::Unknown(_) => return refused(FolderProblem::CannotWork, None),
-            };
-            let by = has.bots.values().find(|bot| bot.folder == folder);
-            if let Some(by) = by.map(|bot| bot.at.bot.clone()) {
-                return refused(FolderProblem::TakenByBot, Some(by));
-            }
-            if !own && !has.folders.contains(&folder) {
-                return refused(FolderProblem::Missing, None);
-            }
-            has.folders.insert(folder.clone());
+            let (folder, own) = has
+                .place(&make.folder)
+                .map_err(|(problem, bot)| NotMade::Folder { problem, bot })?;
             has.bots
                 .insert(id.clone(), Resident::new(make, folder, own));
         }
@@ -410,11 +391,11 @@ impl Tower {
         })
     }
 
-    fn settle<E: Send + 'static>(
+    fn settle<T: Send + 'static, E: Send + 'static>(
         &self,
         question: Question,
-        does: impl FnOnce(&mut Has) -> Result<(), E> + Send + 'static,
-    ) -> Asked<'_, Result<(), E>> {
+        does: impl FnOnce(&mut Has) -> Result<T, E> + Send + 'static,
+    ) -> Asked<'_, Result<T, E>> {
         Box::pin(async move {
             if !self.is_near() {
                 return Err(Away);
@@ -544,7 +525,10 @@ impl Computer for Tower {
         self.settle(Question::Keep(at.bot.clone()), move |has| {
             let bot = has.record(&at)?;
             match bot.state {
-                State::Held | State::Changing | State::Kept => bot.state = State::Kept,
+                State::Held | State::Changing | State::Kept => {
+                    bot.state = State::Kept;
+                    bot.before = None;
+                }
                 State::Leaving | State::Undoing => return Err(Cannot),
             }
             Ok(())
@@ -554,6 +538,19 @@ impl Computer for Tower {
     fn take_back(&self, at: BotAt) -> Asked<'_, Result<(), Cannot>> {
         self.settle(Question::TakeBack(at.bot.clone()), move |has| {
             if !has.bots.contains_key(&at.bot.0) {
+                return Ok(());
+            }
+            let there = has.bots.get_mut(&at.bot.0).ok_or(Cannot)?;
+            if there.state == State::Changing && !there.no_way_back {
+                // By what it goes back to, also when that is another generation.
+                let before = there.before.take_if(|before| before.at == at);
+                let before = before.or_else(|| (there.at == at).then(|| there.clone().into()));
+                let before = *before.ok_or(Cannot)?;
+                let gone = std::mem::replace(there, before);
+                there.state = State::Kept;
+                if gone.own && gone.folder != there.folder {
+                    has.folders.remove(&gone.folder);
+                }
                 return Ok(());
             }
             let bot = has.record(&at)?;
@@ -571,11 +568,7 @@ impl Computer for Tower {
                     has.bots.remove(&at.bot.0);
                 }
                 State::Leaving if bot.forgetting => return Err(Cannot),
-                State::Changing if bot.no_way_back => return Err(Cannot),
-                State::Changing => {
-                    bot.state = State::Kept;
-                    bot.publishes = bot.before.take();
-                }
+                State::Changing => return Err(Cannot),
                 // One that is kept stays, and the answer is the same as when it goes.
                 State::Kept | State::Leaving => bot.state = State::Kept,
             }
@@ -602,13 +595,49 @@ impl Computer for Tower {
             let bot = has.record(&at).map_err(|Cannot| NotChanged::Cannot)?;
             match bot.state {
                 State::Kept => {
-                    bot.before = bot.publishes.replace(publishes);
+                    bot.before = Some(bot.clone().into());
+                    bot.publishes = Some(publishes);
                     bot.state = State::Changing;
                 }
                 State::Changing if bot.publishes == Some(publishes) => {}
                 _ => return Err(NotChanged::Cannot),
             }
             Ok(())
+        })
+    }
+
+    fn go_to(&self, to: Make) -> Asked<'_, Result<Made, NotChanged>> {
+        self.settle(Question::GoTo(to.at.bot.clone()), move |has| {
+            if let Some(why) = has.refuses_change.take() {
+                return Err(why);
+            }
+            let id = &to.at.bot.0;
+            let there = has.bots.get(id).ok_or(NotChanged::Cannot)?.clone();
+            let with = Some((to.folder.clone(), to.publishes.clone()));
+            let folder = if there.at == to.at {
+                let is_so = matches!(there.state, State::Kept | State::Changing);
+                if !is_so || there.with != with {
+                    return Err(NotChanged::Cannot);
+                }
+                there.folder
+            } else {
+                if there.state != State::Kept || there.at.generation + 1 != to.at.generation {
+                    return Err(NotChanged::Cannot);
+                }
+                let (folder, own) = has
+                    .place(&to.folder)
+                    .map_err(|(problem, bot)| NotChanged::Folder { problem, bot })?;
+                let gone = Resident {
+                    state: State::Changing,
+                    before: Some(there.into()),
+                    ..Resident::new(&to, folder.clone(), own)
+                };
+                has.bots.insert(id.clone(), gone);
+                folder
+            };
+            Ok(Made {
+                folder: FolderPath(has.says_folder.clone().unwrap_or(folder)),
+            })
         })
     }
 
@@ -627,6 +656,40 @@ impl Computer for Tower {
 }
 
 impl Has {
+    /// Finds the folder of a choice, makes it, and gives whether it is new. One a bot may go back to is taken too.
+    fn place(
+        &mut self,
+        choice: &FolderChoice,
+    ) -> Result<(String, bool), (FolderProblem, Option<BotId>)> {
+        let (folder, own) = match choice {
+            FolderChoice::Fresh(fresh) => {
+                let first = format!("FoldBots/{}", fresh.name.0);
+                let next = (2..).map(|n| format!("{first}-{n}"));
+                let free = std::iter::once(first.clone())
+                    .chain(next)
+                    .find(|folder| !self.folders.contains(folder));
+                (free.expect("one is free"), true)
+            }
+            FolderChoice::Make(MakeFolder { path }) if self.folders.contains(&path.0) => {
+                return Err((FolderProblem::Exists, None));
+            }
+            FolderChoice::Make(MakeFolder { path }) => (path.0.clone(), true),
+            FolderChoice::Use(UseFolder { path }) => (path.0.clone(), false),
+            FolderChoice::Unknown(_) => return Err((FolderProblem::CannotWork, None)),
+        };
+        let before = |bot: &Resident| bot.before.as_ref().map(|before| before.folder.clone());
+        let mut bots = self.bots.values();
+        let by = bots.find(|bot| bot.folder == folder || before(bot).as_ref() == Some(&folder));
+        if let Some(by) = by {
+            return Err((FolderProblem::TakenByBot, Some(by.at.bot.clone())));
+        }
+        if !own && !self.folders.contains(&folder) {
+            return Err((FolderProblem::Missing, None));
+        }
+        self.folders.insert(folder.clone());
+        Ok((folder, own))
+    }
+
     /// The bot, if a step may go on from it.
     fn record(&mut self, at: &BotAt) -> Result<&mut Resident, Cannot> {
         let bot = self.bots.get_mut(&at.bot.0).ok_or(Cannot)?;

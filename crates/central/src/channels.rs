@@ -4,7 +4,7 @@
 use crate::changing::end_requests;
 use crate::commands::{accepted, rejected};
 use crate::core::News;
-use crate::engine::{Body, Said, Shared};
+use crate::engine::{Body, Said, Seat, Shared};
 use crate::making;
 use crate::names;
 use crate::reports;
@@ -205,6 +205,39 @@ fn seat(tx: &Tx<'_>, channel: &ChannelId, bots: &[BotId]) -> Sql<()> {
         )?;
     }
     Ok(())
+}
+
+/// The bot starts over in every channel it is in: it hears nothing of what was said there until now. Gives the
+/// channels, and those it left without its engine having been told.
+pub(crate) fn start_over(tx: &Tx<'_>, bot: &BotId) -> Sql<(Vec<Seat>, Vec<ChannelId>)> {
+    let now = "UPDATE channel_bots SET came =
+                 (SELECT coalesce(max(ord), 0) FROM messages
+                  WHERE messages.channel_id = channel_bots.channel_id)
+               WHERE bot_id = ?1";
+    tx.sql.execute(now, [&bot.0])?;
+    // What waits for it was written before too, and stays without what the others had said.
+    let waiting = "UPDATE deliveries SET body = json_set(body,
+                     '$.Message.shared.others', json('[]'), '$.Message.shared.cut', json('false'))
+                   WHERE bot_id = ?1 AND json_type(body, '$.Message.shared') = 'object'";
+    tx.sql.execute(waiting, [&bot.0])?;
+    let left = "DELETE FROM deliveries WHERE bot_id = ?1 AND json_type(body, '$.Left') IS NOT NULL
+                RETURNING json_extract(body, '$.Left.channel')";
+    let left = tx
+        .sql
+        .prepare(left)?
+        .query_map([&bot.0], |r| Ok(ChannelId(r.get(0)?)))?
+        .collect::<Sql<_>>()?;
+    let seats = "SELECT channel_id, name FROM channels JOIN channel_bots USING (channel_id)
+                 WHERE bot_id = ?1 ORDER BY channels.ord";
+    let read = |r: &rusqlite::Row<'_>| {
+        Ok(Seat {
+            channel: ChannelId(r.get(0)?),
+            name: r.get(1)?,
+        })
+    };
+    let mut seats = tx.sql.prepare(seats)?;
+    let seats = seats.query_map([&bot.0], read)?.collect::<Sql<_>>()?;
+    Ok((seats, left))
 }
 
 /// Takes a bot out of a channel: what it asked and wrote there ends, and what waited for it there is dropped.

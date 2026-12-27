@@ -1093,10 +1093,11 @@ fn next_delivery(store: &Store, bot: &BotId, held: &Held) -> rusqlite::Result<Op
         .query_row(
             &format!(
                 "SELECT id, body FROM deliveries JOIN bots USING (bot_id)
-                 WHERE bot_id = ?1 AND NOT paused
+                 WHERE bot_id = ?1 AND NOT paused AND NOT {}
                    AND coalesce({OF_CHANNEL}, '') NOT IN (SELECT value FROM json_each(?2))
                    AND (NOT ?3 OR json_type(body, '$.Answer') IS NOT NULL)
                  ORDER BY {}, id LIMIT 1",
+                changing::IS_ON_ITS_WAY,
                 changing::ORDER
             ),
             params![bot.0, json(&channels)?, held.resumed],

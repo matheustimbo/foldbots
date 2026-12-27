@@ -4,6 +4,7 @@
 //! ```text
 //! node/bots/<id>.json                      the bot's record
 //! bots/<id>/g<generation>/{private,state,exit}   its own places
+//! old/<id>-g<generation>/git               the git history of one that was removed or went elsewhere
 //! ```
 //!
 //! A record is written whole to a new file, flushed, and renamed. It is there before anything else
@@ -12,11 +13,17 @@
 //! which the next start removes. A power cut keeps that order too: the places are gone from the disk
 //! before the record goes. Places with no record all the same are told at the start, and no new bot
 //! comes up on them.
+//!
+//! A bot that goes to another folder gets places of the next generation. Those of another one than its record
+//! names are what it left behind: that they are there is all that says so, and they go once no session of
+//! them runs ([`Records::left_behind`]). The memory goes at once. The git history may hold commits nobody else
+//! has, so it is first moved to `old`, by one rename, where it stays for [`OLD_FOR`]. No bot sees it there.
 
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use broker::GitMode;
 use launch::settings::Private;
@@ -30,6 +37,9 @@ const FORMAT: u64 = 1;
 
 /// The most bytes of a record whose folders are looked for though it is not read.
 const RECORD_MAX: u64 = 64 * 1024;
+
+/// How long the git history of a bot stays once the bot is gone from it.
+pub const OLD_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub use node_protocol::Publishes;
 
@@ -105,6 +115,25 @@ impl Record {
             state: State::Held,
         }
     }
+
+    /// What the bot was, when it is on its way to another folder.
+    pub(crate) fn moves_from(&self) -> Option<&Setting> {
+        match &self.state {
+            State::Changing { before } if before.generation != self.now.generation => Some(before),
+            _ => None,
+        }
+    }
+
+    /// Whether the folder and the places it names were not for good yet, and may not be there.
+    pub(crate) fn is_new(&self) -> bool {
+        self.state == State::Held || self.moves_from().is_some()
+    }
+
+    /// Whether the places of `generation` are none of the bot's any more.
+    fn left(&self, generation: u32) -> bool {
+        let before = self.moves_from().map(|before| before.generation);
+        generation != self.now.generation && Some(generation) != before
+    }
 }
 
 /// The folders of `home`.
@@ -112,13 +141,14 @@ pub(crate) struct Records {
     app: App,
     records: PathBuf,
     places: PathBuf,
+    old: PathBuf,
 }
 
 impl Records {
     /// Makes the folders of `app`'s home that are missing.
     pub(crate) fn open(app: App) -> Result<Records, String> {
         let home = app.home.path();
-        let (node, places) = (home.join("node"), home.join("bots"));
+        let (node, places, old) = (home.join("node"), home.join("bots"), home.join("old"));
         let records = node.join("bots");
         for folder in [&node, &records, &places] {
             make(folder)?;
@@ -127,6 +157,7 @@ impl Records {
             app,
             records,
             places,
+            old,
         })
     }
 
@@ -246,25 +277,135 @@ impl Records {
         Ok(())
     }
 
+    /// The generations `bot` has places of.
+    pub(crate) fn generations(&self, bot: &str) -> Result<Vec<u32>, String> {
+        let at = self.places.join(bot);
+        let fail = |e: std::io::Error| format!("cannot read {}: {e}", at.display());
+        let entries = match std::fs::read_dir(&at) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries.map_err(fail)?,
+        };
+        let mut all = Vec::new();
+        for entry in entries {
+            let name = entry.map_err(fail)?.file_name();
+            let number = name.to_str().and_then(|name| name.strip_prefix('g'));
+            all.extend(number.and_then(|number| number.parse::<u32>().ok()));
+        }
+        all.sort_unstable();
+        Ok(all)
+    }
+
+    /// The generations whose places the bot of `record` left behind.
+    pub(crate) fn left_behind(&self, record: &Record) -> Result<Vec<u32>, String> {
+        let mut all = self.generations(&record.bot)?;
+        all.retain(|generation| record.left(*generation));
+        Ok(all)
+    }
+
     /// What removes the places of `bot`, whatever it left in them. They are gone from the disk when it
     /// ends, so a power cut later does not bring them back without their record. How long it takes is
-    /// up to what the bot left there, so it needs nothing of the node.
+    /// up to what the bot left there, so it needs nothing of the node. The git history of one that
+    /// `was_for_good` is kept aside.
     pub(crate) fn removal(
         &self,
         bot: &str,
+        was_for_good: bool,
     ) -> impl FnOnce() -> Result<(), String> + Send + 'static {
-        let (places, steps) = (self.places.clone(), self.app.steps.clone());
-        let at = places.join(bot);
-        move || match launch::asks::remove_tree(&at) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(format!("cannot remove {}: {e}", at.display()))
-            }
-            _ => {
+        let (places, old, steps) = (
+            self.places.clone(),
+            self.old.clone(),
+            self.app.steps.clone(),
+        );
+        let generations = match was_for_good {
+            true => self.generations(bot),
+            false => Ok(Vec::new()),
+        };
+        let bot = bot.to_owned();
+        move || {
+            for generation in generations? {
+                keep_history(&places, &old, &bot, generation)?;
                 steps.done();
-                flush(&places)
             }
+            remove(&places.join(bot), &places)?;
+            steps.done();
+            Ok(())
         }
     }
+
+    /// [`Records::removal`] of the places of one generation, for a bot that stays.
+    pub(crate) fn shedding(
+        &self,
+        bot: &str,
+        generation: u32,
+    ) -> impl FnOnce() -> Result<(), String> + Send + 'static {
+        let (places, old) = (self.places.clone(), self.old.clone());
+        let (all, own) = (self.places.join(bot), self.app.own(bot, generation));
+        let (bot, steps) = (bot.to_owned(), self.app.steps.clone());
+        move || {
+            keep_history(&places, &old, &bot, generation)?;
+            steps.done();
+            remove(&own, &all)?;
+            steps.done();
+            Ok(())
+        }
+    }
+
+    /// A git history that was kept for [`OLD_FOR`] at `now`.
+    pub(crate) fn outlived(&self, now: SystemTime) -> Option<PathBuf> {
+        let entries = std::fs::read_dir(&self.old).ok()?;
+        entries.flatten().map(|entry| entry.path()).find(|path| {
+            let kept = std::fs::symlink_metadata(path).and_then(|at| at.modified());
+            let age = kept.ok().and_then(|kept| now.duration_since(kept).ok());
+            age.is_some_and(|age| age >= OLD_FOR)
+        })
+    }
+
+    /// What removes `path`, one that [`Records::outlived`] gave.
+    pub(crate) fn throwing_out(
+        &self,
+        path: PathBuf,
+    ) -> impl FnOnce() -> Result<(), String> + Send + 'static {
+        let old = self.old.clone();
+        move || remove(&path, &old)
+    }
+}
+
+/// Removes the folder `at` of `holder`, if it is there, and waits until that is on the disk.
+fn remove(at: &Path, holder: &Path) -> Result<(), String> {
+    match launch::asks::remove_tree(at) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("cannot remove {}: {e}", at.display()))
+        }
+        _ => flush(holder),
+    }
+}
+
+/// Moves the git history that `bot` has in `generation` into `old`, if it has one. No session of it runs.
+/// When it was moved counts from the change of the folder made for it there.
+fn keep_history(places: &Path, old: &Path, bot: &str, generation: u32) -> Result<(), String> {
+    let private = places.join(bot).join(format!("g{generation}/private"));
+    let git = Private::at(&private).git();
+    // What is no folder is no history, and goes with the rest.
+    if !std::fs::symlink_metadata(&git).is_ok_and(|at| at.is_dir()) {
+        return Ok(());
+    }
+    let fail = |e: std::io::Error| format!("cannot keep {} aside: {e}", git.display());
+    // A folder that its own user may not write is not to be moved.
+    std::fs::set_permissions(&git, PermissionsExt::from_mode(0o700)).map_err(fail)?;
+    make(old)?;
+    let name = format!("{bot}-g{generation}");
+    let mut names = (1..).map(|n| match n {
+        1 => old.join(&name),
+        n => old.join(format!("{name}-{n}")),
+    });
+    // One that a kill left empty will do.
+    let to = names.find(|at| std::fs::symlink_metadata(at.join("git")).is_err());
+    let to = to.ok_or_else(|| "no name is left".to_owned())?;
+    make(&to)?;
+    flush(old)?;
+    std::fs::rename(&git, to.join("git")).map_err(fail)?;
+    flush(&to)?;
+    flush(&private)
 }
 
 /// Waits until what was made or removed in `folder` is on the disk.

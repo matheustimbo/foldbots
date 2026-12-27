@@ -39,13 +39,19 @@
 //! bot comes up again also when the look failed ([`AppBots::linked_so_far`]).
 //!
 //! A folder the node made for a bot goes when its making is taken back, if it is empty.
+//!
+//! **A bot goes to another folder** by a change that names the generation it is to be in, one more than the
+//! one it has. The new folder is judged as a new bot's while the bot still runs. Its record then says both
+//! settings, and both folders are the bot's until `keep` or `take back`. It starts in places of its own, with
+//! no memory, and those of before stay as they were. `take back` names the generation it goes back to. After
+//! `keep`, what it left behind goes by itself ([`Node::go_on`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, TryLockError};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use node_protocol::{Choice, FORBIDDEN_MAX, FolderProblem, Placed};
 use tokio::task::JoinHandle;
@@ -167,8 +173,6 @@ pub enum No {
     ForbidFirst,
     /// The folder it was to work in will not do.
     Folder(Unfit),
-    /// A bot's folder cannot change yet.
-    NoNewFolder,
     /// The forbidden pair: it is on the owner's login and would publish by itself.
     LoginMayNotPublish,
     /// What it was before the change is the forbidden pair now. [`Node::keep`] is the way out.
@@ -212,7 +216,6 @@ impl std::fmt::Display for No {
             No::ForbidFirst => {
                 "the service that asks for bots has not said yet which folders are its own"
             }
-            No::NoNewFolder => "the folder of a bot cannot be changed yet",
             No::LoginMayNotPublish => {
                 "it is set for the owner's Claude login and to publish by itself: it could publish \
                  the login's access token with no one looking. It may ask always, or ask before it \
@@ -261,6 +264,17 @@ pub(crate) struct AppBots {
     to_start: Vec<String>,
     /// The bot that comes up beside the node, one at a time.
     coming: Option<Coming>,
+    /// What a bot left behind and is being removed beside the node, one at a time.
+    sweep: Option<Sweep>,
+    /// Why something left behind stays, as it was told.
+    told_stays: BTreeSet<String>,
+}
+
+/// The removal of what a bot left behind. It goes on when nobody waits for it.
+struct Sweep {
+    /// `None` when it is a history whose time is over.
+    bot: Option<String>,
+    task: Removal,
 }
 
 /// A bot that waited and is being started, on a task of its own. Dropped, the start ends where it is, as
@@ -303,13 +317,15 @@ impl Drop for Coming {
     }
 }
 
-/// What a removal ends with, and the lock that let no session start meanwhile.
-type Removal = JoinHandle<(Result<(), String>, Option<File>)>;
+/// What a removal ends with, and the locks that let no session start meanwhile.
+type Removal = JoinHandle<(Result<(), String>, Vec<File>)>;
 
 struct Known {
     record: Result<Record, String>,
     /// Its places, once they are apart from the others'.
     claim: Option<Claim>,
+    /// Those it comes from, until they are gone: another bot does not get their folder before.
+    before: Option<Claim>,
     /// The folder it works in, as it was judged last.
     fit: Option<Fit>,
     /// The folders a record that is not read names.
@@ -335,6 +351,7 @@ impl Known {
         Known {
             record,
             claim: None,
+            before: None,
             fit: None,
             names: Vec::new(),
             why,
@@ -342,6 +359,13 @@ impl Known {
             unsettled: None,
             removal: None,
         }
+    }
+}
+
+impl Known {
+    /// The places that are its own: those it works in, and those it comes from.
+    fn claims(&self) -> impl Iterator<Item = &Claim> {
+        self.claim.iter().chain(&self.before)
     }
 }
 
@@ -461,10 +485,14 @@ impl AppBots {
         for (bot, record) in &known {
             // What never ran wrote nothing where it was to work.
             let ran = record.as_ref().ok().filter(|r| records.may_have_run(r));
-            let folder = ran.map(|r| Path::new(&r.now.folder));
-            if let Some(found) = config.in_reach(records.app(), bot, folder)? {
-                let why = way_out(&records, bot, &found);
-                return Err(one_line(why.chars()));
+            let now = ran.map(|r| Path::new(&r.now.folder));
+            let before = ran.and_then(Record::moves_from);
+            let before = before.map(|before| Path::new(&before.folder));
+            for folder in [now].into_iter().chain(before.map(Some)) {
+                if let Some(found) = config.in_reach(records.app(), bot, folder)? {
+                    let why = way_out(&records, bot, &found);
+                    return Err(one_line(why.chars()));
+                }
             }
         }
         let mut order: Vec<String> = known.keys().cloned().collect();
@@ -496,10 +524,14 @@ impl AppBots {
             went_on_with: String::new(),
             to_start: Vec::new(),
             coming: None,
+            sweep: None,
+            told_stays: BTreeSet::new(),
         };
         for id in order {
             let claim = bots.claim(config, &id);
+            let before = bots.claim_before(config, &id);
             let known = bots.known.get_mut(&id).expect("listed above");
+            known.before = before;
             match &known.record {
                 Err(why) => refused.push(refusal(config, &id, why.clone())),
                 Ok(record) => {
@@ -516,12 +548,30 @@ impl AppBots {
 
     /// The places of `bot`, apart from every other's. None for one that has none of its own.
     fn claim(&self, config: &Config, bot: &str) -> Option<Result<Claim, String>> {
-        let Setting {
-            generation, folder, ..
-        } = &self.known.get(bot)?.record.as_ref().ok()?.now;
+        let now = &self.record_of(bot)?.now;
+        self.claim_as(config, bot, now)
+    }
+
+    /// The places `bot` comes from, when it is on its way to another folder.
+    fn claim_before(&self, config: &Config, bot: &str) -> Option<Claim> {
+        let before = self.record_of(bot)?.moves_from()?;
+        self.claim_as(config, bot, before)?.ok()
+    }
+
+    fn claim_as(
+        &self,
+        config: &Config,
+        bot: &str,
+        setting: &Setting,
+    ) -> Option<Result<Claim, String>> {
         let others = self.others(bot);
-        let folder = Path::new(folder);
-        (!config.names(bot)).then(|| config.claim(self.app(), bot, *generation, folder, &others))
+        let (generation, folder) = (setting.generation, Path::new(&setting.folder));
+        (!config.names(bot)).then(|| config.claim(self.app(), bot, generation, folder, &others))
+    }
+
+    /// The record of `bot`, when it is one the node reads.
+    fn record_of(&self, bot: &str) -> Option<&Record> {
+        self.known.get(bot)?.record.as_ref().ok()
     }
 
     /// What there is to know of the home's links, and no word of a bot's in it.
@@ -535,7 +585,7 @@ impl AppBots {
     fn written_by_bots(&self, config: &Config) -> Vec<PathBuf> {
         // What a record that is not read names is not among them: it only forbids, and would hide a link of
         // the owner's own.
-        let claimed = self.known.values().filter_map(|known| known.claim.as_ref());
+        let claimed = self.known.values().flat_map(Known::claims);
         let taken = claimed.map(|claim| claim.folder().to_owned()).collect();
         config.written_by_bots(self.app(), taken)
     }
@@ -547,20 +597,14 @@ impl AppBots {
         self.linked = Arc::new(Ok(self.links.so_far()));
     }
 
-    /// Whether `bot` was made and is not kept yet.
-    fn is_held(&self, bot: &str) -> bool {
-        let known = self.known.get(bot);
-        let record = known.and_then(|known| known.record.as_ref().ok());
-        record.is_some_and(|record| record.state == State::Held)
+    /// Whether `bot` was made, or put in its folder, and is not kept there yet.
+    fn is_new(&self, bot: &str) -> bool {
+        self.record_of(bot).is_some_and(Record::is_new)
     }
 
     /// Whether the node made the folder of `bot` itself, right in `FoldBots`.
     fn made_in_foldbots(&self, bot: &str) -> bool {
-        let record = self
-            .known
-            .get(bot)
-            .and_then(|known| known.record.as_ref().ok());
-        record.is_some_and(|record| {
+        self.record_of(bot).is_some_and(|record| {
             let path = self.app().relative(&record.now.folder);
             record.now.made && path.is_some_and(|path| in_foldbots(&path))
         })
@@ -614,7 +658,7 @@ impl AppBots {
         // What a change came from gives the bot nothing now: `take_back` judges it.
         may_publish(app, record.now.publishes)?;
         // One that was for good and lost its places is not given empty ones in silence.
-        if record.state == State::Held {
+        if record.is_new() {
             self.records
                 .make_places(bot, generation)
                 .map_err(No::Stays)?;
@@ -637,12 +681,12 @@ impl AppBots {
             }));
         };
         let mut ground = self.ground(config, bot)?;
-        if record.state != State::Held {
+        if !record.is_new() {
             ground = ground.of_one_that_has_its_folder();
         }
         let missing = |fit: &Result<Fit, Unfit>| matches!(fit, Err(no) if no.problem == FolderProblem::Missing);
         let mut fit = ground.fit(&path);
-        if record.state == State::Held && record.now.made && missing(&fit) {
+        if record.is_new() && record.now.made && missing(&fit) {
             ground.make(&path).map_err(no_folder(&path))?;
             self.app().steps.done();
             fit = ground.fit(&path);
@@ -653,25 +697,27 @@ impl AppBots {
     /// The home as `bot` may have it: a claim, not a record, is
     /// what keeps a folder from it, so that of two records of one folder the one judged first has it.
     fn ground(&self, config: &Config, bot: &str) -> Result<Ground, No> {
-        Ground::new(self.plan(config, Some(bot)), &self.linked).map_err(No::Refused)
+        Ground::new(self.plan(config, Some(bot), false), &self.linked).map_err(No::Refused)
     }
 
-    /// What [`Ground`] is made from for `bot`, or for one that is not there yet: then what a record
-    /// that is not read names is not to be had either.
-    fn plan(&self, config: &Config, bot: Option<&str>) -> Plan {
+    /// What [`Ground`] is made from for `bot`, or for anyone. For a folder that is `new` to it, what a
+    /// record that is not read names is not to be had either.
+    fn plan(&self, config: &Config, bot: Option<&str>, new: bool) -> Plan {
         let others = self.known.iter().filter(|(id, _)| Some(id.as_str()) != bot);
         let taken = others.flat_map(|(id, known)| {
-            let claimed = known.claim.iter().map(|claim| claim.folder().to_owned());
-            let named = known.names.iter().filter(|_| bot.is_none()).cloned();
+            let claimed = known.claims().map(|claim| claim.folder().to_owned());
+            let named = known.names.iter().filter(|_| new).cloned();
             claimed.chain(named).map(|folder| (id.clone(), folder))
         });
         let told = self.told.as_deref().unwrap_or_default();
         config.plan(self.app(), told, taken.collect())
     }
 
-    /// The setting of a new bot asked for with `ask`, and the ground it was judged on.
+    /// The setting asked for with `ask`, of a new bot or of one that comes from another folder, and that
+    /// folder from the home on.
     fn settle_on(&self, config: &Config, ask: &Make) -> Result<(Setting, String), No> {
-        let ground = Ground::new(self.plan(config, None), &self.linked).map_err(No::Refused)?;
+        let plan = self.plan(config, Some(&ask.bot), true);
+        let ground = Ground::new(plan, &self.linked).map_err(No::Refused)?;
         let (path, folder) = match &ask.folder {
             Choice::Use { path } => {
                 let fit = ground.fit(path).map_err(no_folder(path))?;
@@ -700,9 +746,10 @@ impl AppBots {
         Ok((setting, path))
     }
 
-    /// Writes the record of the new bot `ask` is for, and makes its folder if it gets a new one. An
-    /// error may leave the record: then the folder may be there, and [`Node::undo`] removes both.
-    fn begin(&mut self, config: &Config, ask: &Make) -> Result<(), No> {
+    /// Writes the record of the new bot `ask` is for, or of one that `was` this until now, and makes its
+    /// folder if it gets a new one. An error may leave the record: then the folder may be there, and
+    /// [`Node::undo`], or [`Node::go_back`], removes both.
+    fn begin(&mut self, config: &Config, ask: &Make, was: Option<&Record>) -> Result<(), No> {
         loop {
             let (setting, path) = self.settle_on(config, ask)?;
             // Its folder is judged before its record is there: one that a stop here left would name a
@@ -718,7 +765,16 @@ impl AppBots {
                 return Err(No::Folder(Unfit::cannot_work(why)));
             }
             let made = setting.made;
-            self.save(Record::new(ask.bot.clone(), setting))?;
+            self.save(match was {
+                None => Record::new(ask.bot.clone(), setting),
+                Some(was) => Record {
+                    now: setting,
+                    state: State::Changing {
+                        before: was.now.clone(),
+                    },
+                    ..was.clone()
+                },
+            })?;
             if !made {
                 return Ok(());
             }
@@ -730,8 +786,13 @@ impl AppBots {
                 }
                 Err(no) if no.problem == FolderProblem::Exists => {
                     // The folder there now is someone else's, and the record must not say it is not.
-                    self.records.remove(&ask.bot).map_err(No::Stays)?;
-                    self.known.remove(&ask.bot);
+                    match was {
+                        None => {
+                            self.records.remove(&ask.bot).map_err(No::Stays)?;
+                            self.known.remove(&ask.bot);
+                        }
+                        Some(was) => self.save(was.clone())?,
+                    }
                     if !matches!(ask.folder, Choice::Fresh { .. }) {
                         return Err(no_folder(&path)(no));
                     }
@@ -739,6 +800,18 @@ impl AppBots {
                 Err(no) => return Err(no_folder(&path)(no)),
             }
         }
+    }
+
+    /// Begins the removal, beside the node, of what `bot` has in `generation`, once no session of it runs.
+    async fn sweep_out(&mut self, bot: &str, generation: u32) -> Result<(), No> {
+        let private = self.app().own(bot, generation).join("private");
+        let held = no_session(&private, Duration::ZERO).await?;
+        let remove = self.records.shedding(bot, generation);
+        self.sweep = Some(Sweep {
+            bot: Some(bot.to_owned()),
+            task: tokio::task::spawn_blocking(move || (remove(), held.into_iter().collect())),
+        });
+        Ok(())
     }
 
     /// What is among the bots' places and is no known bot's, each told in a line.
@@ -752,14 +825,13 @@ impl AppBots {
         self.known
             .iter()
             .filter(|(other, _)| *other != bot)
-            .filter_map(|(_, known)| known.claim.as_ref())
+            .flat_map(|(_, known)| known.claims())
             .collect()
     }
 
     /// The git mode of each bot that has one now.
     pub(crate) fn mode(&self, bot: &str) -> Option<broker::GitMode> {
-        let record = self.known.get(bot)?.record.as_ref().ok()?;
-        Some(records::mode(record.now.publishes))
+        Some(records::mode(self.record_of(bot)?.now.publishes))
     }
 
     pub(crate) fn app(&self) -> &App {
@@ -778,17 +850,24 @@ impl AppBots {
 
     /// Whether the node made the folder `bot` works in.
     fn made(&self, bot: &str) -> bool {
-        let record = self
-            .known
-            .get(bot)
-            .and_then(|known| known.record.as_ref().ok());
-        record.is_some_and(|record| record.now.made)
+        self.record_of(bot).is_some_and(|record| record.now.made)
     }
 
     fn save(&mut self, record: Record) -> Result<(), No> {
         self.records.write(&record).map_err(No::Stays)?;
         match self.known.get_mut(&record.bot) {
-            Some(known) => known.record = Ok(record),
+            Some(known) => {
+                let now = record.now.generation;
+                let was = known.record.as_ref().ok().map(|was| was.now.generation);
+                match was {
+                    // It goes elsewhere, and what it comes from stays its own.
+                    Some(was) if was < now => known.before = known.claim.take(),
+                    // It is back.
+                    Some(was) if was > now => known.claim = known.before.take(),
+                    _ => {}
+                }
+                known.record = Ok(record);
+            }
             None => {
                 let bot = record.bot.clone();
                 self.known.insert(bot, Known::of(Ok(record)));
@@ -849,7 +928,7 @@ impl<E: Engine + Provision> Node<E> {
                     false => self.look(limit.work).await?,
                 }
                 let app = self.app.as_mut().ok_or(No::NoApp)?;
-                begun = app.begin(&self.config, &ask);
+                begun = app.begin(&self.config, &ask, None);
                 if begun.is_err() && !app.known.contains_key(bot) {
                     return begun.and_then(|()| self.placed(bot));
                 }
@@ -1041,7 +1120,7 @@ impl<E: Engine + Provision> Node<E> {
     /// What a list of folders is made from.
     pub(crate) fn plan(&self) -> Result<(Plan, Links), No> {
         let app = self.app.as_ref().ok_or(No::NoApp)?;
-        Ok((app.plan(&self.config, None), app.links(&self.config)))
+        Ok((app.plan(&self.config, None, true), app.links(&self.config)))
     }
 
     /// `folder` of a record as it is named from the home on.
@@ -1058,7 +1137,8 @@ impl<E: Engine + Provision> Node<E> {
         std::mem::take(&mut self.said)
     }
 
-    /// Changes a bot that was for good. It holds from now on, and [`Node::take_back`] undoes it.
+    /// Changes a bot that was for good. It holds from now on, and [`Node::take_back`] undoes it. With a
+    /// folder, `generation` is the one the bot is to be in there. Refused, the bot is as it was.
     pub async fn change(&mut self, bot: &str, generation: u32, to: Change) -> Result<Placed, No> {
         self.change_within(bot, generation, to, self.limit()).await
     }
@@ -1071,13 +1151,12 @@ impl<E: Engine + Provision> Node<E> {
         to: Change,
         limit: Limit,
     ) -> Result<Placed, No> {
+        if let Some(folder) = to.folder {
+            let ask = (generation, folder, to.publishes);
+            return self.go_elsewhere(bot, ask, limit).await;
+        }
         let record = self.record(bot, generation)?;
         let app = self.app.as_mut().ok_or(No::NoApp)?;
-        let path = app.app().relative(&record.now.folder).unwrap_or_default();
-        let same = |folder: &Choice| Ground::is_for(folder, &path, record.now.made);
-        if !to.folder.as_ref().is_none_or(same) {
-            return Err(No::NoNewFolder);
-        }
         let publishes = to.publishes.unwrap_or(record.now.publishes);
         may_publish(app.app(), publishes)?;
         match record.state {
@@ -1097,6 +1176,114 @@ impl<E: Engine + Provision> Node<E> {
         })?;
         self.settle(bot, limit).await;
         self.placed(bot)
+    }
+
+    /// Has `bot` work in another folder, in the generation it is asked for, with nothing of before. It runs
+    /// where it is until that folder was judged.
+    async fn go_elsewhere(
+        &mut self,
+        bot: &str,
+        (generation, folder, publishes): (u32, Choice, Option<Publishes>),
+        limit: Limit,
+    ) -> Result<Placed, No> {
+        let record = self.any_record(bot)?;
+        let now = &record.now;
+        let app = self.app.as_mut().ok_or(No::NoApp)?;
+        let publishes = publishes.unwrap_or(now.publishes);
+        may_publish(app.app(), publishes)?;
+        let ask = Make {
+            bot: bot.to_owned(),
+            generation,
+            folder,
+            publishes,
+        };
+        let mut begun = Ok(());
+        if now.generation == generation {
+            let path = app.app().relative(&now.folder).unwrap_or_default();
+            if now.publishes != publishes || !Ground::is_for(&ask.folder, &path, now.made) {
+                return Err(No::Exists);
+            }
+            match &record.state {
+                State::Kept => return self.placed(bot),
+                State::Changing { .. } if self.runs(bot) => return self.placed(bot),
+                State::Changing { .. } if record.moves_from().is_some() => {}
+                state => return Err(No::Open(state.clone())),
+            }
+        } else {
+            if now.generation.checked_add(1) != Some(generation) {
+                return Err(No::OtherGeneration(now.generation));
+            }
+            if record.state != State::Kept {
+                return Err(No::Open(record.state));
+            }
+            if generation > crate::config::MAX_GENERATION {
+                return Err(No::Invalid("there is no such generation".into()));
+            }
+            match is_new_in_foldbots(&ask.folder) {
+                true => self.look_for_new(limit.work).await?,
+                false => self.look(limit.work).await?,
+            }
+            // An earlier try may have left something there.
+            self.shed(bot, generation, limit.work).await?;
+            let app = self.app.as_mut().ok_or(No::NoApp)?;
+            begun = app.begin(&self.config, &ask, Some(&record));
+            if begun.is_err() && !app.is_new(bot) {
+                return begun.and_then(|()| self.placed(bot));
+            }
+        }
+        let up = match begun {
+            Ok(()) => self.starts_elsewhere(bot, limit).await,
+            no => no,
+        };
+        let Err(no) = up else {
+            return self.placed(bot);
+        };
+        match self.go_back(bot, limit).await {
+            Ok(()) => Err(no),
+            Err(stays) if matches!(no, No::TooLong(_)) => Err(No::TooLong(format!(
+                "{no}; and it is not back in its folder yet: {stays}"
+            ))),
+            Err(stays) => Err(No::Stays(format!(
+                "{no}; and it is not back in its folder yet: {stays}"
+            ))),
+        }
+    }
+
+    /// Ends the work of `bot` where it was, and starts it as its record says now.
+    async fn starts_elsewhere(&mut self, bot: &str, limit: Limit) -> Result<(), No> {
+        by(limit.work, self.take_down(bot)).await?;
+        let room = Room::now(fds::room().left);
+        self.bring_up(bot, room, limit).await?;
+        self.stands(bot)
+    }
+
+    /// Has `bot`, on its way to another folder, as it was before it, and starts it there. The new folder
+    /// goes if the node made it and it is empty.
+    async fn go_back(&mut self, bot: &str, limit: Limit) -> Result<(), No> {
+        by(limit.end, self.take_down(bot)).await?;
+        let record = self.any_record(bot)?;
+        let before = record.moves_from().cloned().ok_or(No::Unknown)?;
+        if record.now.made {
+            let app = self.app.as_ref().ok_or(No::NoApp)?;
+            let ground = app.ground(&self.config, bot);
+            let path = app.app().relative(&record.now.folder);
+            let gone = ground.is_ok_and(|ground| path.is_some_and(|path| ground.remove(&path)));
+            app.app().steps.done();
+            if !gone {
+                let folder = &record.now.folder;
+                self.say(format!(
+                    "bot {bot}, from the app, is back in its folder, and the one made for it stays, for \
+                     there is something in it: {folder}"
+                ));
+            }
+        }
+        self.save(Record {
+            now: before,
+            state: State::Kept,
+            ..record
+        })?;
+        self.settle(bot, limit).await;
+        Ok(())
     }
 
     /// Stops a bot that was for good, so that it can come back. Its work ends now.
@@ -1143,7 +1330,8 @@ impl<E: Engine + Provision> Node<E> {
 
     /// Undoes the last [`Node::make`], [`Node::change`] or [`Node::stop`]. A bot that comes back and
     /// does not start is there all the same, and [`Node::list`] says why it does not run. A change
-    /// from what the bot may no longer do stays open, for [`Node::keep`].
+    /// from what the bot may no longer do stays open, for [`Node::keep`]. One of the folder is undone by
+    /// the generation the bot goes back to, which is right whether or not it ever came to be asked.
     pub async fn take_back(&mut self, bot: &str, generation: u32) -> Result<(), No> {
         self.take_back_within(bot, generation, self.limit()).await
     }
@@ -1155,10 +1343,22 @@ impl<E: Engine + Provision> Node<E> {
         generation: u32,
         limit: Limit,
     ) -> Result<(), No> {
-        let record = match self.record(bot, generation) {
+        let record = match self.any_record(bot) {
             Err(No::Unknown) => return Ok(()),
             record => record?,
         };
+        if let Some(before) = record.moves_from() {
+            if before.generation != generation {
+                return match record.now.generation == generation {
+                    true => Err(No::Open(record.state)),
+                    false => Err(No::OtherGeneration(record.now.generation)),
+                };
+            }
+            let app = self.app.as_ref().ok_or(No::NoApp)?;
+            may_publish(app.app(), before.publishes).map_err(|_| No::CannotGoBack)?;
+            return self.go_back(bot, limit).await;
+        }
+        let record = self.record(bot, generation)?;
         let now = match record.state {
             State::Held | State::Undoing { .. } => {
                 return self.undo(bot, generation, limit).await;
@@ -1227,10 +1427,104 @@ impl<E: Engine + Provision> Node<E> {
         self.away(bot, SESSION_WAIT, limit).await
     }
 
+    /// Removes what `bot` has in `generation`, one it is not in, waiting for no session of it.
+    async fn shed(&mut self, bot: &str, generation: u32, until: Instant) -> Result<(), No> {
+        self.swept(until).await?;
+        let app = self.app.as_mut().ok_or(No::NoApp)?;
+        let has = app.records.generations(bot).map_err(No::Stays)?;
+        if !has.contains(&generation) {
+            return Ok(());
+        }
+        app.sweep_out(bot, generation).await?;
+        self.swept(until).await
+    }
+
+    /// Waits until the removal beside the node has ended, if there is one.
+    async fn swept(&mut self, until: Instant) -> Result<(), No> {
+        let app = self.app.as_mut().ok_or(No::NoApp)?;
+        let Some(sweep) = &mut app.sweep else {
+            return Ok(());
+        };
+        let ended = timeout_at(until.into(), &mut sweep.task).await;
+        let bot = sweep.bot.clone();
+        let Ok(ended) = ended else {
+            let why = "what a bot left behind is still being removed";
+            return Err(No::TooLong(why.into()));
+        };
+        app.sweep = None;
+        let (done, _held) = ended.map_err(|e| No::Stays(e.to_string()))?;
+        done.map_err(No::Stays)?;
+        // Nothing of where it was is its own any more.
+        if let Some(bot) = bot
+            && let Some(record) = app.record_of(&bot)
+            && record.moves_from().is_none()
+            && app
+                .records
+                .left_behind(record)
+                .is_ok_and(|left| left.is_empty())
+            && let Some(known) = app.known.get_mut(&bot)
+        {
+            known.before = None;
+        }
+        Ok(())
+    }
+
+    /// Goes on with what the bots left behind in the folders they went from, one removal at a time beside
+    /// the node, and with the histories whose time is over. It waits for none of it.
+    async fn sweep(&mut self) {
+        let Some(app) = &self.app else { return };
+        if app
+            .sweep
+            .as_ref()
+            .is_some_and(|sweep| !sweep.task.is_finished())
+        {
+            return;
+        }
+        let mut stays = Vec::from_iter(self.swept(Instant::now()).await.err());
+        let Some(app) = &mut self.app else { return };
+        let bots: Vec<String> = app.known.keys().cloned().collect();
+        for bot in bots {
+            // What is on its way out goes whole.
+            let record = app.record_of(&bot).filter(|record| !record.state.goes());
+            let left = record.map(|record| app.records.left_behind(record));
+            for generation in left.and_then(Result::ok).unwrap_or_default() {
+                match app.sweep_out(&bot, generation).await {
+                    Ok(()) => break,
+                    // Its session ends in its own time.
+                    Err(No::StillRuns) => {}
+                    Err(no) => stays.push(no),
+                }
+            }
+            if app.sweep.is_some() {
+                break;
+            }
+        }
+        if app.sweep.is_none()
+            && let Some(path) = app.records.outlived(SystemTime::now())
+        {
+            let remove = app.records.throwing_out(path);
+            app.sweep = Some(Sweep {
+                bot: None,
+                task: tokio::task::spawn_blocking(move || (remove(), Vec::new())),
+            });
+        }
+        for no in stays {
+            let line = format!("something a bot from the app left behind stays for now: {no}");
+            if self
+                .app
+                .as_mut()
+                .is_some_and(|app| app.told_stays.insert(line.clone()))
+            {
+                self.say(line);
+            }
+        }
+    }
+
     /// Goes on for a little while with what waits: the bots that are to come up, each started beside the
-    /// node, and one removal that was cut short, another each time.
+    /// node, what bots left behind, and one removal that was cut short, another each time.
     pub async fn go_on(&mut self) {
         self.bring_up_waiting().await;
+        self.sweep().await;
         let Some(app) = &mut self.app else { return };
         let unfinished = app.unfinished();
         let next = unfinished.iter().find(|bot| **bot > app.went_on_with);
@@ -1273,14 +1567,19 @@ impl<E: Engine + Provision> Node<E> {
         }
     }
 
-    /// The record of `bot`, if a step may go on from it.
-    fn record(&self, bot: &str, generation: u32) -> Result<Record, No> {
+    /// The record of `bot`, whichever generation it is in.
+    fn any_record(&self, bot: &str) -> Result<Record, No> {
         let app = self.app.as_ref().ok_or(No::NoApp)?;
         if self.config.names(bot) {
             return Err(No::InFile);
         }
         let known = app.known.get(bot).ok_or(No::Unknown)?;
-        let record = known.record.clone().map_err(No::Unreadable)?;
+        known.record.clone().map_err(No::Unreadable)
+    }
+
+    /// The record of `bot`, if a step may go on from it.
+    fn record(&self, bot: &str, generation: u32) -> Result<Record, No> {
+        let record = self.any_record(bot)?;
         match record.now.generation {
             now if now == generation => Ok(record),
             now => Err(No::OtherGeneration(now)),
@@ -1341,7 +1640,7 @@ impl<E: Engine + Provision> Node<E> {
             self.let_go();
         }
         let app = self.app.as_ref().ok_or(No::NoApp)?;
-        let looked = match app.is_held(bot) && app.made_in_foldbots(bot) {
+        let looked = match app.is_new(bot) && app.made_in_foldbots(bot) {
             true => self.look_for_new(limit.work).await,
             false => self.look_to_start(bot, limit.work).await,
         };
@@ -1747,6 +2046,14 @@ impl<E: Engine + Provision> Node<E> {
             by(limit.end, self.take_down(bot)).await?;
         }
         let app = self.app.as_mut().ok_or(No::NoApp)?;
+        let sweep = app.sweep.as_ref();
+        if sweep.is_some_and(|sweep| sweep.bot.as_deref() == Some(bot)) {
+            // What stays of it is met again below.
+            if let Err(no @ No::TooLong(_)) = self.swept(limit.end).await {
+                return Err(no);
+            }
+        }
+        let app = self.app.as_mut().ok_or(No::NoApp)?;
         let known = app.known.get_mut(bot).ok_or(No::Unknown)?;
         let record = known.record.clone().map_err(No::Unreadable)?;
         if known.unsettled.is_some_and(|until| Instant::now() < until) {
@@ -1756,9 +2063,19 @@ impl<E: Engine + Provision> Node<E> {
         if let Some(removal) = known.removal.take() {
             return self.removed(record, removal, limit).await;
         }
-        let private = app.app().own(bot, record.now.generation).join("private");
-        // Held until the places are gone, so no session starts in them meanwhile.
-        let held = no_session(&private, wait.min(limit.left())).await?;
+        // Held until the places are gone, so no session starts in them meanwhile: nor in those of a folder
+        // it was in before.
+        let mut held = Vec::new();
+        let until = Instant::now() + wait.min(limit.left());
+        let mut generations = app.records.generations(bot).map_err(No::Stays)?;
+        if !generations.contains(&record.now.generation) {
+            generations.push(record.now.generation);
+        }
+        for generation in generations {
+            let private = app.app().own(bot, generation).join("private");
+            let left = until.saturating_duration_since(Instant::now());
+            held.extend(no_session(&private, left).await?);
+        }
         // A session may have begun after `ran` was written, and what shows it goes with the places.
         if record.state == (State::Undoing { ran: false }) && app.records.may_have_run(&record) {
             let state = State::Undoing { ran: true };
@@ -1767,7 +2084,8 @@ impl<E: Engine + Provision> Node<E> {
                 ..record.clone()
             })?;
         }
-        let remove = app.records.removal(bot);
+        let was_for_good = !matches!(record.state, State::Undoing { .. });
+        let remove = app.records.removal(bot, was_for_good);
         let removal = tokio::task::spawn_blocking(move || (remove(), held));
         self.removed(record, removal, limit).await
     }

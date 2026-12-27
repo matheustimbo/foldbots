@@ -192,6 +192,11 @@ fn line(body: &Body) -> String {
         Body::Answer { request, .. } => format!("answer to {}", request.as_str()),
         Body::Resumed => "resumed".into(),
         Body::Left { .. } => "left".into(),
+        Body::Moved(moved) => format!(
+            "moved from {:?}, left {:?}",
+            names(&moved.channels),
+            moved.left
+        ),
     }
 }
 
@@ -1025,4 +1030,59 @@ async fn a_kill_at_any_step_leaves_a_channel_as_before_or_as_told() {
         client.ask_with(&sent).await;
         client.state().await;
     }
+}
+
+fn names(seats: &[central::engine::Seat]) -> Vec<&str> {
+    let name = |seat: &'_ central::engine::Seat| seat.name.is_some();
+    let named = seats.iter().filter(|seat| name(seat));
+    named
+        .map(|seat| seat.name.as_deref().unwrap_or_default())
+        .collect()
+}
+
+/// In another folder it knows no word that was said before, the ones that waited to reach it among them. What the
+/// owner wrote to it does reach it, and from then on it hears the others again.
+#[tokio::test]
+async fn a_bot_that_went_to_another_folder_hears_nothing_of_before() {
+    let mut home = Home::new().await;
+    let (pipa, teca) = (home.pipa.id.clone(), home.teca.id.clone());
+    let nino = home.nino.id.clone();
+    let festa = home.makes("Festa", &[&pipa, &teca]).await;
+    let casa = home.makes("Casa", &[&pipa, &teca, &nino]).await;
+    home.says(&teca, &festa, "antes").await;
+    home.down(true);
+    home.writes(&festa, "um", &[&pipa]).await;
+    home.says(&teca, &festa, "ainda antes").await;
+    assert_eq!(
+        home.client
+            .ask(edit(&casa, None, Some(&[&teca, &nino])))
+            .await,
+        ACCEPTED
+    );
+    let goes = Command::EditBot(EditBot {
+        folder: Some(FolderChoice::Use(UseFolder {
+            path: FolderPath("Projetos/notas".into()),
+        })),
+        ..crate::changing::nothing(&pipa)
+    });
+    assert_eq!(home.client.ask(goes).await, ACCEPTED);
+    home.down(false);
+    let moved = format!("moved from {:?}, left {:?}", ["Festa"], [&casa]);
+    assert_eq!(home.until_heard(&pipa, "um").await, [&moved[..], "um"]);
+    home.writes(&festa, "dois", &[&pipa]).await;
+    home.until_heard(&pipa, "dois").await;
+    home.says(&teca, &festa, "depois").await;
+    home.writes(&festa, "três", &[&pipa]).await;
+    let last = "Teca: depois > três";
+    assert_eq!(
+        home.until_heard(&pipa, last).await,
+        [&moved[..], "um", "dois", last]
+    );
+    // The conversation is whole for the owner.
+    let page = home.client.page(&festa.0, None).await;
+    let texts: Vec<_> = page.messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        ["antes", "um", "ainda antes", "dois", "depois", "três"]
+    );
 }

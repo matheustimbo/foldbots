@@ -39,6 +39,9 @@
 //!   is at work in another, and once it is not, T3 Code ends that session first: see `Link::let_go`.
 //! - **In a channel with others** the bot reads with the owner's message what the others said there since its
 //!   last turn, marked as theirs: see `hear.rs`. Nothing is written in the thread of one bot for another.
+//! - **A bot that goes to another folder** knows no word of before, so it goes on in threads of its own there.
+//!   What it did not answer yet goes with it, without what others had said, and T3 Code puts the threads it
+//!   was in in its archive: see [`Connector::moved`].
 //! - **A bot that leaves a channel** stops there, and T3 Code keeps that thread. It goes on in it when it comes
 //!   to the channel again.
 //! - **T3 Code begins turns by itself** too, and other clients can write in the thread. One on an
@@ -76,7 +79,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use central::engine::{Answer, AppBot, Body, Delivery, Engine, EngineError, Key};
+use central::engine::{Answer, AppBot, Body, Delivery, Engine, EngineError, Key, Moved, Seat};
 use central::node::NodeAt;
 use central::{Prepared, Reports, Setup};
 use client_contract::{Acts, BotActivity, BotId, ChannelId, MessageId, Strength};
@@ -158,6 +161,7 @@ impl AppHome {
                 Acts::Directly => RuntimeMode::FullAccess,
                 _ => RuntimeMode::ApprovalRequired,
             },
+            generation: app.generation,
         }
     }
 }
@@ -169,6 +173,8 @@ struct Planned {
     selection: ModelSelection,
     program: PathBuf,
     mode: RuntimeMode,
+    /// In which of its folders it is, from 1.
+    generation: u64,
 }
 
 impl Plan {
@@ -232,6 +238,7 @@ impl Plan {
                 } else {
                     RuntimeMode::FullAccess
                 },
+                generation: 1,
             };
             bots.insert(bot.id.clone(), Some(planned));
         }
@@ -329,6 +336,8 @@ struct Runs {
     rooms: HashMap<ChannelId, Room>,
     /// Where it is being stopped, since it left.
     leaving: HashMap<ChannelId, Arc<Place>>,
+    /// Where it was in another folder, by the generation, while what it left there is seen to.
+    behind: HashMap<(u64, ChannelId), Arc<Place>>,
     /// Nothing begins in a room before this: two that follow one thread would each answer for the bot.
     before: Ended,
 }
@@ -340,6 +349,20 @@ struct Room {
     task: Task,
 }
 
+/// A place of a bot that is planned so.
+fn place(planned: Planned, bot: &BotId, channel: &ChannelId) -> Place {
+    Place::new(
+        bot.clone(),
+        planned.name,
+        channel.clone(),
+        planned.folder,
+        planned.selection,
+        planned.program,
+        planned.mode,
+    )
+    .in_generation(planned.generation)
+}
+
 /// Where a delivery goes, and the other places of its bot.
 struct At {
     place: Arc<Place>,
@@ -349,17 +372,7 @@ struct At {
 
 impl Runs {
     fn place(&self, bot: &BotId, channel: &ChannelId) -> Arc<Place> {
-        let planned = self.planned.clone();
-        let place = Place::new(
-            bot.clone(),
-            planned.name,
-            channel.clone(),
-            planned.folder,
-            planned.selection,
-            planned.program,
-            planned.mode,
-        )
-        .of(self.doing.clone());
+        let place = place(self.planned.clone(), bot, channel).of(self.doing.clone());
         place.pause(self.paused);
         Arc::new(place)
     }
@@ -483,6 +496,7 @@ fn runs(planned: Planned, before: Ended) -> Runs {
         doing: Arc::default(),
         rooms: HashMap::new(),
         leaving: HashMap::new(),
+        behind: HashMap::new(),
         before,
     }
 }
@@ -602,6 +616,7 @@ impl Connector {
             }
             Body::Left { channel } => self.left(&bot, &channel).await,
             Body::Resumed => self.resumed(&bot, id).await,
+            Body::Moved(moved) => self.moved(&bot, &moved).await,
         }
     }
 
@@ -696,6 +711,88 @@ impl Connector {
             runs.leaving.remove(channel);
         }
         Ok(())
+    }
+
+    /// Ends all that the bot did in the folder it was in. What the owner wrote to it there and it did not answer
+    /// goes to its threads here, as they wrote it, and then the old thread goes to the archive: that it is there
+    /// says that all of this was done. It begins again from any point, since each step looks what is so.
+    async fn moved(&self, bot: &BotId, moved: &Moved) -> Result<(), EngineError> {
+        for seat in &moved.channels {
+            let was = self.behind(bot, &seat.channel, moved)?;
+            self.over_from(bot, &was, Some((seat, moved.since))).await?;
+        }
+        for channel in &moved.left {
+            let was = self.behind(bot, channel, moved)?;
+            self.over_from(bot, &was, None).await?;
+        }
+        if let Some(runs) = self.all().get_mut(bot).and_then(|bot| bot.runs.as_mut()) {
+            runs.behind.retain(|(of, _), _| *of != moved.generation);
+        }
+        Ok(())
+    }
+
+    /// Where the bot was in this channel. Nowhere yet when the bot is paused, or when nobody said here that it
+    /// went.
+    fn behind(
+        &self,
+        bot: &BotId,
+        channel: &ChannelId,
+        moved: &Moved,
+    ) -> Result<Arc<Place>, EngineError> {
+        let home = self.app.as_ref().ok_or(EngineError)?;
+        let mut all = self.all();
+        let runs = all.get_mut(bot).and_then(|bot| bot.runs.as_mut());
+        let here = |runs: &&mut Runs| !runs.paused && runs.planned.generation > moved.generation;
+        let runs = runs.filter(here).ok_or(EngineError)?;
+        let planned = Planned {
+            folder: home.home.join(&moved.folder.0),
+            generation: moved.generation,
+            ..runs.planned.clone()
+        };
+        let key = (moved.generation, channel.clone());
+        let new = || Arc::new(place(planned, bot, channel));
+        Ok(runs.behind.entry(key).or_insert_with(new).clone())
+    }
+
+    /// Ends what goes on at this place the bot was at, and has it go on where the bot is now when it is still in
+    /// the channel, as this seat. What ended before the moment was no work of the move, and stays so.
+    async fn over_from(
+        &self,
+        bot: &BotId,
+        was: &Place,
+        goes_on: Option<(&Seat, i64)>,
+    ) -> Result<(), EngineError> {
+        match self.link.is_there(was).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(trouble) => return self.after(was, Err(trouble)).await,
+        }
+        let halted = self.link.halt(was).await;
+        self.after(was, halted).await?;
+        if let Some((seat, since)) = goes_on {
+            let unanswered = match self.link.unanswered(was, since).await {
+                Ok(unanswered) => unanswered,
+                Err(trouble) => return self.after(was, Err(trouble)).await,
+            };
+            for message in unanswered {
+                let at = self.at(bot, &seat.channel)?;
+                let text = match &seat.name {
+                    Some(name) => {
+                        at.place.is_among(name);
+                        hear::alone(name, &message.text)
+                    }
+                    None => message.text,
+                };
+                self.is_free(&at).await?;
+                let id = ids::moved(&message.id, at.place.generation - was.generation);
+                let sent = self.link.send_moved(&at.place, id, &text).await;
+                self.after(&at.place, sent).await?;
+            }
+        }
+        let left = self.link.leave(was).await;
+        self.after(was, left).await?;
+        let done = self.link.archive(was).await;
+        self.after(was, done).await
     }
 
     /// What became of something for the bot. One that is paused has nothing in its way, nor has one that is at

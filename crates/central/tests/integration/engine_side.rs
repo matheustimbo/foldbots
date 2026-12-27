@@ -1205,6 +1205,7 @@ async fn an_answer_goes_before_the_messages_that_wait() {
             Body::Message { text, .. } => text.as_str(),
             Body::Answer { request, .. } => request.as_str(),
             Body::Resumed => "resumed",
+            Body::Moved(_) => "moved",
             Body::Left { .. } => "left",
         })
         .collect();

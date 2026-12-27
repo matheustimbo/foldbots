@@ -14,9 +14,9 @@ use support::computer::{Forgets, Question, Tower};
 use support::*;
 
 /// How long the computer has in a test that means it not to answer.
-const SHORT: Duration = Duration::from_millis(400);
+pub(crate) const SHORT: Duration = Duration::from_millis(400);
 
-fn timing(computer: Duration) -> Timing {
+pub(crate) fn timing(computer: Duration) -> Timing {
     Timing {
         computer,
         retry: Duration::from_millis(5),
@@ -25,24 +25,29 @@ fn timing(computer: Duration) -> Timing {
 }
 
 /// A service with a computer to ask, whose time is longer than any test waits.
-async fn world(tower: &Tower) -> World {
+pub(crate) async fn world(tower: &Tower) -> World {
     World::with_tower(tower, timing(HANG * 2)).await
 }
 
-fn use_folder(path: &str) -> FolderChoice {
+pub(crate) fn use_folder(path: &str) -> FolderChoice {
     FolderChoice::Use(UseFolder {
         path: FolderPath(path.into()),
     })
 }
 
-fn fresh(name: &str) -> FolderChoice {
+pub(crate) fn fresh(name: &str) -> FolderChoice {
     FolderChoice::Fresh(FreshFolder {
         name: NewFolderName(name.into()),
     })
 }
 
 /// Makes a bot, and waits until the computer keeps it.
-async fn made(client: &mut Client, tower: &Tower, name: &str, folder: FolderChoice) -> BotMade {
+pub(crate) async fn made(
+    client: &mut Client,
+    tower: &Tower,
+    name: &str,
+    folder: FolderChoice,
+) -> BotMade {
     let spaces = client.state().await.spaces.expect("spaces");
     let make = MakeBot {
         space_id: spaces[0].space_id.clone(),
@@ -62,18 +67,18 @@ async fn made(client: &mut Client, tower: &Tower, name: &str, folder: FolderChoi
     made
 }
 
-async fn pipa(client: &mut Client, tower: &Tower) -> BotMade {
+pub(crate) async fn pipa(client: &mut Client, tower: &Tower) -> BotMade {
     made(client, tower, "Pipa", fresh("convites")).await
 }
 
-fn state_of(tower: &Tower, bot: &BotId) -> Option<State> {
+pub(crate) fn state_of(tower: &Tower, bot: &BotId) -> Option<State> {
     let bots = tower.bots().into_iter();
     let mut own = bots.filter(|has| has.at.bot == *bot);
     own.next().map(|has| has.state)
 }
 
 /// Waits until the computer has the bot so, or not at all.
-async fn until_state(tower: &Tower, bot: &BotId, state: Option<State>) {
+pub(crate) async fn until_state(tower: &Tower, bot: &BotId, state: Option<State>) {
     soon(async {
         while state_of(tower, bot) != state {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -82,26 +87,26 @@ async fn until_state(tower: &Tower, bot: &BotId, state: Option<State>) {
     .await;
 }
 
-fn pause(bot: &BotId) -> Command {
+pub(crate) fn pause(bot: &BotId) -> Command {
     Command::PauseBot(PauseBot {
         bot_id: bot.clone(),
     })
 }
 
-fn resume(bot: &BotId) -> Command {
+pub(crate) fn resume(bot: &BotId) -> Command {
     Command::ResumeBot(ResumeBot {
         bot_id: bot.clone(),
     })
 }
 
-fn remove(bot: &BotId) -> Command {
+pub(crate) fn remove(bot: &BotId) -> Command {
     Command::RemoveBot(RemoveBot {
         bot_id: bot.clone(),
     })
 }
 
 /// An edit that changes nothing yet.
-fn nothing(bot: &BotId) -> EditBot {
+pub(crate) fn nothing(bot: &BotId) -> EditBot {
     EditBot {
         bot_id: bot.clone(),
         name: None,
@@ -123,7 +128,7 @@ fn refused(reason: Why, bot: Option<&BotId>) -> Reply {
 }
 
 /// The events a client was sent from its frame `at` on.
-fn events(client: &Client, at: usize) -> Vec<Event> {
+pub(crate) fn events(client: &Client, at: usize) -> Vec<Event> {
     let event = |frame: &ServiceFrame| match frame {
         ServiceFrame::Event(e) => Some(e.event.clone()),
         ServiceFrame::Reply(_) => None,
@@ -131,14 +136,14 @@ fn events(client: &Client, at: usize) -> Vec<Event> {
     client.frames[at..].iter().filter_map(event).collect()
 }
 
-fn asks_in(channel: &ChannelId, name: &str) -> Report {
+pub(crate) fn asks_in(channel: &ChannelId, name: &str) -> Report {
     Report::Asked(Box::new(central::engine::Asked {
         channel: channel.clone(),
         ..push_request(name)
     }))
 }
 
-fn wrote_in(channel: &ChannelId, message: &str, piece: &str) -> Report {
+pub(crate) fn wrote_in(channel: &ChannelId, message: &str, piece: &str) -> Report {
     Report::Wrote {
         channel: channel.clone(),
         message: key(message),
@@ -148,18 +153,19 @@ fn wrote_in(channel: &ChannelId, message: &str, piece: &str) -> Report {
 }
 
 /// What the engine was handed, in a word each.
-fn handed(world: &World) -> Vec<String> {
+pub(crate) fn handed(world: &World) -> Vec<String> {
     let word = |body: Body| match body {
         Body::Message { text, .. } => text,
         Body::Answer { request, .. } => format!("answer to {}", request.as_str()),
         Body::Resumed => "resumed".into(),
         Body::Left { channel } => format!("left {}", channel.0),
+        Body::Moved(_) => "moved".into(),
     };
     let taken = world.hand.taken().into_iter();
     taken.map(|delivery| word(delivery.body)).collect()
 }
 
-async fn settings(client: &mut Client, bot: &BotId) -> BotSettings {
+pub(crate) async fn settings(client: &mut Client, bot: &BotId) -> BotSettings {
     let read = ReadBotSettings {
         bot_id: bot.clone(),
     };
@@ -170,13 +176,13 @@ async fn settings(client: &mut Client, bot: &BotId) -> BotSettings {
 }
 
 /// The bot as the state has it.
-async fn shown(client: &mut Client, bot: &BotId) -> Bot {
+pub(crate) async fn shown(client: &mut Client, bot: &BotId) -> Bot {
     let bots = client.state().await.bots;
     let own = bots.iter().find(|has| has.bot_id == *bot);
     own.expect("in the space").clone()
 }
 
-fn whole() -> [Ability; 8] {
+fn whole() -> [Ability; 9] {
     [
         Ability::MakeBots,
         Ability::ExistingFolders,
@@ -184,6 +190,7 @@ fn whole() -> [Ability; 8] {
         Ability::PauseBots,
         Ability::RemoveBots,
         Ability::AsksFirst,
+        Ability::ChangeFolder,
         Ability::Channels,
         Ability::Spaces,
     ]
@@ -570,13 +577,6 @@ async fn an_edit_the_service_refuses_changes_nothing() {
         ),
         (
             EditBot {
-                folder: Some(fresh("c")),
-                ..named("Bia")
-            },
-            rejected(Why::NotOffered),
-        ),
-        (
-            EditBot {
                 publishes: Some(Publishes::OnItsOwn),
                 ..named("Bia")
             },
@@ -692,7 +692,7 @@ async fn an_engine_that_panics_at_a_change_ends_the_service() {
 }
 
 /// Asks until the computer has taken back what it did for the last one.
-async fn once_it_may(client: &mut Client, command: Command) -> Reply {
+pub(crate) async fn once_it_may(client: &mut Client, command: Command) -> Reply {
     soon(async {
         loop {
             let answer = client.ask(command.clone()).await;
@@ -1064,7 +1064,7 @@ enum Kill {
 
 /// A service that has not started, over a copy of the store as it is on the disk now: what a process killed
 /// now leaves.
-fn as_killed(world: &World) -> World {
+pub(crate) fn as_killed(world: &World) -> World {
     let mut new = World::empty();
     for end in ["", "-wal", "-shm"] {
         let named = |world: &World| {

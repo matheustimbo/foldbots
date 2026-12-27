@@ -120,7 +120,7 @@ impl Delivery {
     pub fn channel(&self) -> Option<&ChannelId> {
         match &self.body {
             Body::Message { channel, .. } | Body::Answer { channel, .. } => Some(channel),
-            Body::Left { .. } | Body::Resumed => None,
+            Body::Left { .. } | Body::Resumed | Body::Moved(_) => None,
         }
     }
 }
@@ -151,6 +151,34 @@ pub enum Body {
     /// messages the engine held back meanwhile go on now, before those that are handed over after this. To a bot
     /// that nothing was held back of it changes nothing.
     Resumed,
+    /// The bot works in another folder now, where it knows nothing of before ([`AppBot::generation`]). What it
+    /// does where it was stops, and what the engine took of the owner's messages there and the bot did not
+    /// answer goes to it where it is now, in order, before those that are handed over after this. The engine
+    /// takes this only once that is so.
+    Moved(Moved),
+}
+
+/// Where a bot was before it went to another folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Moved {
+    /// The generation it was in, and its folder there, from the owner's home on.
+    pub generation: u64,
+    pub folder: FolderPath,
+    /// The channels it is in.
+    pub channels: Vec<Seat>,
+    /// Those it left while it was there, which the engine was not told of: nothing goes on for it from these.
+    pub left: Vec<ChannelId>,
+    /// When the owner asked for it, in milliseconds since 1970. What failed or was stopped from then on was cut
+    /// by the move, and was not answered.
+    pub since: i64,
+}
+
+/// A channel a bot is in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Seat {
+    pub channel: ChannelId,
+    /// `None` for the bot's own conversation, where nobody else is.
+    pub name: Option<String>,
 }
 
 /// What a bot learns of a channel with a message there.

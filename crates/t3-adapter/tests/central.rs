@@ -7,6 +7,8 @@ mod changing;
 mod channels;
 #[path = "central/joined.rs"]
 mod joined;
+#[path = "central/moving.rs"]
+mod moving;
 #[path = "central/requests.rs"]
 mod requests;
 #[path = "central/t3.rs"]

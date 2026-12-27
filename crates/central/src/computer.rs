@@ -29,7 +29,8 @@
 //! | `Leaving` | [`IsThere`](NotMade::IsThere) | Refused | `Kept`, or refused once it is removed for good | Done | Refused | Goes for good, and its folder stays |
 //! | `Undoing` | [`IsThere`](NotMade::IsThere) | Refused | Goes, or refused while something of it stays | Refused | Refused | Refused |
 //!
-//! It refuses all of them of a bot it has in another generation.
+//! It refuses all of them of a bot it has in another generation, but for two. `go_to` is a `change` that names the
+//! generation after the one the bot has, and `take_back` of one that is `Changing` names the one it goes back to.
 
 use client_contract::{
     Ability, BotId, FolderChoice, FolderPath, FolderProblem, FoldersRead, Publishes, ReadFolders,
@@ -77,6 +78,14 @@ pub trait Computer: Send + Sync + 'static {
     /// Changes what a kept bot publishes by itself, and holds the change until it is told to
     /// [`keep`](Self::keep) it.
     fn change(&self, bot: BotAt, publishes: Publishes) -> Asked<'_, Result<(), NotChanged>>;
+
+    /// Has a kept bot work in another folder, with nothing of what it remembered, and holds that until it is
+    /// told to [`keep`](Self::keep) it. `to` names the generation the bot is to be in, one more than it has, and
+    /// what it publishes by itself there. The computer may take the folder or not as at [`make`](Self::make).
+    /// [`take_back`](Self::take_back) names the generation the bot goes back to: that is right also when the
+    /// question never came. Refused, the bot is as it was, in its folder, and works. That folder stays, with
+    /// all that is in it.
+    fn go_to(&self, to: Make) -> Asked<'_, Result<Made, NotChanged>>;
 
     /// Removes a stopped bot for good, with what the computer made for it. The folder it worked in stays,
     /// with all that is in it. [`Away`] while something of it does not go yet: asked again, it goes on.
@@ -135,8 +144,15 @@ pub enum NotMade {
 pub struct Cannot;
 
 /// Why the computer did not change a bot, which is as it was.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum NotChanged {
+    /// As [`NotMade::Folder`].
+    Folder {
+        problem: FolderProblem,
+        bot: Option<BotId>,
+    },
+    /// As [`NotMade::Full`].
+    Full,
     /// The bot works on the owner's own login, and may then not publish by itself.
     LoginMayNotPublish,
     /// As [`Cannot`].
@@ -205,6 +221,10 @@ impl Computer for OutOfReach {
     }
 
     fn change(&self, _: BotAt, _: Publishes) -> Asked<'_, Result<(), NotChanged>> {
+        away()
+    }
+
+    fn go_to(&self, _: Make) -> Asked<'_, Result<Made, NotChanged>> {
         away()
     }
 
