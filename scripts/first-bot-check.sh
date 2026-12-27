@@ -1110,14 +1110,14 @@ start_gives_the_engine_nothing_of_the_owner() {
   is 0
   run start
   is 0
-  # The server, and the two commands that make the sessions.
+  # The server, and the command that makes the session.
   local wanted tool
   wanted="$(printf '{"PATH":"%s","HOME":"%s","SHELL":"%s"}' "$test/v/1/engine-tools/bin" "$test/engine-home" "$test/v/1/engine-tools/shell")"
-  [ "$(cat "$at/orders/engine-ran-with")" = "$wanted"$'\n'"$wanted"$'\n'"$wanted" ] || die "it ran with something else: $(cat "$at/orders/engine-ran-with")"
+  [ "$(cat "$at/orders/engine-ran-with")" = "$wanted"$'\n'"$wanted" ] || die "it ran with something else: $(cat "$at/orders/engine-ran-with")"
   for tool in claude codex node npx; do [ ! -e "$test/v/1/engine-tools/bin/$tool" ] || die "$tool is within its reach"; done
-  # What each of the two services may do there, the node's first.
-  [ "$(cat "$at/orders/rights")" = "orchestration:read orchestration:operate settings:write providers:manage"$'\n'"orchestration:read orchestration:operate" ] ||
-    die "a service has other rights: $(cat "$at/orders/rights")"
+  # What the node service may do there. The page's service has no session.
+  [ "$(cat "$at/orders/rights")" = "orchestration:read orchestration:operate settings:write providers:manage" ] ||
+    die "the services have other rights: $(cat "$at/orders/rights")"
   ! grep -qE '^[[:space:]]*$' "$test/logs/engine.log" || die "an empty line is in the log"
   # Its words are kept, but for those that speak of a secret.
   grep -q 'Listening on' "$test/logs/engine.log" || die "its words are not in the log"
