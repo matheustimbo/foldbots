@@ -1082,7 +1082,8 @@ fn unit<T>(
     ran.inspect_err(log)
 }
 
-/// The word that the bot was resumed, with none its oldest answer, and with none its oldest message. Nothing
+/// The oldest turn to stop, with none the word that the bot was resumed, with none its oldest answer, and with
+/// none its oldest message. Nothing
 /// while it is paused. See [`Engine::deliver`].
 ///
 /// [`Engine::deliver`]: crate::engine::Engine::deliver
@@ -1095,8 +1096,8 @@ fn next_delivery(store: &Store, bot: &BotId, held: &Held) -> rusqlite::Result<Op
                 "SELECT id, body FROM deliveries JOIN bots USING (bot_id)
                  WHERE bot_id = ?1 AND NOT paused AND NOT {}
                    AND coalesce({OF_CHANNEL}, '') NOT IN (SELECT value FROM json_each(?2))
-                   AND (NOT ?3 OR json_type(body, '$.Answer') IS NOT NULL
-                     OR json_type(body, '$.Left') IS NOT NULL)
+                   AND (NOT ?3 OR coalesce(json_type(body, '$.Answer'), json_type(body, '$.Stop'),
+                     json_type(body, '$.Left')) IS NOT NULL)
                  ORDER BY {}, id LIMIT 1",
                 changing::IS_ON_ITS_WAY,
                 changing::ORDER

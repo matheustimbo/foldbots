@@ -72,6 +72,7 @@ mod say;
 mod sight;
 mod story;
 mod teller;
+mod turns;
 
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
@@ -79,7 +80,10 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use central::engine::{Answer, AppBot, Body, Delivery, Engine, EngineError, Key, Moved, Seat};
+use central::engine::{
+    Answer, AppBot, Body, Delivery, Engine, EngineError, Key, Moved, Refused, Report, Seat, Turn,
+    TurnEnd,
+};
 use central::node::NodeAt;
 use central::{Prepared, Reports, Setup};
 use client_contract::{Acts, BotActivity, BotId, ChannelId, MessageId, Strength};
@@ -98,8 +102,11 @@ use crate::secret::SessionToken;
 use desk::Came;
 use doing::Doing;
 use follow::Order;
-use link::{Link, Place, Trouble};
+use link::{Held, Link, Place, Trouble};
 use say::say;
+#[doc(hidden)]
+pub use turns::Hears;
+use turns::{Closed, Names, Stands, Turns};
 
 /// The `engine` section of the central service's file.
 #[derive(Deserialize)]
@@ -118,7 +125,22 @@ struct SectionFile {
 pub async fn engine(setup: Setup) -> Result<Prepared<impl FnOnce(Reports) -> Connector>, String> {
     let mut plan = Plan::read(setup)?;
     let node = plan.node.take();
-    let engine = |reports| plan.connect(reports);
+    let engine = |reports: Reports| {
+        let service = Arc::new(turns::Service(reports.clone()));
+        plan.connect(reports, service)
+    };
+    Ok(Prepared { engine, node })
+}
+
+/// The same, with `hears` told of the bots' turns in place of the service.
+#[doc(hidden)]
+pub async fn engine_heard_by(
+    setup: Setup,
+    hears: Arc<dyn Hears>,
+) -> Result<Prepared<impl FnOnce(Reports) -> Connector>, String> {
+    let mut plan = Plan::read(setup)?;
+    let node = plan.node.take();
+    let engine = |reports| plan.connect(reports, hears);
     Ok(Prepared { engine, node })
 }
 
@@ -260,9 +282,9 @@ impl Plan {
         })
     }
 
-    fn connect(mut self, reports: Reports) -> Connector {
+    fn connect(mut self, reports: Reports, hears: Arc<dyn Hears>) -> Connector {
         let connector = Connector {
-            link: Arc::new(Link::new(self.endpoint, self.token)),
+            link: Arc::new(Link::new(self.endpoint, self.token, hears)),
             app: self.app,
             bots: Mutex::default(),
             reports,
@@ -599,12 +621,14 @@ impl Connector {
                 shared,
             } => {
                 let at = self.at(&bot, &channel)?;
+                let turn = Turn::first(message.clone());
                 let Some(shared) = shared else {
-                    return self.send(&at, &message, &text).await;
+                    return self.begin(&at, turn, &message, &text).await;
                 };
                 at.place.is_among(&shared.name);
                 let text = hear::words(&shared, &text);
-                self.send(&at, &ids::to_one(&message, &bot), &text).await
+                let message = ids::to_one(&message, &bot);
+                self.begin(&at, turn, &message, &text).await
             }
             Body::Answer {
                 channel,
@@ -614,16 +638,58 @@ impl Connector {
                 let at = self.at(&bot, &channel)?;
                 self.answer(&at, request, answer).await
             }
+            Body::GoOn(task) => {
+                let at = self.at(&bot, &task.channel)?;
+                let text = hear::go_on(&task);
+                let message = ids::new_try(&task.turn, &bot);
+                self.begin(&at, task.turn, &message, &text).await
+            }
+            Body::Stop { channel, turn } => {
+                let at = self.at(&bot, &channel)?;
+                if self.is_to_come(&bot, &channel) {
+                    // Its message may be about to come here. The stop is handed over again once that is done.
+                    let place = &at.place;
+                    place.turns().stop(&turn, &bot, place.generation);
+                    return Err(EngineError);
+                }
+                let (done, came) = oneshot::channel();
+                let order = Order::Stop { turn, done };
+                at.orders.send(order).map_err(|_| EngineError)?;
+                came.await.map_err(|_| EngineError)
+            }
             Body::Left { channel } => self.left(&bot, &channel).await,
             Body::Resumed => self.resumed(&bot, id).await,
             Body::Moved(moved) => self.moved(&bot, &moved).await,
         }
     }
 
-    async fn send(&self, at: &At, message: &MessageId, text: &str) -> Result<(), EngineError> {
+    /// Sends the message that begins this turn.
+    async fn begin(
+        &self,
+        at: &At,
+        turn: Turn,
+        message: &MessageId,
+        text: &str,
+    ) -> Result<(), EngineError> {
+        // Until T3 Code answered, or this is given up.
+        let _sending = at.place.sends(ids::message(message, at.place.generation));
+        // Before it goes: its run may be read before T3 Code answered.
+        let generation = at.place.generation;
+        at.place.turns().add(&turn, &at.place.bot, generation);
+        if self.send(at, message, text).await? {
+            return Ok(());
+        }
+        // The thread it went to is no more, and what came of it there cannot be read.
+        self.is_over(&at.place.bot, turn, TurnEnd::Cut).await
+    }
+
+    /// `false` when T3 Code had it already in a thread that was deleted.
+    async fn send(&self, at: &At, message: &MessageId, text: &str) -> Result<bool, EngineError> {
         self.is_free(at).await?;
         let sent = self.link.send(&at.place, message, text).await;
-        self.after(&at.place, sent).await
+        let here = *sent.as_ref().unwrap_or(&true);
+        self.after(&at.place, sent.map(drop)).await?;
+        Ok(here)
     }
 
     async fn answer(&self, at: &At, request: Key, answer: Answer) -> Result<(), EngineError> {
@@ -634,14 +700,14 @@ impl Connector {
         // Again for the same request, it is the same message.
         let message = MessageId(format!("answer {}", request.as_str()));
         let (done, came) = oneshot::channel();
-        let order = Order {
+        let order = Order::Answer {
             request,
             answer,
             done,
         };
         at.orders.send(order).map_err(|_| EngineError)?;
         match (came.await.map_err(|_| EngineError)?, words) {
-            (Came::TooLate, Some(words)) => self.send(at, &message, &words).await,
+            (Came::TooLate, Some(words)) => self.send(at, &message, &words).await.map(drop),
             _ => Ok(()),
         }
     }
@@ -717,18 +783,38 @@ impl Connector {
     /// goes to its threads here, as they wrote it, and then the old thread goes to the archive: that it is there
     /// says that all of this was done. It begins again from any point, since each step looks what is so.
     async fn moved(&self, bot: &BotId, moved: &Moved) -> Result<(), EngineError> {
-        for seat in &moved.channels {
-            let was = self.behind(bot, &seat.channel, moved)?;
-            self.over_from(bot, &was, Some((seat, moved.since))).await?;
+        // Each is known before the first is seen to: a stop asks whether what it is for is still to come.
+        let seats = moved
+            .channels
+            .iter()
+            .map(|seat| (&seat.channel, Some(seat)));
+        let left = moved.left.iter().map(|channel| (channel, None));
+        let mut all = Vec::new();
+        for (channel, seat) in seats.chain(left) {
+            all.push((channel, seat, self.behind(bot, channel, moved)?));
         }
-        for channel in &moved.left {
-            let was = self.behind(bot, channel, moved)?;
-            self.over_from(bot, &was, None).await?;
-        }
-        if let Some(runs) = self.all().get_mut(bot).and_then(|bot| bot.runs.as_mut()) {
-            runs.behind.retain(|(of, _), _| *of != moved.generation);
+        // What followed the old threads tells nothing more after this.
+        let before = {
+            let bots = self.all();
+            let runs = bots.get(bot).and_then(|bot| bot.runs.as_ref());
+            runs.ok_or(EngineError)?.before.clone()
+        };
+        before.await;
+        for (channel, seat, was) in all {
+            let goes_on = seat.map(|seat| (seat, moved.since));
+            self.over_from(bot, &was, goes_on).await?;
+            if let Some(runs) = self.all().get_mut(bot).and_then(|bot| bot.runs.as_mut()) {
+                runs.behind.remove(&(moved.generation, channel.clone()));
+            }
         }
         Ok(())
+    }
+
+    /// Whether what the bot was asked in this channel in another folder may still come to where it is.
+    fn is_to_come(&self, bot: &BotId, channel: &ChannelId) -> bool {
+        let all = self.all();
+        let runs = all.get(bot).and_then(|bot| bot.runs.as_ref());
+        runs.is_some_and(|runs| runs.behind.keys().any(|(_, at)| at == channel))
     }
 
     /// Where the bot was in this channel. Nowhere yet when the bot is paused, or when nobody said here that it
@@ -762,37 +848,182 @@ impl Connector {
         was: &Place,
         goes_on: Option<(&Seat, i64)>,
     ) -> Result<(), EngineError> {
-        match self.link.is_there(was).await {
-            Ok(true) => {}
-            Ok(false) => return Ok(()),
+        let held = match self.link.held(was).await {
+            Ok(held) => held,
             Err(trouble) => return self.after(was, Err(trouble)).await,
-        }
-        let halted = self.link.halt(was).await;
-        self.after(was, halted).await?;
-        if let Some((seat, since)) = goes_on {
-            let unanswered = match self.link.unanswered(was, since).await {
-                Ok(unanswered) => unanswered,
-                Err(trouble) => return self.after(was, Err(trouble)).await,
-            };
-            for message in unanswered {
-                let at = self.at(bot, &seat.channel)?;
-                let text = match &seat.name {
-                    Some(name) => {
-                        at.place.is_among(name);
-                        hear::alone(name, &message.text)
-                    }
-                    None => message.text,
-                };
-                self.is_free(&at).await?;
-                let id = ids::moved(&message.id, at.place.generation - was.generation);
-                let sent = self.link.send_moved(&at.place, id, &text).await;
-                self.after(&at.place, sent).await?;
+        };
+        let is_there = match held {
+            Held::Here(thread) if thread.archived_at.is_some() => return Ok(()),
+            Held::Here(_) => true,
+            Held::Deleted | Held::Never => false,
+        };
+        let open = match self.link.hears.open_turns(bot, &was.channel).await {
+            Err(Refused::Unavailable | Refused::TooMany) => return Err(EngineError),
+            open => open.unwrap_or_default(),
+        };
+        let mut went = Vec::new();
+        if is_there {
+            let halted = self.link.end_all(was).await;
+            self.after(was, halted).await?;
+            if let Some((seat, since)) = goes_on {
+                went = self.goes_along(bot, was, seat, since, &open).await?;
             }
+        }
+        let closed = goes_on.map_or(Closed::Left, |(_, since)| Closed::Since(since));
+        let sent = |turn: &Turn| ids::of_turn(turn, bot, was.generation);
+        let stay = |turn: &Turn| !sent(turn).iter().any(|id| went.contains(id));
+        let mut stay: Vec<_> = open.into_iter().filter(stay).collect();
+        if let Some((seat, _)) = goes_on {
+            // One that went along before this began again may be in the old thread no more.
+            let place = self.at(bot, &seat.channel)?.place;
+            let mut here = Vec::new();
+            for turn in &stay {
+                here.push(self.had(&place, turn).await?);
+            }
+            let mut here = here.into_iter();
+            stay.retain(|_| here.next() == Some(false));
+        }
+        self.end_turns(bot, was, is_there, closed, stay).await?;
+        if !is_there {
+            return Ok(());
         }
         let left = self.link.leave(was).await;
         self.after(was, left).await?;
         let done = self.link.archive(was).await;
         self.after(was, done).await
+    }
+
+    /// Sends what the bot did not answer there to where it is now, and gives back which messages those were. Each
+    /// begins the turn there that it began before.
+    async fn goes_along(
+        &self,
+        bot: &BotId,
+        was: &Place,
+        seat: &Seat,
+        since: i64,
+        open: &[Turn],
+    ) -> Result<Vec<crate::ids::MessageId>, EngineError> {
+        let unanswered = match self.link.unanswered(was, since).await {
+            Ok(unanswered) => unanswered,
+            Err(trouble) => {
+                self.after(was, Err(trouble)).await?;
+                return Err(EngineError);
+            }
+        };
+        let mut went = Vec::new();
+        for message in unanswered {
+            let at = self.at(bot, &seat.channel)?;
+            let place = &at.place;
+            let id = ids::moved(&message.id, place.generation - was.generation);
+            if place.turns().is_to_end(&id) {
+                continue;
+            }
+            let text = match &seat.name {
+                Some(name) => {
+                    place.is_among(name);
+                    hear::alone(name, &message.text)
+                }
+                None => message.text,
+            };
+            self.is_free(&at).await?;
+            let _sending = place.sends(id.clone());
+            let begins = |turn: &&Turn| ids::of_turn(turn, bot, place.generation).contains(&id);
+            let turn = open.iter().find(begins);
+            if let Some(turn) = turn {
+                place.turns().add(turn, bot, place.generation);
+            }
+            let sent = self.link.send_moved(place, id, &text).await;
+            let here = *sent.as_ref().unwrap_or(&true);
+            self.after(place, sent.map(drop)).await?;
+            if let Some(turn) = turn.filter(|_| !here) {
+                self.is_over(bot, turn.clone(), TurnEnd::Cut).await?;
+            }
+            went.push(message.id);
+        }
+        Ok(went)
+    }
+
+    /// Tells how each of these turns is over that was open where the bot was and does not go along: nothing
+    /// follows the thread there any more. What T3 Code never had there is still to come, and is not over.
+    async fn end_turns(
+        &self,
+        bot: &BotId,
+        was: &Place,
+        is_there: bool,
+        closed: Closed,
+        open: Vec<Turn>,
+    ) -> Result<(), EngineError> {
+        if open.is_empty() {
+            return Ok(());
+        }
+        let is_stopped = |turn: &Turn| {
+            let all = self.all();
+            let runs = all.get(bot).and_then(|bot| bot.runs.as_ref());
+            let room = runs.and_then(|runs| runs.rooms.get(&was.channel));
+            room.is_some_and(|room| room.place.turns().is_stopped(turn))
+        };
+        let names = Mutex::new(Names::default());
+        for turn in &open {
+            let mut names = names.lock().unwrap_or_else(PoisonError::into_inner);
+            if is_stopped(turn) {
+                names.stop(turn, bot, was.generation);
+            } else {
+                names.add(turn, bot, was.generation);
+            }
+        }
+        let mut in_thread = Vec::new();
+        if is_there {
+            let story = match follow::look(&self.link, was).await {
+                Ok(story) => story,
+                Err(trouble) => return self.after(was, Err(trouble)).await,
+            };
+            let chains = story.chains(&names.lock().unwrap_or_else(PoisonError::into_inner));
+            in_thread.extend(chains.into_iter().map(|chain| chain.turn));
+            let hears = &*self.link.hears;
+            let (mut turns, stands) = (Turns::default(), Stands::closed(&story, closed));
+            turns.begin(hears, bot, &names, &stands).await;
+            turns.end(hears, bot, &names, &stands, |_| false).await;
+            if turns.owes(&names, &story) {
+                return Err(EngineError);
+            }
+        }
+        for turn in open {
+            if in_thread.contains(&turn) {
+                continue;
+            }
+            // It was in one that was deleted.
+            let how = match closed {
+                Closed::Since(_) if !is_stopped(&turn) => TurnEnd::Cut,
+                _ => TurnEnd::Stopped,
+            };
+            if self.had(was, &turn).await? {
+                self.is_over(bot, turn, how).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether T3 Code took what began this turn at this place.
+    async fn had(&self, place: &Place, turn: &Turn) -> Result<bool, EngineError> {
+        let had = match self.link.client().await {
+            Ok(client) => self.link.had(&client, place, turn).await,
+            Err(trouble) => Err(trouble),
+        };
+        match had {
+            Ok(had) => Ok(had),
+            Err(trouble) => {
+                self.after(place, Err(trouble)).await?;
+                Err(EngineError)
+            }
+        }
+    }
+
+    async fn is_over(&self, bot: &BotId, turn: Turn, how: TurnEnd) -> Result<(), EngineError> {
+        let ended = Report::Ended { turn, how };
+        match self.link.hears.report(bot, ended).await {
+            Err(Refused::Unavailable | Refused::TooMany) => Err(EngineError),
+            _ => Ok(()),
+        }
     }
 
     /// What became of something for the bot. One that is paused has nothing in its way, nor has one that is at

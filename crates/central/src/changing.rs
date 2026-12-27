@@ -147,13 +147,14 @@ fn drop_the_wordless(tx: &Tx<'_>, bot: &BotId) -> Sql<()> {
     tx.sql.execute(answers, [&bot.0, &resumed]).map(drop)
 }
 
-/// The order of the deliveries, before their ids: each [`Body::Left`] and [`Body::Moved`], [`Body::Resumed`],
-/// the answers, and then each [`Body::Message`].
+/// The order of the deliveries, before their ids: each [`Body::Left`] and [`Body::Moved`], each [`Body::Stop`],
+/// [`Body::Resumed`], the answers, and then each [`Body::Message`] and [`Body::GoOn`].
 pub(crate) const ORDER: &str = r#"CASE
   WHEN substr(body, 1, 8) IN ('{"Left":', '{"Moved"') THEN 0
-  WHEN body = '"Resumed"' THEN 1
-  WHEN substr(body, 1, 11) = '{"Message":' THEN 3
-  ELSE 2 END"#;
+  WHEN substr(body, 1, 8) = '{"Stop":' THEN 1
+  WHEN body = '"Resumed"' THEN 2
+  WHEN substr(body, 1, 11) = '{"Message":' OR substr(body, 1, 8) = '{"GoOn":' THEN 4
+  ELSE 3 END"#;
 
 /// Ends what the bot asked and nobody answered, in one channel or in all.
 pub(crate) fn end_requests(tx: &mut Tx<'_>, bot: &BotId, only: Option<&ChannelId>) -> Sql<()> {
@@ -633,4 +634,81 @@ fn take_out(tx: &mut Tx<'_>, bot: &BotId) -> Sql<()> {
     tx.errands
         .extend(at.map(|at| Errand::Step(at, Step::Forget)));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Which goes first, and in which channel each waits, is read from the text the store keeps.
+    #[test]
+    fn a_delivery_has_its_place_and_its_channel_by_its_text() {
+        use crate::engine::{Answer, GoOn, Key, Turn};
+        let channel = || ChannelId("c".into());
+        let message = || MessageId("m".into());
+        let sql = rusqlite::Connection::open_in_memory().expect("a store");
+        let read = format!(
+            "SELECT {ORDER}, {} FROM (SELECT ?1 AS body)",
+            crate::space::OF_CHANNEL
+        );
+        let bodies = [
+            (Body::Left { channel: channel() }, None),
+            (
+                Body::Moved(Moved {
+                    generation: 1,
+                    folder: FolderPath("a".into()),
+                    channels: vec![],
+                    left: vec![channel()],
+                    since: 0,
+                }),
+                None,
+            ),
+            (
+                Body::Stop {
+                    channel: channel(),
+                    turn: Turn::first(message()),
+                },
+                Some("c"),
+            ),
+            (Body::Resumed, None),
+            (
+                Body::Answer {
+                    channel: channel(),
+                    request: Key::parse("k").expect("a key"),
+                    answer: Answer::Deny,
+                },
+                Some("c"),
+            ),
+            (
+                Body::Message {
+                    channel: channel(),
+                    message: message(),
+                    text: "hi".into(),
+                    shared: None,
+                },
+                Some("c"),
+            ),
+            (
+                Body::GoOn(GoOn {
+                    channel: channel(),
+                    turn: Turn {
+                        message: message(),
+                        attempt: 2,
+                    },
+                    request: "hi".into(),
+                    steps: vec![],
+                }),
+                Some("c"),
+            ),
+        ];
+        let places = bodies.map(|(body, of)| {
+            let text = json(&body).expect("text");
+            let row =
+                |r: &rusqlite::Row<'_>| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?));
+            let (place, channel) = sql.query_row(&read, [text], row).expect("a row");
+            assert_eq!(channel.as_deref(), of, "{body:?}");
+            place
+        });
+        assert_eq!(places, [0, 0, 1, 2, 3, 4, 4]);
+    }
 }

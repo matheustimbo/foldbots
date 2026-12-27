@@ -23,10 +23,13 @@ use tokio::time::Instant;
 use super::doing::Doing;
 use super::ids::{self, Does};
 use super::say::{Said, clean, say};
+use central::engine::Turn;
+
+use super::turns::{Hears, Names};
 use crate::client::{environment, projects, session_scopes};
 use crate::command::{
-    Command, DispatchMode, InteractionMode, MessageDispatch, ModelSelection, RuntimeMode,
-    ThreadCreate,
+    AfterLimit, Command, DispatchMode, InteractionMode, MessageDispatch, ModelSelection,
+    RuntimeMode, ThreadCreate,
 };
 use crate::engine::{BOT_DRIVER, known, program_of, thread_deleted, thread_not_found};
 use crate::ids::{CommandId, MessageId, ProjectId, ProviderInstanceId, RunId, ThreadId};
@@ -37,7 +40,7 @@ use crate::rpc::{
     Rpc,
 };
 use crate::secret::SessionToken;
-use crate::turn::{ProviderSession, RunStands, RunStatus, ThreadWork};
+use crate::turn::{ProviderSession, RunStands, RunStatus, ThreadTurns, ThreadWork};
 use crate::{Endpoint, T3Client, T3Error};
 
 /// What the session may do, and no more: with less the bots do not work, and with more the token
@@ -233,6 +236,10 @@ pub(super) struct Place {
     told: StdMutex<HashSet<String>>,
     /// The messages this program sent it whose turn was not seen to end.
     awaited: StdMutex<HashSet<MessageId>>,
+    /// Those that are being sent at this moment, each as often as it is.
+    sending: StdMutex<HashMap<MessageId, usize>>,
+    /// The turns the service is still to hear of.
+    pub turns: StdMutex<Names>,
     /// Which of its threads the bot is in, from 1.
     nth: AtomicU32,
     /// The next attempt of a command whose ids T3 Code refused so far.
@@ -275,6 +282,8 @@ impl Place {
             away: Said::default(),
             told: StdMutex::default(),
             awaited: StdMutex::default(),
+            sending: StdMutex::default(),
+            turns: StdMutex::default(),
             nth: AtomicU32::new(1),
             refused: StdMutex::default(),
             // One may be there from before this program started.
@@ -423,6 +432,30 @@ impl Place {
         self.awaited.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// For as long as this is held, the message may get to T3 Code at any moment.
+    pub fn sends(&self, message: MessageId) -> Sending<'_> {
+        *self.sending_now().entry(message.clone()).or_default() += 1;
+        Sending {
+            place: self,
+            message,
+        }
+    }
+
+    fn sending_now(&self) -> std::sync::MutexGuard<'_, HashMap<MessageId, usize>> {
+        self.sending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a message that begins this turn is being sent.
+    pub fn is_sending(&self, turn: &Turn) -> bool {
+        let sending = self.sending_now();
+        let mut ids = ids::of_turn(turn, &self.bot, self.generation).into_iter();
+        ids.any(|id| sending.contains_key(&id))
+    }
+
+    pub fn turns(&self) -> std::sync::MutexGuard<'_, Names> {
+        self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn say_deleted(&self, thread: &ThreadId) {
         let about = format!("deleted {}", thread.as_str());
         self.tell_once(about, &Trouble::Deleted.to_string());
@@ -446,22 +479,43 @@ pub(super) enum Held {
     Never,
 }
 
+/// See [`Place::sends`].
+pub(super) struct Sending<'a> {
+    place: &'a Place,
+    message: MessageId,
+}
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        let mut sending = self.place.sending_now();
+        if let Some(left) = sending.get_mut(&self.message) {
+            *left -= 1;
+            if *left == 0 {
+                sending.remove(&self.message);
+            }
+        }
+    }
+}
+
 /// The connection to T3 Code, made when it is first needed and again after it closed.
 #[derive(Debug)]
 pub(super) struct Link {
     endpoint: Endpoint,
     token: SessionToken,
     client: Mutex<Option<T3Client>>,
+    /// Who is told of the bots' turns.
+    pub hears: Arc<dyn Hears>,
     /// An untested version was said once.
     untested: Said,
 }
 
 impl Link {
-    pub fn new(endpoint: Endpoint, token: SessionToken) -> Self {
+    pub fn new(endpoint: Endpoint, token: SessionToken, hears: Arc<dyn Hears>) -> Self {
         Self {
             endpoint,
             token,
             client: Mutex::default(),
+            hears,
             untested: Said::default(),
         }
     }
@@ -587,7 +641,7 @@ impl Link {
         place: &Place,
         message: &OwnerMessage,
         text: &str,
-    ) -> Result<(), Trouble> {
+    ) -> Result<bool, Trouble> {
         let id = ids::send(message, place.generation);
         let message = ids::message(message, place.generation);
         self.send_as(place, id, message, text).await
@@ -599,25 +653,25 @@ impl Link {
         place: &Place,
         message: MessageId,
         text: &str,
-    ) -> Result<(), Trouble> {
+    ) -> Result<bool, Trouble> {
         let id = ids::command(Does::Send, message.as_str());
         self.send_as(place, id, message, text).await
     }
 
+    /// `false` when T3 Code had it already in a thread that was deleted.
     async fn send_as(
         &self,
         place: &Place,
         id: CommandId,
         message: MessageId,
         text: &str,
-    ) -> Result<(), Trouble> {
+    ) -> Result<bool, Trouble> {
         let client = self.ready(place).await?;
         let thread = self.current(&client, place).await?;
         self.make_fit(&client, place, thread).await?;
         // Before it goes: its turn may end before the thread is followed, and is news all the same.
         place.awaited().insert(message.clone());
-        let about = format!("elsewhere {}", message.as_str());
-        let command = message_of(place, &place.thread(), message, words(text));
+        let command = message_of(place, &place.thread(), message.clone(), words(text));
         place.stir();
         let sent = self.dispatch(&client, place, id, command, "the message");
         match sent.await {
@@ -626,10 +680,11 @@ impl Link {
                 let line = "T3 Code took a message you wrote in the thread that was then deleted, \
                             and does not take it again. If the app shows no answer to it, the answer \
                             is lost with that thread: write it again";
-                place.tell_once(about, line);
-                Ok(())
+                place.tell_once(format!("elsewhere {}", message.as_str()), line);
+                place.awaited().remove(&message);
+                Ok(false)
             }
-            sent => sent,
+            sent => sent.map(|()| true),
         }
     }
 
@@ -729,7 +784,7 @@ impl Link {
 
     /// Ends all that the bot does at this place, and has T3 Code hold what waits there. No session of the
     /// provider is left open for it.
-    pub async fn halt(&self, place: &Place) -> Result<(), Trouble> {
+    pub async fn end_all(&self, place: &Place) -> Result<(), Trouble> {
         let client = self.client().await?;
         self.find(&client, place).await?;
         let id = place.thread();
@@ -763,8 +818,16 @@ impl Link {
                 return Ok(());
             };
             let mut open = now.runs;
+            // T3 Code goes on by itself with one that its restart cut or that met the usage limit, unless the
+            // thread was stopped since.
+            let last = open.iter().rfind(|run| run.status != RunStatus::Queued);
+            let may_go_on = last
+                .is_some_and(|run| matches!(run.status, RunStatus::Failed | RunStatus::Cancelled));
             open.retain(|run| !run.status.ended());
             if open.is_empty() {
+                if look == 0 && may_go_on {
+                    self.hush(&client, place, &id).await?;
+                }
                 return self.detach(&client, place, &now.provider_sessions).await;
             }
             if look == 0 {
@@ -780,35 +843,21 @@ impl Link {
         Err(Trouble::AtWork)
     }
 
-    /// Whether the thread of this place is there, and not in the archive.
-    pub async fn is_there(&self, place: &Place) -> Result<bool, Trouble> {
+    /// The thread of this place.
+    pub async fn held(&self, place: &Place) -> Result<Held, Trouble> {
         let client = self.client().await?;
         self.find(&client, place).await?;
-        let held = self.thread(&client, &place.thread()).await?;
-        Ok(matches!(held, Held::Here(thread) if thread.archived_at.is_none()))
+        self.thread(&client, &place.thread()).await
     }
 
     /// The owner's messages in a halted thread that the bot did not answer, in order: those that wait, and
-    /// those whose turn was stopped or failed since then. T3 Code keeps none whose turn was taken back.
+    /// those whose turn was stopped or failed since then. T3 Code keeps none whose turn was taken back. One that
+    /// went again has the id it had first: it is the same message of the owner's.
     pub async fn unanswered(&self, place: &Place, since: i64) -> Result<Vec<Message>, Trouble> {
         let client = self.client().await?;
         let turns = client.call(GetThreadTurns::new(place.thread())).await;
         let turns = turns.map_err(|error| Trouble::of("to read its thread", &error))?;
-        let mut messages: HashMap<_, _> = turns
-            .messages
-            .into_iter()
-            .map(|m| (m.id.clone(), m))
-            .collect();
-        let mut unanswered = Vec::new();
-        for run in &turns.runs {
-            // One that went again is answered there, or goes on as that one.
-            let went_again = messages.contains_key(&ids::again(&run.message_id));
-            if run.status == RunStatus::Completed || run.ended_before(since) || went_again {
-                continue;
-            }
-            unanswered.extend(messages.remove(&run.message_id).filter(is_the_owners));
-        }
-        Ok(unanswered)
+        Ok(unanswered(turns, since))
     }
 
     /// Puts a thread away where nothing goes on any more. The owner can take it out again in T3 Code.
@@ -840,6 +889,48 @@ impl Link {
         }
     }
 
+    /// Whether T3 Code has a message that begins this turn, in this thread.
+    pub async fn has(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        thread: &ThreadId,
+        turn: &Turn,
+    ) -> Result<bool, Trouble> {
+        let ids = ids::of_turn(turn, &place.bot, place.generation);
+        let now = self.work(client, thread).await?;
+        let mut runs = now.iter().flat_map(|now| &now.runs);
+        Ok(runs.any(|run| run.message_id.as_ref().is_some_and(|id| ids.contains(id))))
+    }
+
+    /// Whether T3 Code took what began this turn, asked while the bot has no thread: it was then in one that was
+    /// deleted, of which nothing can be read.
+    ///
+    /// The command that sends the message goes under its own id, as something else for a thread that never is. T3
+    /// Code says of an id it took that it was for another thread. One it did not take it refuses, and the message
+    /// goes under the next id when it comes.
+    pub async fn had(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        turn: &Turn,
+    ) -> Result<bool, Trouble> {
+        for message in ids::sent_as(turn, &place.bot) {
+            let id = ids::send(&message, place.generation);
+            let nothing = Command::ThreadRename {
+                thread_id: ids::no_thread(),
+                title: "none".into(),
+            };
+            let what = "to ask whether it had a message";
+            match self.dispatch(client, place, id, nothing, what).await {
+                Err(Trouble::Elsewhere(_)) => return Ok(true),
+                Ok(()) | Err(Trouble::Refused(_)) => {}
+                Err(trouble) => return Err(trouble),
+            }
+        }
+        Ok(false)
+    }
+
     async fn detach(
         &self,
         client: &T3Client,
@@ -866,6 +957,41 @@ impl Link {
         id: &ThreadId,
     ) -> Result<(), Trouble> {
         self.stop_now(client, place, id, None).await
+    }
+
+    /// Keeps T3 Code from going on by itself with the last turn, which its restart cut: it looks whether the thread
+    /// was stopped since. `false` when it refuses.
+    pub async fn halt(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        id: &ThreadId,
+    ) -> Result<bool, Trouble> {
+        taken(self.stop_now(client, place, id, None).await)
+    }
+
+    /// Keeps T3 Code from going on by itself with this turn once the usage limit is over, also when it did not plan
+    /// to yet. To stop the thread would do so too, and T3 Code would then hold what waits there for as long as this
+    /// is the last turn. `false` when it refuses, as where it cannot go on with it.
+    pub async fn stay_after_limit(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        thread: &ThreadId,
+        run: &RunId,
+        until: &str,
+    ) -> Result<bool, Trouble> {
+        let id = ids::command(Does::StayAfterLimit, run.as_str());
+        let command = Command::ThreadAfterLimit {
+            thread_id: thread.clone(),
+            limit_recovery: AfterLimit {
+                run_id: run.clone(),
+                reset_at: until.to_owned(),
+                auto_resume: false,
+            },
+        };
+        let what = "to leave a turn at the usage limit";
+        taken(self.dispatch(client, place, id, command, what).await)
     }
 
     /// Each time under an id of its own: T3 Code does nothing for one it had, and it can take a stop without
@@ -1250,6 +1376,33 @@ fn message_of(place: &Place, thread: &ThreadId, message_id: MessageId, text: Str
     })
 }
 
+/// See [`Link::unanswered`].
+fn unanswered(turns: ThreadTurns, since: i64) -> Vec<Message> {
+    let mut messages: HashMap<_, _> = turns
+        .messages
+        .into_iter()
+        .map(|m| (m.id.clone(), m))
+        .collect();
+    let sent = turns.runs.iter().map(|run| &run.message_id);
+    let first: HashMap<_, _> = sent.map(|id| (ids::again(id), id.clone())).collect();
+    let mut unanswered = Vec::new();
+    for run in &turns.runs {
+        // One that went again is answered there, or goes on as that one.
+        let went_again = messages.contains_key(&ids::again(&run.message_id));
+        if run.status == RunStatus::Completed || run.ended_before(since) || went_again {
+            continue;
+        }
+        let message = messages.remove(&run.message_id).filter(is_the_owners);
+        unanswered.extend(message.map(|mut message| {
+            if let Some(id) = first.get(&message.id) {
+                message.id = id.clone();
+            }
+            message
+        }));
+    }
+    unanswered
+}
+
 /// Whether this program sent it for the owner, under an id of its own.
 fn is_the_owners(message: &Message) -> bool {
     message.role == Role::User
@@ -1311,7 +1464,35 @@ fn says(cause: &Value, this: impl Fn(&Value) -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use central::engine::{Refused, Report, Turn};
+    use futures_util::future::BoxFuture;
     use serde_json::json;
+
+    /// It goes to the other folder under the id the owner's message has there, by whichever way it comes.
+    #[test]
+    fn a_message_that_went_again_is_the_one_it_was() {
+        let sent = MessageId::new(format!("{}1", ids::OURS));
+        let again = ids::again(&sent);
+        let run = |id: &str, message: &MessageId, status: &str| {
+            json!({
+                "id": id, "threadId": "t", "userMessageId": message, "status": status,
+                "completedAt": "2026-12-22T05:00:00.000Z"
+            })
+        };
+        let said = |id: &MessageId| {
+            json!({
+                "id": id, "threadId": "t", "role": "user", "text": "go", "createdBy": "user",
+                "creationSource": "web", "attachments": [], "streaming": false
+            })
+        };
+        let turns = json!({
+            "runs": [run("1", &sent, "interrupted"), run("2", &again, "interrupted")],
+            "messages": [said(&sent), said(&again)]
+        });
+        let turns = serde_json::from_value(turns).expect("a thread");
+        let ids: Vec<_> = unanswered(turns, 0).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, [sent]);
+    }
 
     /// Its reason can quote this message or one before it, so no word of it is shown.
     #[test]
@@ -1359,10 +1540,31 @@ mod tests {
         }
     }
 
+    #[derive(Debug)]
+    struct Nobody;
+
+    impl Hears for Nobody {
+        fn report<'a>(&'a self, _: &'a BotId, _: Report) -> BoxFuture<'a, Result<(), Refused>> {
+            unreachable!("nothing is told")
+        }
+
+        fn open_turns<'a>(
+            &'a self,
+            _: &'a BotId,
+            _: &'a ChannelId,
+        ) -> BoxFuture<'a, Result<Vec<Turn>, Refused>> {
+            unreachable!("nothing is asked")
+        }
+    }
+
     #[test]
     fn the_link_shows_no_token() {
         let endpoint = Endpoint::parse("http://127.0.0.1:1").expect("an endpoint");
-        let link = Link::new(endpoint, SessionToken::new("tok-secret-1"));
+        let link = Link::new(
+            endpoint,
+            SessionToken::new("tok-secret-1"),
+            Arc::new(Nobody),
+        );
         assert!(!format!("{link:?}").contains("tok-secret-1"));
     }
 }

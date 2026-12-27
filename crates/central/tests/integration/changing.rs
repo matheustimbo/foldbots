@@ -157,6 +157,8 @@ pub(crate) fn handed(world: &World) -> Vec<String> {
     let word = |body: Body| match body {
         Body::Message { text, .. } => text,
         Body::Answer { request, .. } => format!("answer to {}", request.as_str()),
+        Body::GoOn(on) => format!("go on with {}", on.turn.message.0),
+        Body::Stop { turn, .. } => format!("stop {}", turn.message.0),
         Body::Resumed => "resumed".into(),
         Body::Left { channel } => format!("left {}", channel.0),
         Body::Moved(_) => "moved".into(),

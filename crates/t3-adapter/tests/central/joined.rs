@@ -1274,7 +1274,7 @@ async fn a_node_without_the_section_leaves_everything_as_it_is_today() {
 // ---------- the connector is told ----------
 
 /// What the service says of a bot, for one that the files name too: the connector goes by the last word.
-fn told(over: impl FnOnce(&mut AppBot)) -> AppBot {
+pub fn told(over: impl FnOnce(&mut AppBot)) -> AppBot {
     let mut told = AppBot {
         bot: BotId("lia".into()),
         name: "Lia".into(),

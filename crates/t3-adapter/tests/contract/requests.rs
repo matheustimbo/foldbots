@@ -26,7 +26,7 @@ impl Talk {
     }
 
     /// The owner's file says that the bot asks first. The central service reads it when it starts.
-    fn asks_first(&self) {
+    pub fn asks_first(&self) {
         let file = self.lab.dir().join("central/central.json");
         let central = fs::read_to_string(&file).expect("the file");
         let mut central: Value = serde_json::from_str(&central).expect("json");
@@ -85,7 +85,7 @@ impl Talk {
     }
 
     /// How the turns of the thread stand, in order.
-    async fn stand(&self, thread: &ThreadId) -> Vec<String> {
+    pub async fn stand(&self, thread: &ThreadId) -> Vec<String> {
         let raw = self.raw_thread(thread).await;
         let runs = raw["runs"].as_array().expect("runs").iter();
         runs.map(|run| run["status"].as_str().unwrap_or_default().to_owned())
@@ -182,7 +182,7 @@ fn uses_another(id: &str, first: &str, then: &str) -> Vec<String> {
 }
 
 /// A tool whose request the bot waits on, and what it says after the answer.
-fn asks_then_says(id: &str, line: &str, text: &str) -> Vec<String> {
+pub fn asks_then_says(id: &str, line: &str, text: &str) -> Vec<String> {
     let mut steps = uses_it(id, "Bash", &command(line), json!({}));
     steps.extend([says("after", text), ends(None)]);
     steps

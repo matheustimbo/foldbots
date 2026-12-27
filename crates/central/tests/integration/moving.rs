@@ -6,7 +6,7 @@ use crate::support;
 
 use central::Step;
 use central::computer::{NotChanged, State};
-use central::engine::{Body, Moved, Report, Seat};
+use central::engine::{Body, GoOn, Moved, Report, Seat, Turn};
 use client_contract::CommandRejection as Why;
 use client_contract::*;
 use std::time::Duration;
@@ -564,4 +564,54 @@ async fn what_waited_for_an_edit_with_the_same_folder_goes_once_it_is_over() {
         world.hand.wait(expected.len()).await;
         assert_eq!(handed(&world), expected);
     }
+}
+
+/// The engine cannot take the word of the move yet. A turn to stop passes it, since the bot may be at work in just
+/// that one, and a new try waits for it: it would begin beside what is still to go along.
+#[tokio::test]
+async fn a_stop_passes_the_move_and_a_new_try_waits_for_it() {
+    let tower = Tower::whole();
+    let mut world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let BotMade {
+        bot_id, channel_id, ..
+    } = pipa(&mut client, &tower).await;
+    world.hand.down(true);
+    let went = client.ask_with(&goes(&bot_id, notas())).await;
+    assert_eq!(went, ACCEPTED);
+    world.hand.wait_tries(1).await;
+    world.stop().await;
+    let turn = |message: &str| Turn::first(MessageId(message.into()));
+    let bodies = [
+        Body::GoOn(GoOn {
+            channel: channel_id.clone(),
+            turn: Turn {
+                attempt: 2,
+                ..turn("one")
+            },
+            request: "tidy".into(),
+            steps: vec![],
+        }),
+        Body::Stop {
+            channel: channel_id.clone(),
+            turn: turn("two"),
+        },
+    ];
+    let sql = rusqlite::Connection::open(world.path()).expect("the store");
+    for body in bodies {
+        let body = serde_json::to_string(&body).expect("json");
+        let into = "INSERT INTO deliveries (bot_id, body) VALUES (?1, ?2)";
+        sql.execute(into, [&bot_id.0, &body]).expect("it waits");
+    }
+    drop(sql);
+    world.hand.down(false);
+    // The word of the move is of no channel.
+    world.hand.busy_but_for(Some(channel_id));
+    world.start().await;
+    world.hand.wait(1).await;
+    tokio::time::sleep(SHORT).await;
+    assert_eq!(handed(&world), ["stop two"]);
+    world.hand.busy_but_for(None);
+    world.hand.wait(3).await;
+    assert_eq!(handed(&world), ["stop two", "moved", "go on with one"]);
 }

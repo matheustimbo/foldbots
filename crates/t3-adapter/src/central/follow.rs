@@ -46,17 +46,19 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use central::Reports;
-use central::engine::{Answer, Key};
+use central::engine::{Answer, Key, Turn};
 use client_contract::BotActivity;
 use futures_util::FutureExt;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 use super::desk::{self, At, Came, Desk, Waits};
+use super::ids;
 use super::link::{Held, Link, Place, Trouble, View};
 use super::sight::{Sight, SubscribeSight};
 use super::story::{Note, Stands, Story, Stranger};
 use super::teller::Teller;
+use super::turns::{self, Chain, Turns};
 use crate::client::Subscription;
 use crate::ids::{RunId, ThreadId};
 use crate::model::ThreadSummary;
@@ -79,14 +81,73 @@ const LAST_PUT_BACK: Duration = Duration::from_secs(60);
 /// then told once.
 const AT_ONCE: usize = 256;
 
-/// The owner's answer to a request. It goes through what follows the thread, which knows the request.
+/// What goes through what follows the thread, which knows its requests and its turns. Each `done` is told once
+/// nothing is left to do with it. Dropped, it comes again.
 #[derive(Debug)]
-pub(super) struct Order {
-    pub request: Key,
-    pub answer: Answer,
-    /// Told what became of it once T3 Code has the answer for good, or takes none any more. Dropped, it
-    /// comes again.
-    pub done: oneshot::Sender<Came>,
+pub(super) enum Order {
+    /// The owner's answer to a request, and what became of it.
+    Answer {
+        request: Key,
+        answer: Answer,
+        done: oneshot::Sender<Came>,
+    },
+    /// This turn is to end.
+    Stop {
+        turn: Turn,
+        done: oneshot::Sender<()>,
+    },
+}
+
+/// Whether this program sent a message for this turn and did not see its run end. T3 Code may never have got it.
+fn is_sent(place: &Place, turn: &Turn) -> bool {
+    let awaited = place.awaited();
+    let mut ids = ids::of_turn(turn, &place.bot, place.generation).into_iter();
+    ids.any(|id| awaited.contains(&id))
+}
+
+/// Tells of the turns that were in the thread that was deleted while this program did not follow it. What T3 Code
+/// did not get yet is not among them: it goes to the next thread.
+async fn cut_lost_turns(
+    link: &Link,
+    client: &T3Client,
+    place: &Place,
+    turns: &mut Turns,
+    deleted: &ThreadId,
+) -> Result<(), Trouble> {
+    let hears = &*link.hears;
+    // Asked again at the next look.
+    let open = hears.open_turns(&place.bot, &place.channel).await;
+    for turn in open.unwrap_or_default() {
+        if turns.is_settled(&turn) || place.is_sending(&turn) {
+            continue;
+        }
+        let had = link.had(client, place, &turn).await?;
+        if place.thread() != *deleted {
+            // The next one was made meanwhile, and may be where T3 Code has it.
+            return Ok(());
+        }
+        if had {
+            turns.is_lost(hears, &place.bot, &place.turns, turn).await;
+        } else {
+            turns.is_unsent(turn);
+        }
+    }
+    Ok(())
+}
+
+/// What comes of an order while there is no thread.
+fn with_no_thread(place: &Place, order: Order) {
+    match order {
+        Order::Answer { answer, done, .. } => {
+            done.send(Came::with_no_request(&answer)).ok();
+        }
+        // It may be made at this moment.
+        Order::Stop { turn, .. } if place.is_sending(&turn) => {}
+        Order::Stop { done, turn } => {
+            place.turns().stop(&turn, &place.bot, place.generation);
+            done.send(()).ok();
+        }
+    }
 }
 
 /// Stops all that a bot does that the owner removed, and tells nothing of it. Once more after a while: what T3
@@ -120,6 +181,34 @@ async fn stop_all(link: &Link, place: &Place) -> Result<(), Trouble> {
     }
 }
 
+/// The thread of this place as it stands now, for one that nothing follows any more.
+pub(super) async fn look(link: &Link, place: &Place) -> Result<Story, Trouble> {
+    let client = link.client().await?;
+    let id = place.thread();
+    let thread_id = id.clone();
+    let mut stream = client
+        .subscribe(SubscribeSight { thread_id })
+        .await
+        .map_err(broken)?;
+    let mut story = Story::new(place.selection.instance_id.clone());
+    loop {
+        let ended = Trouble::Unreachable("the thread's stream ended");
+        let sight = stream.next().await.ok_or(ended)?.map_err(broken)?;
+        if !sight.snapshot {
+            continue;
+        }
+        let unreadable = || Trouble::Unreadable("the thread");
+        story.sees(&sight);
+        let turns = sight.turns.as_ref().ok_or_else(unreadable)?;
+        let changes = TurnWatch::new(id).apply(turns).map_err(|_| unreadable())?;
+        for change in changes {
+            story.take(change);
+        }
+        story.read();
+        return Ok(story);
+    }
+}
+
 /// Follows the bot, and begins again after a panic: one bug must not silence a bot.
 pub(super) async fn follow(
     link: Arc<Link>,
@@ -144,10 +233,11 @@ async fn keep_on(
     orders: &mut mpsc::UnboundedReceiver<Order>,
 ) {
     let mut teller = Teller::new(reports, place);
+    let mut turns = Turns::default();
     let mut wait = FIRST_WAIT;
     loop {
         let begun = tokio::time::Instant::now();
-        let Err(trouble) = read(link, place, reports, &mut teller, orders).await;
+        let Err(trouble) = read(link, place, reports, &mut teller, &mut turns, orders).await;
         // One that is not of the connection comes again: T3 Code is there, and this program does
         // not understand it.
         place.view.send_replace(match trouble {
@@ -171,10 +261,12 @@ async fn read(
     place: &Place,
     reports: &Reports,
     teller: &mut Teller<'_>,
+    turns: &mut Turns,
     orders: &mut mpsc::UnboundedReceiver<Order>,
 ) -> Result<std::convert::Infallible, Trouble> {
     let own = || place.selection.instance_id.clone();
     let client = link.client().await?;
+    turns.connected();
     let mut registered = link.is_registered(&client, place).await?;
     let mut pauses = place.pauses();
     link.find(&client, place).await?;
@@ -182,7 +274,10 @@ async fn read(
         let id = place.thread();
         match link.thread(&client, &id).await? {
             Held::Here(_) => break id,
-            Held::Deleted => place.say_deleted(&id),
+            Held::Deleted => {
+                place.say_deleted(&id);
+                cut_lost_turns(link, &client, place, turns, &id).await?;
+            }
             Held::Never => {}
         }
         // What was open in one that was deleted ends here.
@@ -200,13 +295,14 @@ async fn read(
         // The next look closes what the service does not take now.
         desk::close_all(place, reports).await.ok();
         tokio::select! {
-            Some(order) = orders.recv() => drop(order.done.send(Came::with_no_request(&order.answer))),
+            Some(order) = orders.recv() => with_no_thread(place, order),
             () = place.nudge.notified() => {}
             Ok(()) = pauses.changed() => {}
             () = tokio::time::sleep(LOOK) => {}
         }
         registered = link.is_registered(&client, place).await?;
     };
+    turns.has_thread();
     let mut stream = client
         .subscribe(SubscribeSight {
             thread_id: id.clone(),
@@ -228,6 +324,8 @@ async fn read(
         let_go: HashSet::new(),
         put_back_at: None,
         hushed: None,
+        turns,
+        asked: false,
     };
     let mut look = tokio::time::interval(LOOK);
     look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -236,7 +334,7 @@ async fn read(
         tokio::select! {
             item = stream.next() => thread.take(item, &mut stream, teller)?,
             _ = look.tick() => registered = link.is_registered(&client, place).await?,
-            Some(order) = orders.recv() => thread.answer(order).await?,
+            Some(order) = orders.recv() => thread.order(order).await?,
             Ok(()) = pauses.changed() => {}
         }
         thread.guard(registered, teller).await?;
@@ -283,6 +381,10 @@ struct Thread<'a> {
     put_back_at: Option<(Instant, Duration)>,
     /// The last stop of this thread for a pause of the bot.
     hushed: Option<Hushed>,
+    /// What was told of the bot's turns.
+    turns: &'a mut Turns,
+    /// Whether the service was asked, on this connection, which turns it heard no end of.
+    asked: bool,
 }
 
 /// What is still to be done after a turn was stopped for its mode.
@@ -353,6 +455,7 @@ impl<'a> Thread<'a> {
     async fn guard(&mut self, registered: bool, teller: &Teller<'_>) -> Result<(), Trouble> {
         self.hush().await?;
         self.end_foreign_turns(teller).await?;
+        self.end_stopped_turns().await?;
         self.end_unasked_turn().await?;
         self.end_vain_turns().await?;
         let blind = self.story.is_blind();
@@ -388,7 +491,7 @@ impl<'a> Thread<'a> {
     /// What is to be done next after a turn that was stopped for its mode.
     fn way(&mut self) -> Way {
         for run in self.story.unbegun() {
-            if self.story.asked(&run).is_some() {
+            if self.story.asked(&run).is_some() && !self.is_stopped(&run) {
                 return Way::Again(run);
             }
             self.story.is_cut(&run);
@@ -415,6 +518,14 @@ impl<'a> Thread<'a> {
         } else {
             Way::Settled
         }
+    }
+
+    /// Whether this is of a turn that is to end.
+    fn is_stopped(&self, run: &RunId) -> bool {
+        let names = self.place.turns();
+        let run = self.story.run(run);
+        let turn = run.and_then(|run| names.of(&run.message_id));
+        turn.is_some_and(|turn| names.is_stopped(turn))
     }
 
     /// Goes one step on that way, once the thread is as the owner has the bot.
@@ -562,18 +673,128 @@ impl<'a> Thread<'a> {
         }
     }
 
-    async fn answer(&mut self, order: Order) -> Result<(), Trouble> {
-        // The service gave up on this one, and hands it over again. To a bot that is paused it hands none.
-        if order.done.is_closed() || self.place.is_paused() {
-            return Ok(());
-        }
-        let at = self.at();
-        let (request, answer) = (&order.request, &order.answer);
-        match self.desk.answer(&at, request, answer, &self.story).await? {
-            Came::Again => {}
-            came => drop(order.done.send(came)),
+    async fn order(&mut self, order: Order) -> Result<(), Trouble> {
+        // The service gave up on one that is closed, and hands it over again. To a bot that is paused it hands
+        // none.
+        let paused = self.place.is_paused();
+        match order {
+            Order::Answer { done, .. } if done.is_closed() || paused => {}
+            Order::Stop { done, .. } if done.is_closed() || paused => {}
+            Order::Answer {
+                request,
+                answer,
+                done,
+            } => {
+                let at = self.at();
+                match self
+                    .desk
+                    .answer(&at, &request, &answer, &self.story)
+                    .await?
+                {
+                    Came::Again => {}
+                    came => drop(done.send(came)),
+                }
+            }
+            Order::Stop { turn, done } => {
+                if self.stop(&turn).await? {
+                    done.send(()).ok();
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Ends this turn, and whatever T3 Code begins to go on with it. `false` when that is to come again.
+    async fn stop(&mut self, turn: &Turn) -> Result<bool, Trouble> {
+        if self.about.is_none() || self.story.is_blind() {
+            return Ok(false);
+        }
+        let place = self.place;
+        place.turns().stop(turn, &place.bot, place.generation);
+        let chains = self.story.chains(&self.place.turns());
+        if chains.iter().any(|chain| chain.turn == *turn) {
+            return self.end_stopped_turns().await;
+        }
+        if self.place.is_sending(turn) {
+            return Ok(false);
+        }
+        if is_sent(self.place, turn) {
+            // It may be on its way here, or the connection went before T3 Code got it. Then it does not come, and
+            // the turn stays among those that are to end, should it come after all.
+            let has = self.link.has(self.client, self.place, self.id, turn);
+            return Ok(!has.await?);
+        }
+        self.place.turns().forget(turn);
+        Ok(true)
+    }
+
+    /// Whether T3 Code may go on by itself with this turn, which is over: its restart cut it, or it met the usage
+    /// limit. Not once this program kept it from that.
+    fn may_go_on(&self, id: &RunId) -> bool {
+        let story = &self.story;
+        let Some(run) = story.run(id) else {
+            return false;
+        };
+        let last = story.latest().is_some_and(|last| last.id == *id);
+        let over = match run.status {
+            RunStatus::Failed => last && story.limited_until(id).is_some(),
+            // `latest` leaves out one that did not begin, and that the restart can have cut all the same.
+            RunStatus::Cancelled => last || run.started_at.is_none(),
+            _ => false,
+        };
+        over && !story.is_gone() && story.under_way().is_none() && !self.was_ended(id)
+    }
+
+    /// Keeps T3 Code from going on with it. `false` when that is to come again.
+    async fn keep(&mut self, run: &RunId) -> Result<bool, Trouble> {
+        let status = self.story.status(run);
+        let stands = (run.clone(), status.map(|s| s.as_str().to_owned()));
+        if let Some((false, at)) = self.ended.get(&stands)
+            && at.elapsed() < LOOK / 2
+        {
+            return Ok(false);
+        }
+        let (link, client, place) = (self.link, self.client, self.place);
+        let kept = match self.story.limited_until(run) {
+            Some(until) => {
+                let next = self.about.as_ref();
+                let next = next.and_then(|about| about.goes_on_after_limit.as_ref());
+                let planned = next == Some(run);
+                let stays = link.stay_after_limit(client, place, self.id, run, until);
+                // What T3 Code refuses here it does not plan by itself either.
+                stays.await? || !planned
+            }
+            None => link.halt(client, place, self.id).await?,
+        };
+        self.ended.insert(stands, (kept, Instant::now()));
+        Ok(kept)
+    }
+
+    /// The turns that are to end.
+    fn stopped(&self) -> Vec<Chain> {
+        let names = self.place.turns();
+        if !names.has_stopped() {
+            return Vec::new();
+        }
+        let mut chains = self.story.chains(&names);
+        chains.retain(|chain| names.is_stopped(&chain.turn));
+        chains
+    }
+
+    /// Ends what goes on of the turns that are to end. `false` when T3 Code refuses.
+    async fn end_stopped_turns(&mut self) -> Result<bool, Trouble> {
+        let mut all = true;
+        for Chain { runs, .. } in self.stopped() {
+            for run in &runs {
+                if self.story.is_open(run) {
+                    all &= self.end(run).await?;
+                }
+            }
+            if let Some(last) = runs.last().filter(|run| self.may_go_on(run)) {
+                all &= self.keep(last).await?;
+            }
+        }
+        Ok(all)
     }
 
     /// Takes what the bot asks to its owner. What a turn on another instance asks never gets there,
@@ -812,6 +1033,67 @@ impl<'a> Thread<'a> {
         }
     }
 
+    /// How the thread stands, when it can be read: what cannot be may be of any turn.
+    fn stands(&self) -> Option<turns::Stands<'_>> {
+        let about = self.about.as_ref()?;
+        if self.story.is_blind() {
+            return None;
+        }
+        let latest = self.story.latest().map(|run| run.id.clone());
+        let waits = self
+            .watch
+            .pending()
+            .iter()
+            .filter(|request| *request.response_capability() == ResponseCapability::Message);
+        let asking = waits.filter_map(|request| request.run_id().cloned().or(latest.clone()));
+        let ended = self.ended.iter().filter(|(_, (taken, _))| *taken);
+        let stopped = self.stopped().into_iter();
+        let lasts = stopped.filter_map(|mut chain| chain.runs.pop());
+        let loose = lasts.filter(|run| self.may_go_on(run));
+        Some(turns::Stands {
+            story: &self.story,
+            paused: self.place.is_paused(),
+            asking: asking.collect(),
+            goes_on_after_limit: about.goes_on_after_limit.as_ref(),
+            ended: ended.map(|((run, _), _)| run.clone()).collect(),
+            unsettled: *self.place.unsettled.borrow(),
+            loose: loose.collect(),
+            closed: None,
+        })
+    }
+
+    async fn begin_turns(&mut self) {
+        let (hears, bot) = (&*self.link.hears, &self.place.bot);
+        if !self.asked {
+            let Ok(open) = hears.open_turns(bot, &self.place.channel).await else {
+                // At the next look. A turn this program did not send has no name until then.
+                return;
+            };
+            let mut names = self.place.turns();
+            let generation = self.place.generation;
+            open.iter()
+                .for_each(|turn| names.add(turn, bot, generation));
+            self.asked = true;
+        }
+        let mut turns = std::mem::take(self.turns);
+        if let Some(stands) = self.stands() {
+            turns.begin(hears, bot, &self.place.turns, &stands).await;
+        }
+        *self.turns = turns;
+    }
+
+    async fn end_turns(&mut self, teller: &Teller<'_>) {
+        let (hears, bot) = (&*self.link.hears, &self.place.bot);
+        let mut turns = std::mem::take(self.turns);
+        if let Some(stands) = self.stands() {
+            let owes = |run: &RunId| teller.owes(run);
+            turns
+                .end(hears, bot, &self.place.turns, &stands, owes)
+                .await;
+        }
+        *self.turns = turns;
+    }
+
     /// Tells the owner what is new, and asks what the bot asks.
     async fn pass_on(&mut self, registered: bool, teller: &mut Teller<'_>) -> Result<(), Trouble> {
         let paused = self.place.is_paused();
@@ -828,11 +1110,15 @@ impl<'a> Thread<'a> {
         let about = self.about.as_ref();
         if about.is_some_and(|about| about.deleted_at.is_some()) {
             self.story.end();
+            self.begin_turns().await;
             teller.tell(&self.story).await;
+            self.end_turns(teller).await;
             self.place.say_deleted(self.id);
             return Err(Trouble::Deleted);
         }
         let archived = about.is_some_and(|about| about.archived_at.is_some());
+        let next = about.and_then(|about| about.goes_on_after_limit.as_ref());
+        let limited = self.story.waits_for_the_limit(next);
         let halted = self.place.halted.load(Ordering::SeqCst);
         let waits = !registered || archived || halted || paused;
         let at_work = self.story.is_at_work();
@@ -844,17 +1130,22 @@ impl<'a> Thread<'a> {
         } else if unsettled && !at_work {
             // What the owner wrote goes on in a moment.
             BotActivity::Thinking
+        } else if limited && !at_work {
+            BotActivity::RateLimited
         } else {
             let waits = self.desk.activity(at_work);
             waits.unwrap_or_else(|| self.story.activity())
         };
         let paused = activity == BotActivity::Paused;
         // What a bot begins comes before its words, and that it is done after them.
+        self.begin_turns().await;
         if at_work {
             teller.activity(activity).await;
             teller.tell(&self.story).await;
+            self.end_turns(teller).await;
         } else {
             teller.tell(&self.story).await;
+            self.end_turns(teller).await;
             teller.activity(activity).await;
         }
         self.full = teller.found_full().or(self.full.take());

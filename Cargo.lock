@@ -135,6 +135,7 @@ name = "broker"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "client-contract",
  "http",
  "http-body-util",
  "hyper",

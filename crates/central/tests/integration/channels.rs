@@ -190,6 +190,8 @@ fn line(body: &Body) -> String {
             }
         }
         Body::Answer { request, .. } => format!("answer to {}", request.as_str()),
+        Body::GoOn(on) => format!("go on with {}", on.turn.message.0),
+        Body::Stop { turn, .. } => format!("stop {}", turn.message.0),
         Body::Resumed => "resumed".into(),
         Body::Left { .. } => "left".into(),
         Body::Moved(moved) => format!(
