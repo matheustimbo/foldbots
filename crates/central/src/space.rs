@@ -36,7 +36,8 @@ pub(crate) const EVENTS_KEPT: i64 = 10_000;
 
 /// The channel a delivery is for, read out of its body. None for what is for the bot as a whole.
 pub(crate) const OF_CHANNEL: &str =
-    "coalesce(json_extract(body, '$.Message.channel'), json_extract(body, '$.Answer.channel'))";
+    "coalesce(json_extract(body, '$.Message.channel'), json_extract(body, '$.Answer.channel'),
+       json_extract(body, '$.GoOn.channel'), json_extract(body, '$.Stop.channel'))";
 
 /// What never changes while the store is open.
 pub(crate) struct Facts {

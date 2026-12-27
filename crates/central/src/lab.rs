@@ -10,6 +10,12 @@
 //! | `silent` | Stops in the middle of its message and never says so |
 //! | `long` | Writes more than one message holds |
 //! | `flood` | Writes two thousand small pieces as fast as the service takes them |
+//! | `task` | Gives four steps, does them one by one, and ends |
+//! | `task-left` | The same, and ends with the last two undone |
+//! | `task-cut` | Is cut after the second step, and does the rest when it is to go on |
+//! | `task-limit` | The same, at the usage limit |
+//! | `task-fail` | Fails after the second step, each time |
+//! | `task-hold` | Gives its steps, and goes on until it is stopped |
 //! | anything else | Answers in a few pieces |
 //!
 //! The lab holds nothing on disk. It keeps the port's promise all the same: a script reports
@@ -18,8 +24,8 @@
 
 use crate::config::Config;
 use crate::engine::{
-    Answer, Ask, Asked, AskedQuestion, Body, Delivery, Engine, EngineError, Key, Recommended,
-    Refused, Report,
+    Answer, Ask, Asked, AskedQuestion, Body, Delivery, Engine, EngineError, GivenStep, GoOn, Key,
+    Recommended, Refused, Report, Turn, TurnEnd,
 };
 use crate::program::{self, Told};
 use crate::server::Options;
@@ -59,8 +65,24 @@ impl Engine for Lab {
         let bot = &delivery.bot;
         let run = async {
             match &delivery.body {
-                Body::Message { channel, text, .. } => {
-                    self.message(bot, channel, delivery.id, text).await
+                Body::Message {
+                    channel,
+                    message,
+                    text,
+                    ..
+                } => {
+                    let turn = Turn::first(message.clone());
+                    self.turn(bot, channel, delivery.id, &turn, text).await
+                }
+                Body::GoOn(GoOn {
+                    channel,
+                    turn,
+                    request,
+                    ..
+                }) => self.turn(bot, channel, delivery.id, turn, request).await,
+                Body::Stop { turn, .. } => {
+                    self.of_turn(bot, ended(turn, TurnEnd::Stopped)).await?;
+                    self.activity(bot, BotActivity::Idle).await
                 }
                 Body::Answer {
                     request, answer, ..
@@ -78,6 +100,13 @@ impl Engine for Lab {
 
 const PIECE: usize = 12;
 
+const STEPS: [&str; 4] = [
+    "Read the documents",
+    "Try the links",
+    "Mend the broken ones",
+    "Look once more",
+];
+
 impl Lab {
     pub fn new(reports: Reports, pace: Duration) -> Self {
         Self { reports, pace }
@@ -92,6 +121,86 @@ impl Lab {
         }
     }
 
+    /// A whole turn. A script that asks something ends its turn there, since the lab keeps nothing that waits.
+    async fn turn(
+        &self,
+        bot: &BotId,
+        channel: &ChannelId,
+        id: u64,
+        turn: &Turn,
+        text: &str,
+    ) -> Result<(), Stop> {
+        self.of_turn(bot, Report::Began { turn: turn.clone() })
+            .await?;
+        let word = first_word(text);
+        let how = if word == "task" || word.starts_with("task-") {
+            self.task(bot, channel, id, turn, &word).await?
+        } else {
+            self.message(bot, channel, id, text).await?;
+            match word.as_str() {
+                "silent" => None,
+                "fail" => Some(TurnEnd::Failed),
+                _ => Some(TurnEnd::Completed),
+            }
+        };
+        match how {
+            Some(how) => self.of_turn(bot, ended(turn, how)).await,
+            None => Ok(()),
+        }
+    }
+
+    /// The steps of a task, and how its turn ends. A new try begins where the first one stops.
+    async fn task(
+        &self,
+        bot: &BotId,
+        channel: &ChannelId,
+        id: u64,
+        turn: &Turn,
+        word: &str,
+    ) -> Result<Option<TurnEnd>, Stop> {
+        let first = turn.attempt == 1;
+        self.activity(bot, BotActivity::Working).await?;
+        let (last, how) = match word {
+            "task-left" => (2, Some(TurnEnd::Completed)),
+            "task-cut" if first => (2, Some(TurnEnd::Cut)),
+            "task-limit" if first => (2, Some(TurnEnd::Limit)),
+            "task-fail" => (2, Some(TurnEnd::Failed)),
+            "task-hold" => (0, None),
+            _ => (STEPS.len(), Some(TurnEnd::Completed)),
+        };
+        for done in if first { 0 } else { 2 }..=last {
+            let steps = STEPS.iter().enumerate().map(|(at, text)| GivenStep {
+                text: (*text).into(),
+                done: at < done,
+            });
+            let steps = Report::Steps {
+                turn: turn.clone(),
+                title: "A task of the lab".into(),
+                steps: steps.collect(),
+            };
+            self.of_turn(bot, steps).await?;
+            tokio::time::sleep(self.pace).await;
+        }
+        match how {
+            Some(TurnEnd::Completed) => {
+                let key = Key::parse(&format!("reply-{id}")).map_err(|_| Stop::Over)?;
+                let said = format!("I did {last} of {} steps.", STEPS.len());
+                self.reply(bot, channel, key, &said, PIECE).await?;
+            }
+            Some(_) => self.activity(bot, BotActivity::Error).await?,
+            None => {}
+        }
+        Ok(how)
+    }
+
+    /// Reports something of a turn. One the service does not wait for is no reason to stop.
+    async fn of_turn(&self, bot: &BotId, report: Report) -> Result<(), Stop> {
+        match self.report(bot, report).await {
+            Err(Stop::Later) => Err(Stop::Later),
+            Ok(()) | Err(Stop::Over) => Ok(()),
+        }
+    }
+
     async fn message(
         &self,
         bot: &BotId,
@@ -101,11 +210,7 @@ impl Lab {
     ) -> Result<(), Stop> {
         let key = |kind: &str| Key::parse(&format!("{kind}-{id}")).map_err(|_| Stop::Over);
         self.activity(bot, BotActivity::Thinking).await?;
-        let word = text
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_lowercase();
+        let word = first_word(text);
         match word.as_str() {
             "ask" => {
                 let asked = Asked {
@@ -315,6 +420,16 @@ impl Lab {
     }
 }
 
+fn first_word(text: &str) -> String {
+    let word = text.split_whitespace().next();
+    word.unwrap_or_default().to_lowercase()
+}
+
+fn ended(turn: &Turn, how: TurnEnd) -> Report {
+    let turn = turn.clone();
+    Report::Ended { turn, how }
+}
+
 fn channel_key(channel: &ChannelId) -> String {
     format!("{}:", channel.0)
 }
@@ -498,4 +613,112 @@ pub fn seed() -> Result<Seed, OverBound> {
             channel("ch_release", Some("Release"), &[bento, lola], vec![], None)?,
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Job;
+
+    fn bot() -> BotId {
+        BotId("b".into())
+    }
+
+    fn turn(attempt: u32) -> Turn {
+        Turn {
+            message: MessageId("m".into()),
+            attempt,
+        }
+    }
+
+    /// What the lab says of the turn that this delivery is, in order: `n` for steps of which `n` are done.
+    async fn says(body: Body) -> Vec<String> {
+        let shared = crate::courier::tests::shared();
+        let lab = Lab::new(Reports::new(shared.clone()), Duration::ZERO);
+        let (id, bot) = (7, bot());
+        let mut told = Vec::new();
+        let delivering = lab.deliver(Delivery { id, bot, body });
+        tokio::pin!(delivering);
+        loop {
+            tokio::select! {
+                taken = &mut delivering => {
+                    taken.expect("taken");
+                    return told;
+                }
+                () = tokio::time::sleep(Duration::from_millis(1)) => {}
+            }
+            while shared.queue.size().1 > 0 {
+                let Some(Job::Report(_, report, _place, answer)) = shared.queue.pop() else {
+                    panic!("not a report")
+                };
+                let (of, word) = match *report {
+                    Report::Began { turn } => (turn, "began".to_owned()),
+                    Report::Steps { turn, steps, .. } => {
+                        assert_eq!(steps.len(), 4);
+                        let done = steps.iter().filter(|step| step.done).count();
+                        (turn, done.to_string())
+                    }
+                    Report::Ended { turn, how } => (turn, format!("{how:?}")),
+                    _ => {
+                        answer.send(Ok(())).ok();
+                        continue;
+                    }
+                };
+                told.push(format!("{}: {word}", of.attempt));
+                // The script goes on when the service waits for no such turn.
+                answer.send(Err(Refused::Unknown)).ok();
+            }
+        }
+    }
+
+    fn asks(text: &str) -> Body {
+        Body::Message {
+            channel: ChannelId("c".into()),
+            message: MessageId("m".into()),
+            text: text.into(),
+            shared: None,
+        }
+    }
+
+    fn goes_on(text: &str) -> Body {
+        Body::GoOn(GoOn {
+            channel: ChannelId("c".into()),
+            turn: turn(2),
+            request: text.into(),
+            steps: vec![],
+        })
+    }
+
+    #[tokio::test]
+    async fn each_script_says_how_its_turn_goes() {
+        let stop = Body::Stop {
+            channel: ChannelId("c".into()),
+            turn: turn(1),
+        };
+        for (body, told) in [
+            (asks("hello"), "1: began, 1: Completed"),
+            (asks("fail"), "1: began, 1: Failed"),
+            (asks("silent"), "1: began"),
+            (
+                asks("task it"),
+                "1: began, 1: 0, 1: 1, 1: 2, 1: 3, 1: 4, 1: Completed",
+            ),
+            (
+                asks("task-left"),
+                "1: began, 1: 0, 1: 1, 1: 2, 1: Completed",
+            ),
+            (asks("task-cut"), "1: began, 1: 0, 1: 1, 1: 2, 1: Cut"),
+            (
+                goes_on("task-cut"),
+                "2: began, 2: 2, 2: 3, 2: 4, 2: Completed",
+            ),
+            (asks("task-limit"), "1: began, 1: 0, 1: 1, 1: 2, 1: Limit"),
+            (goes_on("task-fail"), "2: began, 2: 2, 2: Failed"),
+            (asks("task-hold"), "1: began, 1: 0"),
+            (stop, "1: Stopped"),
+        ] {
+            let said = says(body.clone()).await.join(", ");
+            assert_eq!(said, told, "{body:?}");
+        }
+    }
 }

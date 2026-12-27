@@ -34,9 +34,9 @@ pub trait Engine: Send + Sync + 'static {
     /// Hands one delivery to a bot's conversation. `Ok` means the engine has it for good: the
     /// service forgets it and hands over the bot's next one.
     ///
-    /// Each bot gets its deliveries one at a time: the word that it left a channel, the word that it was
-    /// resumed, then the answers in the order the owner gave them, and then the messages in the order the owner
-    /// wrote them. An answer passes the messages before it, since one of those can wait for the very work that
+    /// Each bot gets its deliveries one at a time: the word that it left a channel, the turns to stop, the word
+    /// that it was resumed, then the answers in the order the owner gave them, and then the messages in the order
+    /// the owner wrote them, with each word to go on with a task in its place among them. An answer passes the messages before it, since one of those can wait for the very work that
     /// waits for the answer. **That order holds within one channel.** What the engine does not take now for one
     /// channel does not hold back what goes to another, and an answer passes the word that the bot was resumed
     /// when the engine gave that back: the bot may be at work until it has just that answer. The service
@@ -55,6 +55,11 @@ pub trait Engine: Send + Sync + 'static {
     /// another back as an error for as long as the first is at work: it is handed over again when the bot is
     /// reported at rest, and at the latest after a while. A bot comes to a channel with the first message there,
     /// and leaves it with [`Body::Left`].
+    ///
+    /// **Each message, and each [`Body::GoOn`], is a [`Turn`].** The engine says when it begins, which steps the bot
+    /// gives in it, and how it ends ([`Report::Began`], [`Report::Steps`], [`Report::Ended`]), each at least once.
+    /// An engine that starts, or lost sight of a bot, says so of what happened meanwhile too:
+    /// [`Reports::open_turns`](crate::Reports::open_turns) has the turns whose end the service did not hear.
     fn deliver(&self, delivery: Delivery) -> impl Future<Output = Result<(), EngineError>> + Send;
 
     /// Tells the engine of a bot made from the app: of each at the start of the service, of a new one as
@@ -119,7 +124,10 @@ impl Delivery {
     /// The conversation it is for. One that names none is for the bot as a whole, and comes before the others.
     pub fn channel(&self) -> Option<&ChannelId> {
         match &self.body {
-            Body::Message { channel, .. } | Body::Answer { channel, .. } => Some(channel),
+            Body::Message { channel, .. }
+            | Body::Answer { channel, .. }
+            | Body::GoOn(GoOn { channel, .. })
+            | Body::Stop { channel, .. } => Some(channel),
             Body::Left { .. } | Body::Resumed => None,
         }
     }
@@ -147,10 +155,56 @@ pub enum Body {
     /// the engine holds for it there is dropped. The engine takes this only once that is so. The bot can come to
     /// the channel again: what it then hears comes after this.
     Left { channel: ChannelId },
+    /// The bot is to go on with a task whose last turn did not end well. The engine has the words for it: what was
+    /// asked, which steps were done, and to look at what is there before it changes anything. It never sends the
+    /// request itself again.
+    GoOn(GoOn),
+    /// This turn is to end. One that did not begin is taken back, and one that did is interrupted, with what it
+    /// left in the background. The engine takes this once that is on its way, and says that the turn ended with
+    /// [`Report::Ended`]. To one that is over, or that the engine never had, it changes nothing.
+    Stop { channel: ChannelId, turn: Turn },
     /// The bot may work again: the owner resumed it, or it was stopped for a removal that came to nothing. The
     /// messages the engine held back meanwhile go on now, before those that are handed over after this. To a bot
     /// that nothing was held back of it changes nothing.
     Resumed,
+}
+
+/// One time that a bot works on something the owner wrote. What an engine makes of a turn that its own restart
+/// cut, to go on with it by itself, is still the same turn.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Turn {
+    /// The owner's message. Of a new try, the one that began the task.
+    pub message: MessageId,
+    /// 1 for the message itself, and more for each [`Body::GoOn`]. Never used for two.
+    pub attempt: u32,
+}
+
+impl Turn {
+    /// The turn of the message itself.
+    pub fn first(message: MessageId) -> Self {
+        Self {
+            message,
+            attempt: 1,
+        }
+    }
+}
+
+/// A new try of a task.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GoOn {
+    pub channel: ChannelId,
+    pub turn: Turn,
+    /// What the owner wrote that began it.
+    pub request: String,
+    /// The steps as the bot last gave them. None when it gave none.
+    pub steps: Vec<Step>,
+}
+
+/// One step of a task, as a [`GoOn`] brings it back to the bot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    pub text: String,
+    pub done: bool,
 }
 
 /// What a bot learns of a channel with a message there.
@@ -287,6 +341,42 @@ pub enum Report {
     RequestEnded { request: Key, how: Ended },
     /// The bot is doing something else now.
     Activity(BotActivity),
+    /// The bot began this turn. Once more for the same one, it changes nothing.
+    Began { turn: Turn },
+    /// The bot gave the steps of what it does in this turn: all of them, in place of those it gave before.
+    Steps {
+        turn: Turn,
+        title: RawText,
+        steps: Vec<GivenStep>,
+    },
+    /// The turn is over, or cannot begin. What the bot wrote in it was reported before.
+    Ended { turn: Turn, how: TurnEnd },
+}
+
+/// One step, in the bot's own words. That it is done is the bot's word too.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GivenStep {
+    pub text: RawText,
+    pub done: bool,
+}
+
+/// How a [`Turn`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnEnd {
+    /// The bot ended it by itself.
+    Completed,
+    /// It failed, as when the bot's process ended.
+    Failed,
+    /// Something outside the bot cut it, as a restart of the engine, and the engine does not go on with it.
+    Cut,
+    /// Somebody stopped it: [`Body::Stop`], a pause, the owner's answer to a request, or a person in the engine's
+    /// own app.
+    Stopped,
+    /// The login the bot works on is at its usage limit. The engine does not go on after it by itself.
+    Limit,
+    /// It is **not over**: the bot did not begin it, and the engine holds it with all that waits there until
+    /// [`Body::Resumed`]. Then it begins as the same turn.
+    Held,
 }
 
 /// A request as the engine reports it.
@@ -498,6 +588,38 @@ mod tests {
         }
         for bad in ["", "a b", "a/b", "é", "a\n", &"x".repeat(65)] {
             assert_eq!(Key::parse(bad), Err(InvalidKey), "{bad:?}");
+        }
+    }
+
+    /// The store keeps a delivery as text, and picks the next one by how that text begins.
+    #[test]
+    fn a_word_on_a_turn_is_kept_as_it_was() {
+        let turn = Turn {
+            message: MessageId("m".into()),
+            attempt: 2,
+        };
+        let channel = ChannelId("c".into());
+        let go_on = Body::GoOn(GoOn {
+            channel: channel.clone(),
+            turn: turn.clone(),
+            request: "fix it".into(),
+            steps: vec![Step {
+                text: "read".into(),
+                done: true,
+            }],
+        });
+        let stop = Body::Stop {
+            channel: channel.clone(),
+            turn,
+        };
+        for (body, begins) in [(go_on, r#"{"GoOn":"#), (stop, r#"{"Stop":"#)] {
+            let kept = serde_json::to_string(&body).expect("text");
+            assert!(kept.starts_with(begins), "{kept}");
+            let read: Body = serde_json::from_str(&kept).expect("a body");
+            assert_eq!(read, body);
+            let bot = BotId("b".into());
+            let delivery = Delivery { id: 1, bot, body };
+            assert_eq!(delivery.channel(), Some(&channel));
         }
     }
 
