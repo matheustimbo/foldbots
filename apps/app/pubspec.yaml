@@ -28,10 +28,6 @@ flutter:
           weight: 400
         - asset: assets/fonts/figtree-600.ttf
           weight: 600
-    - family: Bricolage Grotesque
-      fonts:
-        - asset: assets/fonts/bricolage-grotesque-800.ttf
-          weight: 800
     - family: Geist Mono
       fonts:
         - asset: assets/fonts/geist-mono-400.ttf

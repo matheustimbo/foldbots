@@ -470,6 +470,19 @@ async fn the_labs_bots_reply_ask_fail_flood_and_go_silent() {
     assert!(whole && lolas.message_id == first, "the flood held Lola up");
 }
 
+/// `scripts/central.sh` builds SQLite so. With the count, the stores of all the tests wait for one lock.
+#[test]
+#[ignore = "needs the flags of the script: run it with `mise run central`"]
+fn the_stores_of_the_tests_share_no_count_of_their_memory() {
+    let sql = rusqlite::Connection::open_in_memory().expect("a store");
+    let is_so = "SELECT sqlite_compileoption_used('DEFAULT_MEMSTATUS=0')";
+    let is_so: bool = sql.query_row(is_so, [], |r| r.get(0)).expect("told");
+    assert!(
+        is_so,
+        "SQLite was built without the LIBSQLITE3_FLAGS of scripts/central.sh"
+    );
+}
+
 /// The end-to-end run of a client in another language: `client.mjs`, over the contract's
 /// TypeScript package.
 #[tokio::test]

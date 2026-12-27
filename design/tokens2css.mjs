@@ -12,25 +12,12 @@ const rem = (n) => `${n / 16}rem`;
 const visible = (object) => Object.entries(object).filter(([k]) => !k.startsWith("$"));
 const mapped = (object, f) => Object.fromEntries(visible(object).map(([k, v]) => [k, f(v)]));
 
-/** `from` led towards `to` by `by`, per channel. */
-function mix(from, to, by) {
-  const channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-  const target = channels(to);
-  return `#${channels(from).map((c, i) => Math.round(c + (target[i] - c) * by).toString(16).padStart(2, "0").toUpperCase()).join("")}`;
-}
-
 /** Every colour of a theme: the fixed ones, and those of each bot's and of a channel's row and conversation. */
 export function coloursOf(tokens, paints, theme) {
-  const { color, row, channelRow, talk, channelTalk } = tokens.themes[theme];
-  const { names: soft, by: softened } = tokens.softPaints;
-  const forBot = (rules) =>
-    Object.fromEntries(
-      Object.entries(paints).map(([name, bot]) => {
-        const hex = (value) => (value === "bot" ? bot : value);
-        return [name, mapped(rules, (rule) => (typeof rule === "string" ? hex(rule) : mix(hex(rule.from), hex(rule.to), rule.by * (rule.soft && soft.includes(name) ? softened : 1))))];
-      }),
-    );
-  return { color, rows: { ...forBot(row), channel: channelRow }, talks: { ...forBot(talk), channel: channelTalk } };
+  const { color, row, talk, channelTalk } = tokens.themes[theme];
+  const forBot = (rules) => Object.fromEntries(Object.entries(paints).map(([name, bot]) => [name, mapped(rules, (value) => (value === "bot" ? bot : value))]));
+  const plain = (rules) => mapped(rules, (value) => value);
+  return { color, rows: { ...forBot(row), channel: plain(row) }, talks: { ...forBot(talk), channel: { ...plain(talk), ...channelTalk } } };
 }
 
 const declarations = (prefix, values) => Object.entries(values).map(([k, v]) => `--fb-${prefix}${kebab(k)}: ${v};`);
@@ -69,8 +56,7 @@ export function tokensToCss(tokens, paints) {
   const shared = [
     ...Object.entries(paints).map(([name, hex]) => `--fb-bot-${kebab(name)}: ${hex};`),
     ...visible(tokens.sign).map(([name, hex]) => `--fb-sign-${kebab(name)}: ${hex};`),
-    `--fb-font-sans: "${tokens.font.sans}", system-ui, sans-serif;`,
-    `--fb-font-letter: "${tokens.font.letter}", "${tokens.font.sans}", system-ui, sans-serif;`,
+    "--fb-font-sans: -apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif;",
     `--fb-font-mono: "${tokens.font.mono}", "${tokens.font.mono} Variable", ui-monospace, monospace;`,
     ...visible(tokens.size).map(([name, value]) => `--fb-size-${kebab(name)}: ${value}px;`),
   ];

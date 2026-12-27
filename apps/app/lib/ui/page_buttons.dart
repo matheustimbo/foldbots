@@ -4,17 +4,17 @@ import '../theme/theme.dart';
 import 'card.dart';
 import 'press.dart';
 
-/// The button that a page or a card is for. The space above it is the page's.
+/// The button that a page or a card is for, as wide as its words or as what holds it. The space above it is the page's.
 class MainButton extends StatelessWidget {
   const MainButton(
     this.says, {
     required this.onPress,
+    this.onBegan,
     this.before,
     this.faint = false,
     this.busy = false,
     this.fades = true,
     this.off = false,
-    this.inHeader = false,
     this.label,
     this.focusNode,
     super.key,
@@ -22,6 +22,7 @@ class MainButton extends StatelessWidget {
 
   final String says;
   final VoidCallback onPress;
+  final ValueChanged<Duration>? onBegan;
 
   /// Before the words: an icon, or a `TimeRing`. It has their colour.
   final Widget? before;
@@ -38,8 +39,6 @@ class MainButton extends StatelessWidget {
   /// A press does nothing.
   final bool off;
 
-  /// At the end of the header of a page, and as wide as its words.
-  final bool inHeader;
   final String? label;
   final FocusNode? focusNode;
 
@@ -49,6 +48,7 @@ class MainButton extends StatelessWidget {
     final look = dim && fades || faint ? MainLook.faint : MainLook.strong;
     final ground = look._ground(context);
     return Press(
+      onBegan: onBegan,
       onPress: dim ? () {} : onPress,
       dim: dim,
       label: label,
@@ -62,7 +62,6 @@ class MainButton extends StatelessWidget {
         says,
         look: look,
         painted: false,
-        inHeader: inHeader,
         before: busy ? Dots(color: look._text(context)) : before,
       ),
     );
@@ -82,13 +81,13 @@ enum MainLook {
   asks;
 
   Color? _ground(BuildContext context) => switch (this) {
-    strong => context.talk.strong,
+    strong => context.talk.action,
     faint => context.fold.color.plate,
-    asks => null,
+    asks => context.fold.color.sheet,
   };
 
   Color _text(BuildContext context) => switch (this) {
-    strong => context.talk.strongText,
+    strong => context.talk.actionText,
     faint => context.talk.answerText,
     asks => context.fold.color.stoppedTalk,
   };
@@ -96,42 +95,37 @@ enum MainLook {
 
 /// The look of a [MainButton], for a press of another kind: an `AskPress`, or a `Confirm.custom`.
 class MainFace extends StatelessWidget {
-  const MainFace(
-    this.says, {
-    this.look = MainLook.strong,
-    this.before,
-    this.inHeader = false,
-    this.painted = true,
-    super.key,
-  });
+  const MainFace(this.says, {this.look = MainLook.strong, this.before, this.painted = true, super.key});
 
-  static const radius = BorderRadius.all(Radius.circular(12));
+  static const radius = BorderRadius.all(Radius.circular(Sizes.actionRadius));
 
   final String says;
   final MainLook look;
   final Widget? before;
-  final bool inHeader;
 
   /// It paints its own ground, and not what is around it.
   final bool painted;
 
   @override
   Widget build(BuildContext context) {
-    final style = TextStyles.strong.copyWith(color: look._text(context));
+    final style = TextStyles.action.copyWith(color: look._text(context));
     return DecoratedBox(
       decoration: BoxDecoration(
         color: painted ? look._ground(context) : null,
         borderRadius: radius,
         border: look == MainLook.asks ? Border.all(color: context.fold.color.stoppedTalk, width: 2) : null,
+        boxShadow: const [
+          BoxShadow(color: Color(0x22000000), offset: Offset(0, 5), blurRadius: 15, blurStyle: BlurStyle.outer),
+        ],
       ),
       child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: inHeader ? Sizes.touch : 50),
+        constraints: const BoxConstraints(minWidth: Sizes.actionWidth, minHeight: Sizes.action),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 6),
           child: DefaultTextStyle.merge(
             style: style,
             child: Row(
-              mainAxisSize: inHeader ? MainAxisSize.min : MainAxisSize.max,
+              mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               spacing: 9,
               children: [
@@ -148,15 +142,7 @@ class MainFace extends StatelessWidget {
 
 /// The other way out of a page, under its [MainButton] or beside it: words alone. The space above it is the page's.
 class QuietButton extends StatelessWidget {
-  const QuietButton(
-    this.says, {
-    required this.onPress,
-    this.off = false,
-    this.inHeader = false,
-    this.label,
-    this.focusNode,
-    super.key,
-  });
+  const QuietButton(this.says, {required this.onPress, this.off = false, this.label, this.focusNode, super.key});
 
   final String says;
   final VoidCallback onPress;
@@ -164,8 +150,6 @@ class QuietButton extends StatelessWidget {
   /// A press does nothing.
   final bool off;
 
-  /// At the end of the header of a page, and as wide as its words.
-  final bool inHeader;
   final String? label;
   final FocusNode? focusNode;
 
@@ -175,24 +159,23 @@ class QuietButton extends StatelessWidget {
     dim: off,
     label: label,
     focusNode: focusNode,
-    focusOutside: !inHeader,
-    child: QuietFace(says, inHeader: inHeader),
+    focusOutside: true,
+    child: QuietFace(says),
   );
 }
 
 /// The look of a [QuietButton], for a press of another kind.
 class QuietFace extends StatelessWidget {
-  const QuietFace(this.says, {this.inHeader = false, super.key});
+  const QuietFace(this.says, {super.key});
   final String says;
-  final bool inHeader;
 
   @override
   Widget build(BuildContext context) => ConstrainedBox(
     constraints: const BoxConstraints(minHeight: Sizes.touch),
     child: Padding(
-      padding: EdgeInsets.symmetric(horizontal: inHeader ? 10 : 0),
+      padding: const EdgeInsets.symmetric(horizontal: 18),
       child: Center(
-        widthFactor: inHeader ? 1 : null,
+        widthFactor: 1,
         heightFactor: 1,
         child: Text(
           says,

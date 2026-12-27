@@ -97,7 +97,7 @@ export function Notices({ state, onUnknown, onNotMine, onUpdate }: { state: Clie
   const { notice, label, says, under, last } = told;
   const mine = () => {
     // With no other notice the strip goes, and the focus with it.
-    if (last) ref.current?.closest(".strip")?.parentElement?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+    if (last) ref.current?.closest(".home, .conversation")?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
     if (notice.kind === "device") client.noticeDevice(notice.device.clientId);
     else if (notice.kind === "update") client.dismissUpdateNotice(notice.notice.noticeId);
     else if (notice.kind === "folder") client.noticeBots(notice.held);

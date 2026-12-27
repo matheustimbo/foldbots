@@ -2,13 +2,13 @@
    test/web_shell_test.dart holds these colours to the theme's. */
 html {
   height: 100%;
-  background: #17151b;
+  background: #101012;
 }
 
 html[data-theme="blue"] {
-  background: #0f1521;
+  background: #0e1621;
 }
 
 html[data-theme="light"] {
-  background: #eaebee;
+  background: #f0f3f7;
 }

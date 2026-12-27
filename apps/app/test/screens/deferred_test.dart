@@ -1,6 +1,10 @@
 import 'dart:io';
 
+import 'package:app/routes/history_memory.dart';
+import 'package:app/routes/route.dart';
+import 'package:app/routes/router.dart';
 import 'package:app/screens/deferred.dart';
+import 'package:app/screens/table.dart';
 import 'package:app/words/words.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -51,6 +55,26 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     await tester.pump();
     expect((asked, find.text('A segunda').evaluate().length), (2, 1));
+  });
+
+  testWidgets('settings on a phone still has a back button before its late part arrives', (tester) async {
+    final history = MemoryHistory('#/ajustes');
+    final router = AppRouter(history);
+    addTearDown(router.dispose);
+    await showWidget(
+      tester,
+      RouterScope(
+        router: router,
+        child: settingsPage(part: Part(() => Future<void>.error(StateError('no connection')))),
+      ),
+    );
+    await tester.pump();
+    expect(find.bySemanticsLabel(t.conversation.back), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel(t.conversation.back));
+    await tester.pumpAndSettle();
+    expect(router.value, FixedRoute.home);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
   });
 
   test('the first load reaches no screen that comes late', () {

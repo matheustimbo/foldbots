@@ -19,7 +19,7 @@ description = "Format check, lint, unit tests, and the generated Unicode tables 
 run = [
   "cargo fmt --all --check",
   "cargo clippy --workspace --all-targets -- -D warnings",
-  "cargo test --workspace",
+  "cargo test --workspace ${FOLDBOTS_CHECK_TESTS:-}", # CI leaves out what its other jobs test
   "scripts/unicode-tables.sh",
 ]
 

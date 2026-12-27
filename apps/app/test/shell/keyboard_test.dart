@@ -1,7 +1,7 @@
 import 'package:app/routes/route.dart';
 import 'package:app/screens/home/home_list.dart';
+import 'package:app/screens/home/search_field.dart';
 import 'package:app/screens/talk/talk_screen.dart';
-import 'package:app/shell/places.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foldbots_client/foldbots_client.dart';
@@ -29,10 +29,10 @@ void main() {
     expect(end(), 844);
   });
 
-  testWidgets('the list ends over it, and the places stay under it', (tester) async {
+  testWidgets('the list ends over it, with the search right there', (tester) async {
     await showApp(tester, client: client);
     await type(tester, 300);
     expect(tester.getRect(find.byType(HomeList)).bottom, 544);
-    expect(tester.getRect(find.byType(Places)).bottom, 844);
+    expect(tester.getRect(find.byType(SearchField)).bottom, 544 - 13);
   });
 }

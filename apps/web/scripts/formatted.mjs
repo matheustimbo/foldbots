@@ -293,6 +293,10 @@ export async function formatted(newPage, base, keptProfile, out) {
     [["heading", 4], ...["p", "ul", "ol", "pre", "div", "blockquote", "hr"].map((block) => [block, size.talkGap])],
   );
 
+  await says("```diff\n--- a/test\n+++ b/test\n@@ -1 +1 @@\n-old\n\n+new\n```");
+  const heights = await last.locator(".patch code").evaluateAll((lines) => lines.map((line) => line.offsetHeight));
+  add("an empty diff line is as tall as its neighbor", heights[5], heights[4]);
+
   await says(HOSTILE);
   await page.waitForTimeout(500);
   await last.locator("[role=link], a").first().hover();

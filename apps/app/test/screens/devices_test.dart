@@ -8,6 +8,7 @@ import 'package:app/screens/devices/removing.dart';
 import 'package:app/screens/settings/settings_screen.dart';
 import 'package:app/ui/asking.dart';
 import 'package:app/ui/card.dart';
+import 'package:app/ui/page_buttons.dart';
 import 'package:app/ui/press.dart';
 import 'package:app/ui/still.dart';
 import 'package:flutter/gestures.dart';
@@ -157,17 +158,17 @@ void main() {
 
     testWidgets('are shown whole when they open past the foot of the list', (tester) async {
       await open(tester, set: 'twelve');
-      final list = find.byType(SingleChildScrollView).last;
+      final list = find.descendant(of: find.byType(DevicesScreen), matching: find.byType(Scrollable)).first;
+      final footTop = tester.getRect(find.byType(MainButton)).top;
       await tester.drag(list, const Offset(0, -40));
       await tester.pump();
-      final last = find
-          .byType(DeviceRow)
-          .evaluate()
-          .map((e) => e.widget as DeviceRow)
-          .firstWhere((each) => tester.getRect(find.byWidget(each)).bottom > tester.getRect(list).bottom - 20);
+      final last = find.byType(DeviceRow).evaluate().map((e) => e.widget as DeviceRow).firstWhere((each) {
+        final rect = tester.getRect(find.byWidget(each));
+        return rect.bottom > footTop - 20 && rect.top < footTop - 20;
+      });
       await press(tester, find.descendant(of: find.byWidget(last), matching: find.byType(Press)).first);
       final opened = tester.getRect(find.byKey(last.key!));
-      expect(opened.bottom, lessThanOrEqualTo(tester.getRect(list).bottom));
+      expect(opened.bottom, lessThanOrEqualTo(footTop));
       expect(opened.top, greaterThanOrEqualTo(tester.getRect(list).top));
     });
 
@@ -308,8 +309,8 @@ void main() {
       await open(tester, size: const Size(390, 560));
       await press(tester, rowButton('kitchen'));
       await press(tester, says('Remover'));
-      final list = tester.getRect(find.byType(SingleChildScrollView).last);
-      expect(tester.getRect(buttonOf(says('Cancelar'))).bottom, lessThanOrEqualTo(list.bottom));
+      final footTop = tester.getRect(find.byType(MainButton)).top;
+      expect(tester.getRect(buttonOf(says('Cancelar'))).bottom, lessThanOrEqualTo(footTop));
       // It came into place before the owner saw it there, so it is no move.
       await askedLongEnough(tester);
       await press(tester, says('Confirmar: remover'));
@@ -598,14 +599,17 @@ void main() {
         expect(line('officeNote'), 'Por Computador do escritório, 12 dez');
         expect(client.state.removed, hasLength(noted));
         await tester.ensureVisible(rowButton('show'));
+        await tester.pump();
         await press(tester, rowButton('show'));
         expect(within(row('show'), 'Um aparelho removido'), findsOneWidget);
         await tester.ensureVisible(rowButton('officeNote'));
+        await tester.pump();
         await press(tester, rowButton('officeNote'));
         // It did let one in: those that only moved up to its author are not named, there or anywhere.
         expect(within(row('officeNote'), 'Monitor da recepção'), findsOneWidget);
         // In the other order it stands on its own, as with no author, and no line goes to it.
         await tester.ensureVisible(says('Quem deixou entrar').first);
+        await tester.pump();
         await press(tester, says('Quem deixou entrar').first);
         expect(tester.widget<DeviceRow>(row('show')).place.drawn, isFalse);
         expect(tester.widget<DeviceRow>(row('monitor')).place.drawn, isTrue);

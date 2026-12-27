@@ -64,7 +64,7 @@ void main() {
   /// The box of a bot on the page. The list beside it has the same bots.
   Finder member(String name) =>
       find.descendant(of: find.byType(ChannelScreen), matching: find.bySemanticsLabel(RegExp('^(.*, )?$name\$')));
-  final field = find.byType(EditableText);
+  final field = find.descendant(of: find.byType(ChannelScreen), matching: find.byType(EditableText));
   String written(WidgetTester tester) => tester.widget<EditableText>(field).controller.text;
   bool writing(WidgetTester tester) => tester.widget<EditableText>(field).focusNode.hasFocus;
   Future<void> press(WidgetTester tester, Pattern text) async {
@@ -345,7 +345,9 @@ void main() {
       await press(tester, 'Criar canal');
       client.reject(client.idOf<MakeChannel>(), CommandRejectionKnown.notFound);
       await settle(tester);
-      final view = tester.getRect(find.byType(SingleChildScrollView));
+      final view = tester.getRect(
+        find.descendant(of: find.byType(ChannelScreen), matching: find.byType(Scrollable)).first,
+      );
       expect(view.top, lessThanOrEqualTo(tester.getTopLeft(says('Um destes bots não está mais aqui.')).dy));
     });
 
@@ -1002,10 +1004,10 @@ void main() {
       textScale: scale,
     );
 
-    for (final (n, size) in [(1, 36.0), (2, 28.0), (3, 22.0), (4, 22.0)]) {
+    for (final (n, size) in [(1, 36.0), (2, 24.0), (3, 18.5), (4, 18.5)]) {
       testWidgets('of $n stand in the box of one, each its own', (tester) async {
         await show(tester, byJob.take(n).toList());
-        expect(tester.getSize(find.byType(ChannelFaces)), const Size.square(46));
+        expect(tester.getSize(find.byType(ChannelFaces)), const Size.square(39));
         final faces = find.byType(Avatar);
         expect(faces, findsNWidgets(n));
         final box = tester.getRect(find.byType(ChannelFaces));
@@ -1058,16 +1060,16 @@ void main() {
       }
     }
 
-    testWidgets('has its buttons at the top beside the list, and at the foot where the places are', (tester) async {
+    testWidgets('has its buttons floating at the foot at every width', (tester) async {
       await open(tester, editSite, size: three);
       await write(tester, 'sites');
-      final top = tester.getRect(find.byType(PageFrame)).top;
+      final foot = tester.getRect(find.byType(PageFrame)).bottom;
       final [reset, save] = [tester.getRect(says('Descartar')), tester.getRect(says('Salvar'))];
-      expect([reset.bottom, save.bottom], everyElement(lessThan(top + 64)));
-      expect(reset.right, lessThan(save.left));
+      expect([reset.top, save.top], everyElement(greaterThan(foot - 160)));
+      expect(save.bottom, lessThanOrEqualTo(reset.top));
       resize(tester, phone);
       await settle(tester);
-      expect(tester.getRect(says('Salvar')).top, greaterThan(700));
+      expect(tester.getRect(says('Salvar')).top, greaterThan(680));
       expect(written(tester), 'sites');
     });
 

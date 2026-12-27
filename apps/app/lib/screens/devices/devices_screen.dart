@@ -14,7 +14,9 @@ import '../../theme/theme.dart';
 import '../../ui/icon.dart';
 import '../../ui/page_buttons.dart';
 import '../../ui/page_frame.dart';
+import '../../ui/pill.dart';
 import '../../ui/press.dart';
+import '../../ui/rows.dart';
 import '../../ui/time_left.dart';
 import '../../ui/toast.dart';
 import '../../words/time.dart';
@@ -172,14 +174,12 @@ class _DevicesScreenState extends State<DevicesScreen> {
         builder: (context, layout, _) {
           // The shell shows the settings in its place.
           if (layout == null) return ColoredBox(color: context.talk.background, child: const SizedBox.expand());
-          final add = _AddButton(onPress: _add, inHeader: width.placesAside);
           return PageFrame(
             title: t.devices.title,
             under: layout.count > 1 ? t.settings.canOpen(layout.count) : t.devices.onlyThis,
             back: t.devices.back,
             onBack: width.beside ? null : _router.up,
-            aside: width.placesAside ? add : null,
-            foot: width.placesAside ? null : add,
+            foot: _AddButton(onPress: _add),
             scroll: _scroll,
             child: Focus(
               focusNode: _content,
@@ -192,26 +192,23 @@ class _DevicesScreenState extends State<DevicesScreen> {
   }
 
   Widget _page(BuildContext context, DevicesLayout layout, double width) {
-    final isNarrow = width <= MediaQuery.textScalerOf(context).scale(34) * 10;
+    final isNarrow = width <= MediaQuery.textScalerOf(context).scale(340 - 2 * Sizes.formSide);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (layout.hasCard) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-            child: AfterCard(
-              // Each removal is a card of its own, which is read from its start.
-              key: ValueKey(layout.gone.length),
-              gone: layout.gone,
-              left: layout.left,
-              focused: _isCardNew,
-              removing: _removing,
-              onRemove: _remove,
-              onKeep: _keep,
-            ),
+          AfterCard(
+            // Each removal is a card of its own, which is read from its start.
+            key: ValueKey(layout.gone.length),
+            gone: layout.gone,
+            left: layout.left,
+            focused: _isCardNew,
+            removing: _removing,
+            onRemove: _remove,
+            onKeep: _keep,
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(22, 18, 22, 10),
+            padding: const EdgeInsets.fromLTRB(4, 19, 4, 5),
             child: Semantics(
               header: true,
               child: Text(t.devices.others, style: TextStyles.group.copyWith(color: context.talk.support)),
@@ -220,40 +217,33 @@ class _DevicesScreenState extends State<DevicesScreen> {
         ],
         if (!layout.hasCard && layout.count < 2)
           Padding(
-            padding: const EdgeInsets.fromLTRB(22, 0, 22, 11),
+            padding: const EdgeInsets.fromLTRB(4, 0, 4, 11),
             child: Text(t.devices.addAnother, style: TextStyles.hint.copyWith(color: context.talk.support)),
           ),
-        if (layout.count > 1) _OrderChoice(order: _order, isNarrow: isNarrow, onChoose: _choose),
+        if (layout.count > 1) _OrderChoice(order: _order, onChoose: _choose),
         Semantics(
           container: true,
           explicitChildNodes: true,
           label: t.devices.list,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(Sizes.sheetMargin, 0, Sizes.sheetMargin, 10),
-            child: ClipRRect(
-              borderRadius: const BorderRadius.all(Radius.circular(Sizes.sheetRadius)),
-              child: ColoredBox(
-                color: context.fold.color.sheet,
-                child: ValueListenableBuilder(
-                  valueListenable: _open,
-                  builder: (context, open, _) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (final (i, place) in layout.rows.indexed)
-                        DeviceRow(
-                          key: ValueKey(place.clientId),
-                          place: place,
-                          isFirst: i == 0,
-                          isNarrow: isNarrow,
-                          isOpen: open == place.clientId,
-                          onToggle: () => _toggle(place.clientId),
-                          focusNode: _rows[place.clientId] ??= FocusNode(debugLabel: 'the row of a device'),
-                          removing: _removing,
-                          onRemove: _remove,
-                        ),
-                    ],
-                  ),
-                ),
+          child: WashBox(
+            child: ValueListenableBuilder(
+              valueListenable: _open,
+              builder: (context, open, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final (i, place) in layout.rows.indexed)
+                    DeviceRow(
+                      key: ValueKey(place.clientId),
+                      place: place,
+                      isFirst: i == 0,
+                      isNarrow: isNarrow,
+                      isOpen: open == place.clientId,
+                      onToggle: () => _toggle(place.clientId),
+                      focusNode: _rows[place.clientId] ??= FocusNode(debugLabel: 'the row of a device'),
+                      removing: _removing,
+                      onRemove: _remove,
+                    ),
+                ],
               ),
             ),
           ),
@@ -265,91 +255,43 @@ class _DevicesScreenState extends State<DevicesScreen> {
 
 /// By when each was used, or under who let it in.
 class _OrderChoice extends StatelessWidget {
-  const _OrderChoice({required this.order, required this.isNarrow, required this.onChoose});
+  const _OrderChoice({required this.order, required this.onChoose});
   final DeviceOrder order;
-  final bool isNarrow;
   final void Function(DeviceOrder order) onChoose;
 
-  static const _gap = 3.0;
-
   @override
-  Widget build(BuildContext context) {
-    final color = context.fold.color;
-    final talk = context.talk;
-    final isWide = context.shellWidth.placesAside && !isNarrow;
-    Widget choice(DeviceOrder each, String says) {
-      final isChosen = each == order;
-      return Press(
-        onPress: () => onChoose(each),
-        selected: isChosen,
-        radius: const BorderRadius.all(Radius.circular(11)),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: isChosen ? talk.answer : null,
-            borderRadius: const BorderRadius.all(Radius.circular(11)),
-            border: isChosen ? Border.all(color: color.line, width: 1.5) : null,
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: Sizes.touch),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: Center(
-                heightFactor: 1,
-                child: Text(
-                  says,
-                  style: TextStyles.choice.copyWith(color: isChosen ? talk.answerText : talk.support),
-                  textAlign: TextAlign.center,
-                ),
-              ),
+  Widget build(BuildContext context) => Semantics(
+    container: true,
+    explicitChildNodes: true,
+    label: t.devices.order,
+    child: Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Wrap(
+        spacing: 7,
+        runSpacing: 7,
+        children: [
+          for (final (each, says) in [(DeviceOrder.use, t.devices.byUse), (DeviceOrder.author, t.devices.byAuthor)])
+            Press(
+              onPress: () => onChoose(each),
+              selected: each == order,
+              focusOutside: true,
+              radius: PillFace.radius,
+              child: PillFace(says, taken: each == order),
             ),
-          ),
-        ),
-      );
-    }
-
-    return Align(
-      alignment: AlignmentDirectional.centerStart,
-      heightFactor: 1,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
-        child: Semantics(
-          container: true,
-          explicitChildNodes: true,
-          label: t.devices.order,
-          child: DecoratedBox(
-            decoration: BoxDecoration(color: color.sheet, borderRadius: const BorderRadius.all(Radius.circular(14))),
-            child: SizedBox(
-              width: isWide ? 2 * (_gap + 176) + _gap : null,
-              child: Padding(
-                padding: const EdgeInsets.all(_gap),
-                child: IntrinsicHeight(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: _gap,
-                    children: [
-                      Expanded(flex: 10, child: choice(DeviceOrder.use, t.devices.byUse)),
-                      Expanded(flex: isNarrow ? 12 : 10, child: choice(DeviceOrder.author, t.devices.byAuthor)),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
+        ],
       ),
-    );
-  }
+    ),
+  );
 }
 
 /// Adds a device, or goes back to the link that is open.
 class _AddButton extends StatelessWidget {
-  const _AddButton({required this.onPress, required this.inHeader});
+  const _AddButton({required this.onPress});
   final VoidCallback onPress;
-  final bool inHeader;
 
   @override
   Widget build(BuildContext context) {
-    final button = Select(
+    return Select(
       (state) => switch (state.link) {
         LinkOpen(:final endsAt) => endsAt,
         _ => null,
@@ -362,15 +304,12 @@ class _AddButton extends StatelessWidget {
           child: MainButton(
             left == null ? t.devices.add : '${t.devices.seeLink} ${minutesLeft(left.seconds)}',
             onPress: onPress,
-            inHeader: inHeader,
             before: left == null
-                ? PicIcon(Pic.plus, size: 21, stroke: 2.4, color: context.talk.strongText)
+                ? PicIcon(Pic.plus, size: 21, stroke: 2.4, color: context.talk.actionText)
                 : TimeRing(left.part),
           ),
         ),
       ),
     );
-    // In a large font its words go to a second line, and leave room for the title.
-    return inHeader ? ConstrainedBox(constraints: const BoxConstraints(maxWidth: 260), child: button) : button;
   }
 }

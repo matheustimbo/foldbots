@@ -326,6 +326,28 @@ impl Two {
         }
     }
 
+    /// Waits until the central service wrote that each wish is over. It holds its store alone, so a copy is read.
+    async fn no_wish_is_left(&self) {
+        let copy = tempfile::tempdir().expect("a folder");
+        let left = || -> Option<i64> {
+            for name in ["central.db", "central.db-wal"] {
+                let store = self.lab.at("central/store").join(name);
+                std::fs::copy(store, copy.path().join(name)).ok()?;
+            }
+            // The index of the log is made again from the log.
+            std::fs::remove_file(copy.path().join("central.db-shm")).ok();
+            let store = rusqlite::Connection::open(copy.path().join("central.db")).ok()?;
+            let count = "SELECT count(*) FROM wishes";
+            store.query_row(count, [], |r| r.get(0)).ok()
+        };
+        owner::soon(async {
+            while left() != Some(0) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+    }
+
     /// The names in the folder of the home where new folders go.
     fn folders(&self) -> BTreeSet<String> {
         let entries = std::fs::read_dir(self.lab.at("home/FoldBots"));
@@ -492,6 +514,42 @@ async fn a_bot_that_asks_first_and_is_the_strongest_is_run_so() {
     clean(server.stop().await);
 }
 
+/// T3 Code fails for a moment while the node starts the bot, so the node cannot say either that T3 Code has
+/// nothing of it. The bot is made once T3 Code answers again, and the owner hears of nothing else.
+#[tokio::test]
+async fn a_bot_is_made_after_all_when_t3_code_failed_for_a_moment() {
+    let two = Two::new().await;
+    let _node = two.node().await;
+    let server = two.lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    until_reachable(&mut owner).await;
+    let make = asks_for(&mut owner.client, "Pipa", fresh("convites")).await;
+    let command = envelope(Command::MakeBot(make));
+    two.lab.t3.state().no_settings = true;
+    owner.client.send(&command).await;
+    let first = owner::soon(async {
+        loop {
+            let answered =
+                two.between.way().asked.iter().find_map(|(asked, said)| {
+                    (asked["ask"] == "make").then(|| said.clone()).flatten()
+                });
+            if let Some(answer) = answered {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert_eq!(first["why"]["no"], "unfinished", "{first}");
+    two.lab.t3.state().no_settings = false;
+    let reply = owner.client.reply_to(&command.command_id).await;
+    let pipa = made(&reply).bot_id.0.as_str();
+    two.until_has(&[(pipa, "kept")]).await;
+    assert_eq!(two.folders(), BTreeSet::from(["convites".to_owned()]));
+    two.talks(&mut owner, pipa, "first").await;
+    clean(server.stop().await);
+}
+
 // ---------- kills ----------
 
 #[derive(Clone, Copy, Debug)]
@@ -640,9 +698,15 @@ async fn a_node_started_again_is_told_what_is_forbidden_before_it_makes_a_bot() 
         serde_json::from_value(asked[0]["places"].clone()).expect("places");
     told.sort();
     assert_eq!(told, own);
-    // Nothing is asked twice of what was answered: there is one `forbid` for each start of the node.
-    let kinds = two.between.kinds();
-    assert_eq!(kinds.iter().filter(|kind| *kind == "forbid").count(), 2);
+    // Nothing is asked twice of what was answered: one `forbid` is done for each start of the node. One more
+    // may have no answer, because the socket of a node that was killed still takes a connection for a moment.
+    let done = |way: &Way| {
+        let done = way.asked.iter().filter(|(asked, said)| {
+            asked["ask"] == "forbid" && said.as_ref().is_some_and(|said| said["answer"] == "done")
+        });
+        done.count()
+    };
+    assert_eq!(done(&two.between.way()), 2);
     clean(server.stop().await);
 }
 
@@ -995,6 +1059,8 @@ async fn a_wish_that_is_off_is_undone_by_the_next_service_and_never_asked_again(
                 }
             }
             assert_eq!(two.folders().contains("convites"), left.is_some());
+            // The node did its part a moment before the central service wrote so.
+            two.no_wish_is_left().await;
             let mut owner = Owner::open(server.addr()).await;
             assert_eq!(owner.client.state().await.bots.len(), 2);
             clean(server.stop().await);

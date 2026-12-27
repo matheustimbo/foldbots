@@ -5,6 +5,7 @@ import { Fragment, type CSSProperties, type ReactNode } from "react";
 import type { Message } from "@foldbots/client-contract";
 import { isOwnName } from "../core/devices.ts";
 import { t } from "../i18n/index.ts";
+import { Icon } from "./Icon.tsx";
 import { closed, linkShown, readMarks, settled, type Block, type Item, type Link, type Piece, type Run } from "./marks.ts";
 import { Said } from "./text.tsx";
 
@@ -58,12 +59,34 @@ function OneBlock({ block }: { block: Block }) {
           </strong>
         </Said>
       );
-    case "code":
+    case "code": {
+      const diff = diffOf(block.text);
+      if (diff !== null) {
+        return (
+          <details className="patch" open>
+            <summary className="fb-text-command">
+              <Icon name="code" size={17} stroke={1.8} />
+              <span className="ellipsis" dir="ltr">
+                {diff.file}
+              </span>
+              <Icon name="chevronDown" size={16} stroke={2} className="patch-arrow" />
+            </summary>
+            <div className="patch-body fb-text-command" dir="ltr" tabIndex={0} role="group" aria-label={t.conversation.code}>
+              {diff.lines.map((line, i) => (
+                <code key={i} className={line.kind === "add" ? "add" : line.kind === "remove" ? "remove" : undefined}>
+                  {line.text}
+                </code>
+              ))}
+            </div>
+          </details>
+        );
+      }
       return (
         <pre className="code-box fb-text-command" dir="ltr" tabIndex={0} role="group" aria-label={t.conversation.code}>
           <code>{block.text}</code>
         </pre>
       );
+    }
     case "quote":
       return (
         <blockquote>
@@ -77,6 +100,39 @@ function OneBlock({ block }: { block: Block }) {
     case "rule":
       return <hr />;
   }
+}
+
+/** Detects a unified diff inside a code fence while preserving every line verbatim. */
+function diffOf(text: string): { readonly file: string; readonly lines: readonly { readonly kind: "add" | "remove" | "plain"; readonly text: string }[] } | null {
+  const raw = text.split("\n");
+  let file: string | null = null;
+  let hasHeader = false;
+  let hasChange = false;
+  for (const line of raw) {
+    if (line.startsWith("diff --git ")) {
+      hasHeader = true;
+      const m = / b\/(.+)$/.exec(line);
+      if (m?.[1]) file ??= m[1];
+    } else if (line.startsWith("+++ ")) {
+      hasHeader = true;
+      const candidate = line.slice(4).trim().replace(/^b\//, "");
+      if (candidate !== "" && candidate !== "/dev/null") file = candidate;
+    } else if (line.startsWith("--- ") || line.startsWith("@@ ")) {
+      hasHeader = true;
+    } else if (line.startsWith("+") && !line.startsWith("+++")) {
+      hasChange = true;
+    } else if (line.startsWith("-") && !line.startsWith("---")) {
+      hasChange = true;
+    }
+  }
+  if (!hasHeader || !hasChange) return null;
+  return {
+    file: file ?? t.conversation.code,
+    lines: raw.map((line) => ({
+      kind: line.startsWith("+") && !line.startsWith("+++") ? "add" : line.startsWith("-") && !line.startsWith("---") ? "remove" : "plain",
+      text: line,
+    })),
+  };
 }
 
 function List({ items }: { items: readonly Item[] }) {

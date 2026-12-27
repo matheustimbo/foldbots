@@ -1,23 +1,27 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
-import 'package:foldies_flutter/foldies_flutter.dart' show FoldieState, ptBR;
+import 'package:foldies_flutter/foldies_flutter.dart' show FoldieState;
 
 import '../../routes/route.dart';
 import '../../routes/router.dart';
-import '../../shell/layout.dart';
 import '../../store/select.dart';
 import '../../theme/theme.dart';
+import '../../ui/carry.dart';
 import '../../ui/icon.dart';
 import '../../ui/page_buttons.dart';
 import '../../ui/page_frame.dart';
 import '../../ui/press.dart';
 import '../../words/words.dart';
+import '../new_bot/controls.dart';
 import '../new_bot/make_frame.dart';
 import 'face_parts.dart';
 
-typedef _Shows = ({Look look, String name, String job, bool paused});
+typedef _Shows = ({Look look, bool paused});
 
 /// The face of a bot, part by part: `BotFace.tsx`. What the owner chooses is there at once.
 class BotFaceScreen extends StatefulWidget {
@@ -31,35 +35,39 @@ class BotFaceScreen extends StatefulWidget {
 }
 
 class _BotFaceScreenState extends State<BotFaceScreen> {
-  /// From this width of the window on every part is in sight, with no tabs.
-  static const _allFrom = 1280.0;
-
+  final _random = math.Random();
   FacePart _part = FacePart.shape;
-  int _drawn = 0;
+
+  /// What the owner picked here, before pressing "Pronto". Going back drops it.
+  Look? _picked;
 
   _Shows? _shows(ClientState state) {
     if (widget.editing case EditBotRoute(:final botId)) {
       final edit = state.edit;
       final edited = edit?.botId == botId ? editedOf(state, edit!) : null;
       if (edited == null) return null;
-      return (look: edited.look, name: edited.name, job: edited.job, paused: edited.bot.paused ?? false);
+      return (look: edited.look, paused: edited.bot.paused ?? false);
     }
     final draft = state.draft;
-    return draft == null ? null : (look: draft.look, name: draft.name, job: draft.job, paused: false);
+    return draft == null ? null : (look: draft.look, paused: false);
   }
 
-  void _take(Look Function(Look now, double Function() random) next) {
-    final client = ClientScope.of(context).client;
-    if (widget.editing == null) {
-      client.changeDraft((draft, random) => draft.copyWith(look: next(draft.look, random)));
-    } else {
-      client.changeEdit((edited, random) => BotChanges(look: next(edited.look, random)));
+  void _pick(Look Function(Look now, double Function() random) next, Look base) {
+    final chosen = next(_picked ?? base, _random.nextDouble);
+    setState(() => _picked = chosen);
+  }
+
+  void _commit(Look base, VoidCallback back) {
+    final chosen = _picked;
+    if (chosen != null && chosen != base) {
+      final client = ClientScope.of(context).client;
+      if (widget.editing == null) {
+        client.changeDraft((draft, _) => draft.copyWith(look: chosen));
+      } else {
+        client.changeEdit((_, _) => BotChanges(look: chosen));
+      }
     }
-  }
-
-  void _draw() {
-    _take(drawnLook);
-    setState(() => _drawn++);
+    back();
   }
 
   @override
@@ -78,104 +86,38 @@ class _BotFaceScreenState extends State<BotFaceScreen> {
   );
 
   Widget _page(BuildContext context, _Shows shows, VoidCallback back) {
-    final (:look, :name, :job, :paused) = shows;
-    final side = context.shellWidth.placesAside;
-    final draw = t.newBot.look.draw;
-    final done = MainButton(t.face.done, onPress: back, inHeader: side);
+    final (look: base, :paused) = shows;
+    final look = _picked ?? base;
     return MakeFrame(
       title: t.face.title,
       back: t.newBot.back,
       onBack: back,
+      look: look,
       stays: true,
-      stage: (width: 104, height: 104, face: 96),
-      aside: side
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
-              spacing: 12,
-              children: [
-                Flexible(
-                  child: MainButton(
-                    draw,
-                    before: PicIcon(Pic.die, size: 18, color: context.talk.answerText),
-                    faint: true,
-                    inHeader: true,
-                    onPress: _draw,
-                  ),
-                ),
-                Flexible(child: done),
-              ],
-            )
-          : IconButtonOf(Pic.die, label: draw, size: 22, onPress: _draw),
-      foot: side ? null : done,
-      bot: (context, stage, {required two}) => BotOnTop(
+      foot: MainButton(t.face.done, onPress: () => _commit(base, back)),
+      bot: BotOnTop(
         look: look,
-        stage: stage,
-        drawn: _drawn,
+        carries: (id: widget.editing?.botId.value ?? newBotFace, place: FacePlace.part),
+        size: Sizes.faceFace,
         state: paused ? FoldieState.paused : FoldieState.idle,
-        space: two ? const EdgeInsets.only(top: 26) : const EdgeInsets.fromLTRB(16, 6, 16, 8),
-        name: BotCalled(name: name, job: job),
+        under: SmallButton(t.newBot.look.draw, pic: Pic.die, onPress: () => _pick(drawnLook, base)),
       ),
-      fields: (context, {required two}) => _parts(context, look, two: two),
-    );
-  }
-
-  Widget _parts(BuildContext context, Look look, {required bool two}) {
-    void take(Look look) => _take((_, _) => look);
-    final all = MediaQuery.widthOf(context) >= _allFrom;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Column(
+      fields: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (all)
-            for (final each in FacePart.values)
-              _Section(
-                partTitle(each),
-                first: each == FacePart.values.first,
-                child: FaceGrid(part: each, look: look, onLook: take, wide: two),
-              )
-          else ...[
-            _Tabs(part: _part, onPart: (part) => setState(() => _part = part)),
-            const SizedBox(height: 10),
-            Semantics(
-              container: true,
-              explicitChildNodes: true,
-              role: SemanticsRole.tabPanel,
-              label: partTitle(_part),
-              child: FaceGrid(part: _part, look: look, onLook: take, wide: two),
-            ),
-          ],
-          _Section(
-            ptBR.partTitles.paint,
-            child: PaintGrid(look: look, onLook: take, wide: two),
-          ),
-          _Section(
-            ptBR.partTitles.temperament,
-            child: TemperGrid(look: look, onLook: take),
+          _Tabs(part: _part, onPart: (part) => setState(() => _part = part)),
+          const SizedBox(height: 18),
+          Semantics(
+            container: true,
+            explicitChildNodes: true,
+            role: SemanticsRole.tabPanel,
+            label: partTitle(_part),
+            child: FaceGrid(part: _part, look: look, onLook: (next) => _pick((_, _) => next, base)),
           ),
         ],
       ),
     );
   }
-}
-
-class _Section extends StatelessWidget {
-  const _Section(this.title, {required this.child, this.first = false});
-  final String title;
-  final Widget child;
-  final bool first;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Padding(
-        padding: EdgeInsets.fromLTRB(2, first ? 0 : 15, 2, 7),
-        child: Semantics(header: true, child: Text(title, style: TextStyles.group)),
-      ),
-      child,
-    ],
-  );
 }
 
 /// The parts, one at a time. The Tab key comes to the one that is open, and the arrows go from one to the next.
@@ -188,7 +130,31 @@ class _Tabs extends StatefulWidget {
   State<_Tabs> createState() => _TabsState();
 }
 
-class _TabsState extends State<_Tabs> {
+class _TabsState extends State<_Tabs> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  late final _way = AnimationController(vsync: this, duration: Motion.tab, value: 1);
+  final _row = GlobalKey();
+  final _tabs = [for (final _ in FacePart.values) GlobalKey()];
+
+  /// The tab that was open before.
+  FacePart? _from;
+
+  /// Where a tab stands in the row.
+  Rect? _placeOf(FacePart part) {
+    final tab = _tabs[part.index].currentContext?.findRenderObject();
+    final row = _row.currentContext?.findRenderObject();
+    if (tab is! RenderBox || row is! RenderBox || !tab.hasSize) return null;
+    return tab.localToGlobal(Offset.zero, ancestor: row) & tab.size;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAccessibilityFeatures() => whenReduced(() => _way.value = 1);
+
   late final _nodes = [
     for (final part in FacePart.values) FocusNode(debugLabel: part.name, skipTraversal: part != widget.part),
   ];
@@ -196,6 +162,18 @@ class _TabsState extends State<_Tabs> {
   @override
   void didUpdateWidget(_Tabs old) {
     super.didUpdateWidget(old);
+    if (old.part != widget.part) {
+      _from = old.part;
+      _way.duration = Motion.of(context, Motion.tab);
+      unawaited(_way.forward(from: 0));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final tab = _tabs[widget.part.index].currentContext;
+        // Along the row, and not the page.
+        if (tab != null && tab.mounted) {
+          unawaited(Scrollable.of(tab).position.ensureVisible(tab.findRenderObject()!, alignment: 0.5));
+        }
+      });
+    }
     for (final part in FacePart.values) {
       _nodes[part.index].skipTraversal = part != widget.part;
     }
@@ -203,6 +181,8 @@ class _TabsState extends State<_Tabs> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _way.dispose();
     for (final node in _nodes) {
       node.dispose();
     }
@@ -227,60 +207,105 @@ class _TabsState extends State<_Tabs> {
 
   @override
   Widget build(BuildContext context) {
-    final talk = context.talk;
+    final small = MediaQuery.widthOf(context) <= 360;
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
       includeSemantics: false,
       onKeyEvent: _key,
-      child: Semantics(
-        container: true,
-        explicitChildNodes: true,
-        role: SemanticsRole.tabBar,
-        label: t.face.parts,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: talk.border)),
-          ),
-          child: Row(
-            children: [
-              for (final part in FacePart.values)
-                Expanded(
-                  child: Press(
-                    kind: PressKind.tab,
-                    selected: part == widget.part,
-                    focusNode: _nodes[part.index],
-                    focusColor: talk.strong,
-                    onPress: () => widget.onPart(part),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border(
-                          bottom: BorderSide(
-                            width: 3,
-                            color: part == widget.part ? talk.strong : const Color(0x00000000),
-                          ),
-                        ),
-                      ),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(minHeight: Sizes.touch),
-                        child: Center(
-                          heightFactor: 1,
-                          child: Text(
-                            partTitle(part),
-                            textAlign: TextAlign.center,
-                            style: TextStyles.hintStrong.copyWith(
-                              color: part == widget.part ? context.fold.color.text : talk.support,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: context.fold.color.edge)),
+        ),
+        child: LayoutBuilder(
+          // Large letters do not fit side by side, and go under the edge.
+          builder: (context, room) => SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: room.maxWidth),
+              child: CustomPaint(
+                key: _row,
+                foregroundPainter: _Underline(this, context.tint),
+                child: Semantics(
+                  container: true,
+                  explicitChildNodes: true,
+                  role: SemanticsRole.tabBar,
+                  label: t.face.parts,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      for (final part in FacePart.values)
+                        KeyedSubtree(
+                          key: _tabs[part.index],
+                          child: Press(
+                            kind: PressKind.tab,
+                            selected: part == widget.part,
+                            focusNode: _nodes[part.index],
+                            onPress: () => widget.onPart(part),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 45, minWidth: Sizes.touch),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                child: Center(
+                                  widthFactor: 1,
+                                  heightFactor: 1,
+                                  child: Text(
+                                    t.face.tabs[part.index],
+                                    style: TextStyles.hint.copyWith(
+                                      fontSize: small ? 12 : null,
+                                      color: part == widget.part ? context.fold.color.text : context.talk.support,
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
+                    ],
                   ),
                 ),
-            ],
+              ),
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+/// The line under the open tab. It goes to the next one with a little of its own weight.
+class _Underline extends CustomPainter {
+  _Underline(this.tabs, this.color) : super(repaint: tabs._way);
+  final _TabsState tabs;
+  final Color color;
+
+  static const _tall = 3.0;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final to = tabs._placeOf(tabs.widget.part);
+    if (to == null) return;
+    var (left, width) = (to.left, to.width);
+    final from = tabs._from == null ? null : tabs._placeOf(tabs._from!);
+    if (from != null && tabs._way.isAnimating) {
+      final at = Motion.tabCurve.transform(tabs._way.value);
+      final by = from.left - to.left;
+      left += along(at, [(0, by), (0.48, by * 0.23 - 6), (0.78, -2 * by.sign), (1, 0)]);
+      width *= along(at, [(0, from.width / to.width), (0.48, 1.25), (0.78, 0.97), (1, 1)]);
+    }
+    canvas.drawRRect(
+      RRect.fromRectAndCorners(
+        Rect.fromLTWH(left, size.height - _tall, width, _tall),
+        topLeft: const Radius.circular(2),
+        topRight: const Radius.circular(2),
+      ),
+      Paint()..color = color,
+    );
+  }
+
+  @override
+  bool? hitTest(Offset position) => false;
+
+  @override
+  bool shouldRepaint(_Underline old) => true;
 }

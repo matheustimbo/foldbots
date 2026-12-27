@@ -3,6 +3,7 @@ import 'package:app/routes/router.dart';
 import 'package:app/screens/home/talk_row.dart';
 import 'package:app/screens/talk/composer.dart';
 import 'package:app/screens/talk/letter.dart';
+import 'package:app/screens/talk/log.dart';
 import 'package:app/screens/talk/message_row.dart';
 import 'package:app/screens/talk/talk_header.dart';
 import 'package:app/screens/talk/talk_log.dart';
@@ -43,7 +44,7 @@ void main() {
         await openTalk(tester, full(), size: size);
         expect(find.byType(TalkScreen), findsOneWidget);
         expect(hears(tester, t.conversation.back) == null, beside);
-        expect(tester.getSize(find.byType(Composer)).width, lessThanOrEqualTo(668));
+        expect(tester.getSize(find.byType(Composer)).width, lessThanOrEqualTo(730));
         expect(find.text('Aprovar').evaluate(), isNotEmpty);
         expect(tester.takeException(), isNull);
       });
@@ -92,6 +93,85 @@ void main() {
       await openTalk(tester, bento(requests: [push()]), size: const Size(844, 390));
       expect(tester.takeException(), isNull);
       expect(tester.getSize(find.byType(TalkLogView)).height, greaterThan(200));
+    });
+  });
+
+  group('the field', () {
+    double tall(WidgetTester tester) => tester.getSize(find.byType(Composer)).height;
+
+    testWidgets('grows with what is written, up to four lines, and stands on its foot', (tester) async {
+      await openTalk(tester, bento());
+      expect(
+        tester.getRect(find.byType(Composer)),
+        Rect.fromLTRB(13, phone.height - 63, phone.width - 13, phone.height - 13),
+      );
+      await write(tester, 'Uma linha\nduas');
+      expect(tall(tester), 72);
+      await write(tester, List.filled(12, 'linha').join('\n'));
+      expect(tall(tester), 116);
+      expect(tester.getRect(find.byType(Composer)).bottom, phone.height - 13);
+      await send(tester);
+      expect(tall(tester), 50);
+    });
+
+    testWidgets('takes the end of the conversation up with it', (tester) async {
+      await openTalk(tester, full());
+      double last() => tester.getRect(find.byType(LogView)).bottom - tester.getRect(find.text('Negar')).bottom;
+      final was = last();
+      await write(tester, 'Uma linha\nduas');
+      expect(last() - was, 22);
+    });
+
+    testWidgets('Shift and Enter begin a line, and Enter sends them all', (tester) async {
+      final client = bento();
+      await openTalk(tester, client, size: side);
+      await write(tester, 'Uma');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await key(tester, LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      expect(inField(tester), 'Uma\n');
+      await types(tester, 'e outra');
+      await key(tester, LogicalKeyboardKey.enter);
+      expect(postedIn(client), ['Uma\ne outra']);
+      expect(inField(tester), '');
+    }, variant: TargetPlatformVariant.desktop());
+  });
+
+  group('the conversation goes on under what floats over it', () {
+    final many = [for (var at = 0; at < 40; at++) fromBento('m$at', 'Mensagem $at')];
+
+    testWidgets('from the top of the page to its foot', (tester) async {
+      await openTalk(tester, bento(messages: many));
+      expect(tester.getRect(find.byType(LogView)), Offset.zero & phone);
+      expect(tester.getRect(inLog('Mensagem 39')).bottom, lessThan(tester.getRect(find.byType(Composer)).top));
+    });
+
+    testWidgets('and a button far from the end goes back to it', (tester) async {
+      await openTalk(tester, bento(messages: many));
+      expect(hears(tester, t.conversation.toEnd), isNull);
+      await tester.drag(find.byType(LogView), const Offset(0, 400));
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel(t.conversation.toEnd));
+      await tester.pumpAndSettle();
+      expect(inLog('Mensagem 39').hitTestable(), findsOneWidget);
+      expect(hears(tester, t.conversation.toEnd), isNull);
+    });
+
+    testWidgets('and the keyboard goes through the header, the log and the field, in that order', (tester) async {
+      await openTalk(tester, bento());
+      final went = <String?>[];
+      for (var i = 0; i < 5; i++) {
+        await key(tester, LogicalKeyboardKey.tab);
+        went.add(FocusManager.instance.primaryFocus?.debugLabel);
+      }
+      expect(
+        went,
+        containsAllInOrder([
+          'the actions of a conversation',
+          'the log of a conversation',
+          'the field of a conversation',
+        ]),
+      );
     });
   });
 
@@ -270,31 +350,33 @@ void main() {
     expect(hears(tester, 'Pedido de Bento. Posso rodar este comando?'), isNotNull);
     expect(hears(tester, 'Respostas'), isNotNull);
     expect(hears(tester, 'Mensagem para Bento')?.flagsCollection.isTextField, isTrue);
-    for (final name in [t.conversation.back, 'Editar Bento', 'Aprovar', t.conversation.send]) {
+    for (final name in [t.conversation.back, 'Sobre Bento', t.places.actions, 'Aprovar', t.conversation.send]) {
       final node = heard(tester).firstWhere((node) => node.label == name);
       expect(isButton(node), isTrue, reason: name);
     }
     expect(find.descendant(of: find.byType(Letter), matching: find.text('Aprovar')), findsOneWidget);
   });
 
-  testWidgets('the pencil opens the page that edits the bot, and coming back lands on it', (tester) async {
+  testWidgets('the actions lead to the page that edits the bot, and coming back lands on them', (tester) async {
     await openTalk(tester, bento());
     final router = RouterScope.of(tester.element(find.byType(TalkScreen)));
-    await tester.tap(find.bySemanticsLabel('Editar Bento'));
+    await tester.tap(find.bySemanticsLabel(t.places.actions));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Editar Bento'));
     await tester.pumpAndSettle();
     expect(router.value, isA<EditBotRoute>().having((route) => route.back, 'back', talkId));
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(FocusManager.instance.primaryFocus?.debugLabel, 'the pencil of a conversation');
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'the actions of a conversation');
   });
 
-  testWidgets('what the bot does, or since when it waits, is under the name', (tester) async {
+  testWidgets('what the bot does, or since when it waits, is heard with its name', (tester) async {
     final client = bento(activity: BotActivityKnown.working);
     await openTalk(tester, client);
-    expect(texts(tester, find.byType(TalkHeader)), contains('Trabalhando'));
+    expect(hears(tester, 'Trabalhando'), isNotNull);
     client.event(BotRequestOpened(request: summaryAs(push())));
     await tester.pumpAndSettle();
-    expect(texts(tester, find.byType(TalkHeader)).any((text) => text.startsWith('Espera sua resposta')), isTrue);
+    expect(hears(tester, 'Espera sua resposta'), isNotNull);
     await goTo(tester, null);
   });
 }

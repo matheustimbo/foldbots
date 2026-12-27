@@ -7,8 +7,8 @@ import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/act_face.dart';
 import '../../ui/card.dart';
-import '../../ui/plate.dart';
 import '../../ui/press.dart';
+import '../../ui/rows.dart' hide RowPlace;
 import '../../ui/said.dart';
 import '../../words/sentences.dart';
 import '../../words/time.dart';
@@ -89,17 +89,20 @@ class _DeviceRowState extends State<DeviceRow> {
                     focusNode: focusNode,
                     hoverColor: color.hover,
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: Sizes.row),
+                      constraints: const BoxConstraints(minHeight: Sizes.option),
                       child: Padding(
-                        padding: EdgeInsets.fromLTRB(8 + start, 7, 12, 7),
+                        padding: EdgeInsets.fromLTRB(SheetRow.side + start, 9, SheetRow.side, 9),
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Padding(
-                              padding: const EdgeInsets.fromLTRB(3, 5, 15, 5),
+                              padding: const EdgeInsets.fromLTRB(0, 10.5, 12, 0),
                               child: ListenableBuilder(
                                 listenable: removing,
-                                builder: (context, _) => Plate(picOf(device.name), leaving: removing.armed == clientId),
+                                builder: (context, _) => RowPic(
+                                  picOf(device.name),
+                                  color: removing.armed == clientId ? color.stoppedTalk : null,
+                                ),
                               ),
                             ),
                             Expanded(
@@ -121,8 +124,8 @@ class _DeviceRowState extends State<DeviceRow> {
                   if (!isFirst)
                     Positioned(
                       top: 0,
-                      left: 62 + start,
-                      right: 12,
+                      left: SheetRow.side + start,
+                      right: SheetRow.side,
                       child: ColoredBox(
                         color: color.divider,
                         child: const SizedBox(height: Sizes.border),
@@ -231,49 +234,43 @@ class _Detail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = context.fold.color;
-    final isWide = context.shellWidth.placesAside;
     return Padding(
-      padding: EdgeInsets.fromLTRB(isWide ? 62 + start : 10, 0, isWide ? 12 : 10, 12),
-      child: DecoratedBox(
-        decoration: BoxDecoration(color: color.hover, borderRadius: const BorderRadius.all(Radius.circular(12))),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-          child: DefaultTextStyle.merge(
-            style: TextStyles.hint,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                DeviceFacts(device),
-                const SizedBox(height: 10),
-                DashedLine(color.line),
-                const SizedBox(height: 14),
-                Text(device.effect),
-                Select(
-                  (state) => switch (state.removals[device.clientId]) {
-                    Failed(:final reason) => reason,
-                    _ => null,
-                  },
-                  builder: (context, why, _) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (why != null) ...[const SizedBox(height: 11), Trouble(t.devices.nothingRemoved(whyNot(why)))],
-                      const SizedBox(height: 13),
-                      RemoveButton(
-                        key: const ValueKey('remove'),
-                        clientId: device.clientId,
-                        about: '${device.clientId.value} ${device.name} ${device.effect}',
-                        removing: removing,
-                        onRemove: onRemove,
-                        says: why == null ? t.devices.remove : t.devices.tryAgain,
-                        asks: t.devices.confirm,
-                        of: device.isThis ? ' ${t.devices.thisToo}' : '',
-                      ),
-                    ],
+      // Under the name, past the lines that go on down.
+      padding: EdgeInsets.fromLTRB(SheetRow.side + SheetRow.pic + start, 2, SheetRow.side, 15),
+      child: DefaultTextStyle.merge(
+        style: TextStyles.hint,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            DeviceFacts(device),
+            const SizedBox(height: 10),
+            DashedLine(color.line),
+            const SizedBox(height: 14),
+            Text(device.effect),
+            Select(
+              (state) => switch (state.removals[device.clientId]) {
+                Failed(:final reason) => reason,
+                _ => null,
+              },
+              builder: (context, why, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (why != null) ...[const SizedBox(height: 11), Trouble(t.devices.nothingRemoved(whyNot(why)))],
+                  const SizedBox(height: 13),
+                  RemoveButton(
+                    key: const ValueKey('remove'),
+                    clientId: device.clientId,
+                    about: '${device.clientId.value} ${device.name} ${device.effect}',
+                    removing: removing,
+                    onRemove: onRemove,
+                    says: why == null ? t.devices.remove : t.devices.tryAgain,
+                    asks: t.devices.confirm,
+                    of: device.isThis ? ' ${t.devices.thisToo}' : '',
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -311,32 +308,34 @@ class _Fact extends StatelessWidget {
   final bool isName;
 
   @override
-  Widget build(BuildContext context) {
-    final label = Text(name, style: TextStyle(color: context.talk.support));
-    // In a large font there is no room for both in one line.
-    final isStacked = isNarrow(context, MediaQuery.widthOf(context));
-    final align = isStacked ? TextAlign.start : TextAlign.end;
-    final value = isName
-        ? Align(
-            alignment: isStacked ? AlignmentDirectional.topStart : AlignmentDirectional.topEnd,
-            heightFactor: 1,
-            child: Said(says),
-          )
-        : Text(says, textAlign: align);
-    return MergeSemantics(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3),
-        child: isStacked
-            ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [label, value])
-            : Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 14,
-                children: [
-                  label,
-                  Expanded(child: value),
-                ],
-              ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, room) {
+      final label = Text(name, style: TextStyle(color: context.talk.support));
+      // In a large font there is no room for both in one line.
+      final isStacked = isNarrow(context, room.maxWidth);
+      final align = isStacked ? TextAlign.start : TextAlign.end;
+      final value = isName
+          ? Align(
+              alignment: isStacked ? AlignmentDirectional.topStart : AlignmentDirectional.topEnd,
+              heightFactor: 1,
+              child: Said(says),
+            )
+          : Text(says, textAlign: align);
+      return MergeSemantics(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: isStacked
+              ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [label, value])
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 14,
+                  children: [
+                    label,
+                    Expanded(child: value),
+                  ],
+                ),
+        ),
+      );
+    },
+  );
 }

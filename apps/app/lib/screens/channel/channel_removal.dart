@@ -12,11 +12,11 @@ import '../../ui/card.dart';
 import '../../ui/fold.dart';
 import '../../ui/icon.dart';
 import '../../ui/page_buttons.dart';
+import '../../ui/part_name.dart';
 import '../../ui/rows.dart';
 import '../../words/words.dart';
 import 'channel_words.dart';
 import 'in_view.dart';
-import 'part_name.dart';
 
 /// The room kept under the row for the button that takes the question back: nothing moves when that one comes, and a page
 /// that is scrolled takes the question back. It grows with the font, as the buttons do.
@@ -101,7 +101,6 @@ class _ChannelRemovalState extends State<ChannelRemoval> {
       children: [
         PartName(words.title),
         SheetRows(
-          under: 0,
           children: [
             Fold(
               icon: Pic.bin,

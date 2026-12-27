@@ -257,7 +257,7 @@ void main() {
       final letter = find.byType(StoppedLetter);
       expect(texts(tester, letter), contains('Escreva abaixo o que fazer agora.'));
       expect(find.descendant(of: letter, matching: find.byType(Press)), findsNothing);
-      expect(texts(tester, find.byType(TalkHeader)), contains('Parou'));
+      expect(hears(tester, 'Parou'), isNotNull);
     });
 
     testWidgets('and asks heads its request so, with the answers it offers', (tester) async {

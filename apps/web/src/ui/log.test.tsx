@@ -110,7 +110,7 @@ function show(state: ClientState, wide = false) {
   const view = (s: ClientState) => (
     <ClientContext value={idle}>
       <BotReactionsContext value={reactions}>
-        <Conversation state={s} channelId={DM} wide={wide} onBack={() => {}} />
+        <Conversation state={s} channelId={DM} wide={wide} onPreviewHome={() => {}} onBack={() => {}} />
       </BotReactionsContext>
     </ClientContext>
   );

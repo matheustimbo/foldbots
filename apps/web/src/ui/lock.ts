@@ -5,7 +5,7 @@
 // same length (`#justAnswered`), for what no screen can see. What comes later than that is not kept away by time: a
 // letter in view keeps its place (`useLog`), a request that arrives is closed until the owner opens it
 // (`ClosedLetter`), and what cannot be taken back asks first (`useConfirm`).
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type MouseEvent, type RefObject } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from "react";
 import { ANSWER_GUARD_MS } from "../core/client.ts";
 import { onceShown, pressedAt } from "./press.ts";
 import { scrolledByOwner } from "./scroll.ts";
@@ -122,4 +122,15 @@ function lettersIn(ref: RefObject<HTMLElement | null>, ms: number, onIgnored: ()
       release();
     },
   };
+}
+
+/** Done and Use folder leave Create or Save under the next tap. Only that action waits. */
+export function useReturnGuard(returned: boolean): () => boolean {
+  const ms = useContext(GuardContext);
+  const until = useRef(Infinity);
+  useLayoutEffect(() => {
+    if (!returned || !ms) return;
+    return onceShown((at) => { until.current = at + ms; });
+  }, [returned, ms]);
+  return () => !returned || !ms || (pressedAt() ?? performance.now()) >= until.current;
 }

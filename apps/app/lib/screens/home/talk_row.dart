@@ -2,17 +2,19 @@ import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldies_flutter/foldies_flutter.dart' show FoldieState;
 
+import '../../shell/layout.dart';
 import '../../store/channels.dart';
 import '../../store/groups.dart';
 import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/avatar.dart';
+import '../../ui/carry.dart';
 import '../../ui/channel_faces.dart';
+import '../../ui/moved.dart';
 import '../../ui/once_after.dart';
 import '../../ui/press.dart';
 import '../../ui/said.dart';
-import '../../ui/sign.dart';
 import '../../words/sentences.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
@@ -81,13 +83,9 @@ _Read? _read(ClientState state, RowGroup group, HomeRowId id) {
 /// One conversation in the list. It is a sign only: what a bot asks is answered in its conversation. It reads itself
 /// from the state, so an event of another one does not build it again.
 class TalkRow extends StatefulWidget {
-  const TalkRow(this.group, this.id, {required this.first, required this.last, super.key});
+  const TalkRow(this.group, this.id, {super.key});
   final RowGroup group;
   final HomeRowId id;
-
-  /// Of the rows that its group shows.
-  final bool first;
-  final bool last;
 
   @override
   State<TalkRow> createState() => _TalkRowState();
@@ -96,7 +94,6 @@ class TalkRow extends StatefulWidget {
 class _TalkRowState extends State<TalkRow> with AutomaticKeepAliveClientMixin {
   late final _node = FocusNode(debugLabel: 'a row of the list')..addListener(updateKeepAlive);
   late HomeListState _list;
-  bool _over = false;
 
   /// A row with the focus keeps it when it is scrolled away.
   @override
@@ -142,121 +139,100 @@ class _TalkRowState extends State<TalkRow> with AutomaticKeepAliveClientMixin {
 
   Widget _row(BuildContext context, _Read read, {required bool selected}) {
     final color = context.fold.color;
-    final (
-      :channel,
-      :bot,
-      :request,
-      :silentSince,
-      isDirect: _,
-      :isRemoved,
-      :hasMenu,
-      requests: _,
-      answer: _,
-      writer: _,
-      owner: _,
-      none: _,
-    ) = read;
-    final ground = selected
-        ? context.fold.row(bot == null ? BotPaint.channel : paintOf(bot.look)).selected
-        : _over
-        ? color.hover
-        : color.sheet;
-    const corner = Radius.circular(Sizes.sheetRadius);
-    final radius = BorderRadius.vertical(
-      top: widget.first ? corner : Radius.zero,
-      bottom: widget.last ? corner : Radius.zero,
-    );
-    final hint = TextStyles.hint.copyWith(color: widget.group == RowGroup.talks ? color.hint : color.hintStrong);
-    final Widget? face = bot == null ? null : Avatar(bot, size: Sizes.rowBot);
-    final row = Press(
-      focusNode: _node,
-      selected: selected ? true : null,
-      onGround: (over) => setState(() => _over = over),
-      radius: radius,
-      onPress: () => _list.open(channel.channelId),
-      onHold: hasMenu && bot != null
-          ? () => openRowMenu(context, _list, row: _node, bot: bot, channelId: channel.channelId)
-          : null,
-      child: RowFrame(
-        face: face == null
-            ? ChannelFaces(channel.botIds, around: ground)
-            : isRemoved
-            ? Opacity(opacity: 0.7, child: face)
-            : face,
-        name: bot == null
-            ? Said(ownNameOf(channel), style: TextStyles.strong, lines: 1)
-            : Said.bot(
-                bot,
-                style: TextStyles.strong,
-                beside: selected ? TextStyles.aside.copyWith(color: color.faintSelected) : null,
-                lines: 1,
-              ),
-        hint: OnceAfter(
-          since: silentSince,
-          ms: silentMs,
-          builder: (context, isSilent) => Said(isSilent ? t.silent.hint : _hint(read), style: hint, lines: 1),
-        ),
-        sign: switch (widget.group) {
-          RowGroup.waiting =>
-            request == null || bot?.activity == BotActivityKnown.error
-                ? Sign(SignKind.stopped, onSelected: selected)
-                : Sign(SignKind.question, says: read.requests > 1 ? t.home.requestCount(read.requests) : null),
-          RowGroup.working => Ring(
-            activityText(bot!.activity),
-            inLine: faceOf(bot.activity) == FoldieState.rateLimited,
-          ),
-          RowGroup.talks => _talkEnd(read).sign,
-        },
-        under: switch (widget.group) {
-          RowGroup.talks => _talkEnd(read).under,
-          _ => [
-            if (channel.unread > 0) _Unread(channel.unread),
-            if (request?.openedAt ?? channel.lastMessage?.sentAt case final at?)
-              _When(at, ago: widget.group == RowGroup.waiting),
-          ],
-        },
-        endColor: selected ? color.faintSelected : color.faint,
-      ),
-    );
-    // One tree for all of it: a finger that is down on the row lights it, and has to find it there when it leaves.
-    final isLit = selected || _over;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: isLit ? ground : null,
-        borderRadius: radius,
-        // Over the line that the row before it draws at its end.
-        boxShadow: !isLit || widget.first ? null : [BoxShadow(color: ground, offset: const Offset(0, -Sizes.border))],
-      ),
-      child: Stack(
-        fit: StackFit.passthrough,
-        children: [
-          if (!isLit && !widget.last)
-            Positioned(
-              left: Sizes.rowTextStart,
-              right: 12,
-              bottom: 0,
-              height: Sizes.border,
-              child: ColoredBox(color: color.divider),
+    final (channel, bot, request, silentSince) = (read.channel, read.bot, read.request, read.silentSince);
+    final (isRemoved, hasMenu) = (read.isRemoved, read.hasMenu);
+    final waits = widget.group == RowGroup.waiting;
+    final face = bot == null
+        ? null
+        : CarryPoint(
+            id: bot.botId.value,
+            place: FacePlace.row,
+            child: Moved(
+              listens: _list.moves,
+              away: _list.moves.ofFace(channel.channelId),
+              child: Avatar(bot, size: Sizes.rowBot),
             ),
-          row,
-        ],
+          );
+    final aside = TextStyles.aside.copyWith(color: selected ? color.faintSelected : color.hint);
+    final strong = TextStyles.strong.copyWith(color: color.text);
+    final sentAt = request?.openedAt ?? channel.lastMessage?.sentAt;
+    final hasDot = waits || channel.unread > 0;
+    return Moved(
+      listens: _list.moves,
+      away: _list.moves.ofRow(widget.id),
+      veil: color.listBackground,
+      child: Press(
+        focusNode: _node,
+        selected: selected ? true : null,
+        color: selected ? color.wash : null,
+        hoverColor: color.wash,
+        radius: const BorderRadius.all(Radius.circular(Sizes.rowRadius)),
+        onPress: () => _list.open(channel.channelId, from: context),
+        onHold: hasMenu && bot != null
+            ? () => openRowMenu(context, _list, row: _node, bot: bot, channelId: channel.channelId)
+            : null,
+        child: RowFrame(
+          face: face == null
+              ? ChannelFaces(channel.botIds, around: selected ? color.sheet : color.listBackground)
+              : isRemoved
+              ? Opacity(opacity: 0.7, child: face)
+              : face,
+          name: bot == null
+              ? Said(ownNameOf(channel), style: strong, lines: 1)
+              : Said.bot(bot, style: strong, beside: aside, lines: 1),
+          hint: OnceAfter(
+            since: silentSince,
+            ms: silentMs,
+            builder: (context, isSilent) => Said(
+              isSilent ? t.silent.hint : _hint(read),
+              style: TextStyles.hint.copyWith(color: waits ? color.hintStrong : color.hint),
+              lines: 1,
+            ),
+          ),
+          when: sentAt == null && !hasDot ? null : _When(sentAt, ago: waits, dot: hasDot ? _dotSays(read) : null),
+          sign: _sign(read, selected: selected),
+          endColor: selected ? color.faintSelected : color.hint,
+        ),
       ),
     );
   }
 
-  /// At the end of a row of the conversations: what is new, and when.
-  ({Widget? sign, List<Widget> under}) _talkEnd(_Read read) {
-    final (:channel, :bot, :isRemoved) = (channel: read.channel, bot: read.bot, isRemoved: read.isRemoved);
+  /// What the dot before the time says aloud.
+  static String _dotSays(_Read read) => [
+    if (read.request != null && read.requests < 2) t.home.question,
+    if (read.channel.unread > 0) t.home.unreadLabel(read.channel.unread),
+  ].join(', ');
+
+  /// At the end of the second line, in a word: what the group of the row does not say by itself.
+  Widget? _sign(_Read read, {required bool selected}) {
+    final (channel, bot, request) = (read.channel, read.bot, read.request);
+    final color = context.fold.color;
     final unread = channel.unread;
-    final sentAt = channel.lastMessage?.sentAt;
-    final when = sentAt == null ? null : _When(sentAt);
-    if (hasFinished(bot, channel)) return (sign: const Sign(SignKind.finished), under: [_Unread(unread), ?when]);
-    if (unread > 0) return (sign: _Unread(unread), under: [?when]);
-    if (isRemoved) return (sign: Text(t.removedBot.sign), under: const []);
-    if (bot?.activity == BotActivityKnown.paused) {
-      return (sign: Text(t.activity(BotActivityKnown.paused)), under: [?when]);
+    final news = unread > 0
+        ? Text(
+            t.home.newCount(unread),
+            semanticsLabel: '',
+            style: TextStyle(color: color.text),
+          )
+        : null;
+    switch (widget.group) {
+      case RowGroup.waiting:
+        if (request == null || bot?.activity == BotActivityKnown.error) {
+          return Text(t.home.stopped, style: TextStyle(color: selected ? color.stoppedTalk : color.stopped));
+        }
+        return read.requests > 1 ? Text(t.home.requestCount(read.requests)) : news;
+      case RowGroup.working:
+        // That it works the group says, and its face how. A bot that stands in line does not work.
+        final says = activityText(bot!.activity);
+        return faceOf(bot.activity) == FoldieState.rateLimited
+            ? Text(says)
+            : news ?? Semantics(label: says, child: const SizedBox.shrink());
+      case RowGroup.talks:
+        if (hasFinished(bot, channel)) return Text(t.home.finished, style: TextStyle(color: color.finished));
+        if (news != null) return news;
+        if (read.isRemoved) return Text(t.removedBot.sign);
+        return bot?.activity == BotActivityKnown.paused ? Text(t.activity(BotActivityKnown.paused)) : null;
     }
-    return (sign: when, under: const []);
   }
 
   static String _hint(_Read read) {
@@ -282,26 +258,29 @@ class _TalkRowState extends State<TalkRow> with AutomaticKeepAliveClientMixin {
   }
 }
 
-/// "3 novas", and in full to a screen reader.
-class _Unread extends StatelessWidget {
-  const _Unread(this.count);
-  final int count;
-
-  @override
-  Widget build(BuildContext context) => Text(
-    t.home.newCount(count),
-    semanticsLabel: t.home.unreadLabel(count),
-    style: TextStyle(color: context.fold.color.text, fontWeight: FontWeight.w600),
-  );
-}
-
+/// When, after a dot for what is new or waits. [dot] is what that says aloud.
 class _When extends StatelessWidget {
-  const _When(this.at, {this.ago = false});
-  final Timestamp at;
+  const _When(this.at, {required this.ago, required this.dot});
+  final Timestamp? at;
   final bool ago;
+  final String? dot;
 
   @override
-  Widget build(BuildContext context) => Now((context, now) => Text(ago ? agoTime(at, now) : shortTime(at, now)));
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    spacing: 6,
+    children: [
+      if (dot case final says?)
+        Semantics(
+          label: says,
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: context.fold.color.brand, shape: BoxShape.circle),
+            child: const SizedBox.square(dimension: Sizes.unreadDot),
+          ),
+        ),
+      if (at case final at?) Now((context, now) => Text(ago ? agoTime(at, now) : shortTime(at, now))),
+    ],
+  );
 }
 
 /// Where the parts of a row stand. With little room for the text, what is at its end goes under it.
@@ -310,8 +289,8 @@ class RowFrame extends StatelessWidget {
     required this.face,
     required this.name,
     required this.hint,
+    required this.when,
     required this.sign,
-    required this.under,
     this.endColor,
     super.key,
   });
@@ -321,71 +300,63 @@ class RowFrame extends StatelessWidget {
     face: null,
     name: Text('x', style: TextStyles.strong),
     hint: Text('x', style: TextStyles.hint),
+    when: Text('x'),
     sign: Text('x'),
-    under: [Text('x')],
   );
 
   final Widget? face;
   final Widget name;
   final Widget hint;
+
+  /// At the end of the first line, and of the second.
+  final Widget? when;
   final Widget? sign;
-  final List<Widget> under;
   final Color? endColor;
 
   @override
   Widget build(BuildContext context) {
     final narrow = HomeListScope.of(context).narrow;
-    final said = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
+    Widget line(Widget says, Widget? end) => Row(
+      crossAxisAlignment: CrossAxisAlignment.baseline,
+      textBaseline: TextBaseline.alphabetic,
+      spacing: 8,
       children: [
-        name,
-        hint,
-        if (narrow)
-          DefaultTextStyle.merge(
-            style: TextStyles.note.copyWith(color: endColor),
-            child: Wrap(
-              spacing: 10,
-              children: [
-                ?sign,
-                if (under.isNotEmpty) Wrap(spacing: 8, children: under),
-              ],
-            ),
-          ),
+        Expanded(child: says),
+        ?end,
       ],
     );
     return ConstrainedBox(
       constraints: const BoxConstraints(minHeight: Sizes.row),
       child: Padding(
-        padding: EdgeInsets.fromLTRB(8, narrow ? 8 : 3, 12, narrow ? 8 : 3),
+        padding: const EdgeInsets.all(5),
         child: Row(
+          spacing: context.shellWidth.placesAside ? 8 : 11,
           children: [
             SizedBox.square(
               dimension: Sizes.rowFace,
               child: Center(child: face),
             ),
-            const SizedBox(width: Sizes.rowTextStart - Sizes.rowFace - 8),
-            Expanded(child: said),
-            if (!narrow)
-              Padding(
-                padding: const EdgeInsets.only(left: 10),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: MediaQuery.textScalerOf(context).scale(16) * 2.625),
-                  child: DefaultTextStyle.merge(
-                    style: TextStyles.note.copyWith(color: endColor),
-                    maxLines: 1,
-                    softWrap: false,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        ?sign,
-                        if (under.isNotEmpty) Row(mainAxisSize: MainAxisSize.min, spacing: 8, children: under),
-                      ],
-                    ),
-                  ),
+            Expanded(
+              child: DefaultTextStyle.merge(
+                style: TextStyles.clock.copyWith(color: endColor),
+                maxLines: 1,
+                softWrap: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (narrow) ...[
+                      name,
+                      hint,
+                      Wrap(spacing: 10, children: [?when, ?sign]),
+                    ] else ...[
+                      line(name, when),
+                      line(hint, sign),
+                    ],
+                  ],
                 ),
               ),
+            ),
           ],
         ),
       ),

@@ -417,7 +417,7 @@ void main() {
       for (final says in ['Baixar', 'Montar', 'Trocar'])
         top(says == 'Trocar' ? 'Trocar de versão' : '$says a versão nova'),
     ];
-    expect((steps[1] - steps[0], steps[2] - steps[1]), (45, 66), reason: 'as far apart as in the React app');
+    expect((steps[1] - steps[0], steps[2] - steps[1]), (45, 61), reason: 'as far apart as in Lume');
     becomes(updates['changing']!());
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel(RegExp('^Trocar de versão, agora')), findsOneWidget);
