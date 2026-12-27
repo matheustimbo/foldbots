@@ -1000,15 +1000,9 @@ async fn a_kill_at_any_step_leaves_a_channel_as_before_or_as_told() {
             killed.start().await;
             let mut client = killed.client("web").await;
             client.state().await;
-            killed.gate.freeze_at(step);
+            killed.gate.walk();
             client.send(&sent).await;
-            soon(async {
-                while !killed.gate.holds() {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await;
-            let mut next = killed.as_killed();
+            let mut next = killed.killed_at(step, &answered(&sent)).await;
             next.hand.down(true);
             let holds = next.count(HAS);
             assert_eq!(

@@ -411,19 +411,13 @@ async fn killed_at(kill: Kill) -> bool {
     } = pipa(&mut client, &tower).await;
     let edit = goes(&bot, notas());
     let asked = Question::GoTo(bot.clone());
-    let held = async || {
-        soon(async {
-            while !world.gate.holds() {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await;
-    };
-    match kill {
+    let after = "SELECT count(*) FROM bots JOIN app_bots USING (bot_id)
+                 WHERE name = 'Bia' AND folder = 'Projetos/notas' AND generation = 2";
+    let mut next = match kill {
         Kill::Asked(step) => {
-            world.gate.freeze_at(step);
+            world.gate.walk();
             client.send(&edit).await;
-            held().await;
+            world.killed_at(step, "SELECT count(*) FROM changes").await
         }
         Kill::Going(does) => {
             tower.settles(does);
@@ -431,22 +425,20 @@ async fn killed_at(kill: Kill) -> bool {
             client.send(&edit).await;
             tower.until_asked(&asked, 1).await;
             client.state().await;
+            world.as_killed()
         }
         Kill::Gone(step) => {
             tower.late(true);
             client.send(&edit).await;
             tower.until_asked(&asked, 1).await;
             client.state().await;
-            world.gate.freeze_at(step);
+            world.gate.walk();
             tower.late(false);
-            held().await;
+            world.killed_at(step, after).await
         }
-    }
-    let mut next = as_killed(&world);
+    };
     let before = "SELECT count(*) FROM bots JOIN app_bots USING (bot_id)
                   WHERE name = 'Pipa' AND folder = 'FoldBots/convites' AND generation = 1";
-    let after = "SELECT count(*) FROM bots JOIN app_bots USING (bot_id)
-                 WHERE name = 'Bia' AND folder = 'Projetos/notas' AND generation = 2";
     let was_before = next.count(before) == 1;
     assert_eq!(next.count(after) == 1, !was_before, "{kill:?}");
     let notices = next.count("SELECT count(*) FROM notices");

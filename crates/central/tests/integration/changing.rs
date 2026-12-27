@@ -1062,30 +1062,10 @@ enum Kill {
     LetGo(bool),
 }
 
-/// A service that has not started, over a copy of the store as it is on the disk now: what a process killed
-/// now leaves.
-pub(crate) fn as_killed(world: &World) -> World {
-    let mut new = World::empty();
-    for end in ["", "-wal", "-shm"] {
-        let named = |world: &World| {
-            let mut name = world.path().into_os_string();
-            name.push(end);
-            std::path::PathBuf::from(name)
-        };
-        std::fs::remove_file(named(&new)).ok();
-        // The index of the log is made again from the log.
-        if end != "-shm" && named(world).exists() {
-            std::fs::copy(named(world), named(&new)).expect("copied");
-        }
-    }
-    new.timing = world.timing.clone();
-    new.tower = world.tower.clone();
-    new
-}
-
 /// Plays one kill, and gives whether the bot was still in the space it left. The next process comes to one of
 /// the two whole states, by what the store says alone.
 async fn killed_at(kill: Kill) -> bool {
+    let there = "SELECT count(*) FROM removed_bots";
     let tower = Tower::whole();
     let world = world(&tower).await;
     let mut client = world.client("web").await;
@@ -1098,19 +1078,11 @@ async fn killed_at(kill: Kill) -> bool {
         .expect("taken");
     client.state().await;
     let gone = envelope(remove(&bot_id));
-    let held = async || {
-        soon(async {
-            while !world.gate.holds() {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await;
-    };
-    match kill {
+    let mut next = match kill {
         Kill::Asked(step) => {
-            world.gate.freeze_at(step);
+            world.gate.walk();
             client.send(&gone).await;
-            held().await;
+            world.killed_at(step, "SELECT count(*) FROM changes").await
         }
         Kill::Stopping(does) => {
             tower.settles(does);
@@ -1118,15 +1090,16 @@ async fn killed_at(kill: Kill) -> bool {
             client.send(&gone).await;
             tower.until_asked(&Question::Stop(bot_id.clone()), 1).await;
             client.state().await;
+            world.as_killed()
         }
         Kill::Out(step) => {
             tower.late(true);
             client.send(&gone).await;
             tower.until_asked(&Question::Stop(bot_id.clone()), 1).await;
             client.state().await;
-            world.gate.freeze_at(step);
+            world.gate.walk();
             tower.late(false);
-            held().await;
+            world.killed_at(step, there).await
         }
         Kill::LetGo(does) => {
             tower.forgets(if does { Forgets::Mute } else { Forgets::Deaf });
@@ -1135,10 +1108,9 @@ async fn killed_at(kill: Kill) -> bool {
                 .until_asked(&Question::Forget(bot_id.clone()), 1)
                 .await;
             client.state().await;
+            world.as_killed()
         }
-    }
-    let mut next = as_killed(&world);
-    let there = "SELECT count(*) FROM removed_bots";
+    };
     let was_in = next.count(there) == 0;
     // What the dead one was still to do is never done.
     world.gate.freeze();
@@ -1200,25 +1172,19 @@ enum InEdit {
 /// Plays one kill, and gives whether the bot was as before in the store it left. The next process has it all as
 /// before or all as edited, and the same edit, sent again, ends with both sides as edited.
 async fn edit_killed_at(kill: InEdit) -> bool {
+    let edited = "SELECT count(*) FROM bots JOIN app_bots USING (bot_id)
+                  WHERE name = 'Bia' AND publishes = 'asksAlways'";
     let tower = Tower::whole();
     let world = world(&tower).await;
     let mut client = world.client("web").await;
     let bot = pipa(&mut client, &tower).await.bot_id;
     let edit = publishes(&bot, "Bia");
     let asked = Question::Change(bot.clone());
-    let held = async || {
-        soon(async {
-            while !world.gate.holds() {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await;
-    };
-    match kill {
+    let mut next = match kill {
         InEdit::Asked(step) => {
-            world.gate.freeze_at(step);
+            world.gate.walk();
             client.send(&edit).await;
-            held().await;
+            world.killed_at(step, "SELECT count(*) FROM changes").await
         }
         InEdit::Changing(does) => {
             tower.settles(does);
@@ -1226,22 +1192,20 @@ async fn edit_killed_at(kill: InEdit) -> bool {
             client.send(&edit).await;
             tower.until_asked(&asked, 1).await;
             client.state().await;
+            world.as_killed()
         }
         InEdit::Kept(step) => {
             tower.late(true);
             client.send(&edit).await;
             tower.until_asked(&asked, 1).await;
             client.state().await;
-            world.gate.freeze_at(step);
+            world.gate.walk();
             tower.late(false);
-            held().await;
+            world.killed_at(step, edited).await
         }
-    }
-    let mut next = as_killed(&world);
+    };
     let as_before = "SELECT count(*) FROM bots JOIN app_bots USING (bot_id)
                      WHERE name = 'Pipa' AND publishes = 'asksToSend'";
-    let edited = "SELECT count(*) FROM bots JOIN app_bots USING (bot_id)
-                  WHERE name = 'Bia' AND publishes = 'asksAlways'";
     let was_before = next.count(as_before) == 1;
     assert_eq!(next.count(edited) == 1, !was_before, "{kill:?}");
     // What the dead one was still to do is never done.
