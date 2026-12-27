@@ -755,6 +755,32 @@ async fn a_cut_turn_that_the_engine_goes_on_with_gets_no_second_try() {
     }
 }
 
+/// The try that was announced is counted once, however often the engine goes on with the turn before it.
+#[tokio::test]
+async fn a_turn_that_is_cut_twice_counts_once() {
+    for how in [TurnEnd::Cut, TurnEnd::Failed] {
+        let mut lab = Lab::new().await;
+        let (first, _) = lab.task().await;
+        let handed = lab.handed();
+        for again in [TurnEnd::Cut, how] {
+            lab.says(began(&first)).await;
+            lab.says(ended(&first, again)).await;
+            let waits = lab.one_open().await;
+            assert_eq!((&waits.state, waits.attempt), (&TaskState::Waiting, 2));
+        }
+        lab.world.pass(MINUTE - Duration::from_secs(1));
+        lab.quiet(handed).await;
+        lab.world.pass(Duration::from_secs(1));
+        // One that is closed has nothing to stop.
+        let at = handed + usize::from(how == TurnEnd::Cut);
+        let tried = lab.tried(at).await.turn;
+        assert_eq!(tried, turn(&first.message, 2));
+        lab.says(began(&tried)).await;
+        lab.says(ended(&tried, TurnEnd::Failed)).await;
+        assert_eq!(lab.one_open().await.attempt, 3);
+    }
+}
+
 /// It ended otherwise after all, while its new try waits.
 #[tokio::test]
 async fn a_cut_turn_can_still_end_before_its_new_try() {

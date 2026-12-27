@@ -49,6 +49,7 @@ struct Open {
     turn: Turn,
     began: bool,
     paused: bool,
+    counted: bool,
 }
 
 // ---------- the turns ----------
@@ -83,7 +84,7 @@ pub(crate) fn open_turns(sql: &Connection, bot: &BotId, channel: &ChannelId) -> 
 fn open(tx: &Tx<'_>, bot: &BotId, turn: &Turn) -> Sql<Option<Open>> {
     tx.sql
         .query_row(
-            "SELECT ord, channel_id, began, paused FROM turns
+            "SELECT ord, channel_id, began, paused, counted FROM turns
              WHERE bot_id = ?1 AND message_id = ?2 AND attempt = ?3",
             params![bot.0, turn.message.0, turn.attempt],
             |r| {
@@ -93,6 +94,7 @@ fn open(tx: &Tx<'_>, bot: &BotId, turn: &Turn) -> Sql<Option<Open>> {
                     turn: turn.clone(),
                     began: r.get(2)?,
                     paused: r.get(3)?,
+                    counted: r.get(4)?,
                 })
             },
         )
@@ -561,13 +563,16 @@ pub(crate) fn ended(
         (held.wait, held.due) = (Some(Wait::Try), Some(tx.age));
     } else {
         // `attempt` counts from 1, and the first wait is the one after the first try.
-        let wait = timing.task_tries.get(held.task.attempt as usize - 1);
+        let tried = held.task.attempt - u32::from(open.counted);
+        let wait = timing.task_tries.get(tried as usize - 1);
         let Some(wait) = wait else {
             call_off(tx, &mut held)?;
             finish(tx, held, TaskOutcome::Failed(FailedTask { why, said_why }))?;
             return Ok(Ok(()));
         };
-        held.task.attempt += 1;
+        held.task.attempt = tried + 1;
+        let counted = "UPDATE turns SET counted = TRUE WHERE ord = ?1";
+        tx.sql.execute(counted, [open.ord])?;
         (held.wait, held.due) = (Some(Wait::Try), Some(tx.age.saturating_add(millis(*wait))));
     }
     if held.due <= Some(tx.age) && !is_paused(tx, bot)? && !is_changing(tx, bot)? {

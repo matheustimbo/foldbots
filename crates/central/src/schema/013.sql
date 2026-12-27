@@ -12,6 +12,8 @@ CREATE TABLE turns (
   since_ord  INTEGER CHECK ((since_ord IS NULL) = (began = FALSE)),
   -- The owner paused the bot while it was at this. That it then ends is no fault of anybody's.
   paused     INTEGER NOT NULL DEFAULT FALSE CHECK (paused IN (FALSE, TRUE)),
+  -- The try after it was announced. A turn can be cut, go on by itself, and be cut again: that is one try still.
+  counted    INTEGER NOT NULL DEFAULT FALSE CHECK (counted IN (FALSE, TRUE)),
   UNIQUE (bot_id, message_id, attempt)
 ) STRICT;
 CREATE INDEX turns_by_channel ON turns (bot_id, channel_id, ord);
