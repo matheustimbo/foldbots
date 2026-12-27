@@ -26,6 +26,7 @@ pub mod held;
 pub mod http;
 pub mod making;
 pub mod requests;
+pub mod tasks;
 
 use client::{ACCEPTED, Client, envelope, post};
 

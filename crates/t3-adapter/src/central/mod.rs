@@ -129,7 +129,11 @@ pub async fn engine(setup: Setup) -> Result<Prepared<impl FnOnce(Reports) -> Con
         let service = Arc::new(turns::Service(reports.clone()));
         plan.connect(reports, service)
     };
-    Ok(Prepared { engine, node })
+    Ok(Prepared {
+        engine,
+        node,
+        tasks: true,
+    })
 }
 
 /// The same, with `hears` told of the bots' turns in place of the service.
@@ -141,7 +145,11 @@ pub async fn engine_heard_by(
     let mut plan = Plan::read(setup)?;
     let node = plan.node.take();
     let engine = |reports| plan.connect(reports, hears);
-    Ok(Prepared { engine, node })
+    Ok(Prepared {
+        engine,
+        node,
+        tasks: true,
+    })
 }
 
 /// What the files say, all of it checked.

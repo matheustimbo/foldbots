@@ -13,6 +13,8 @@ mod moving;
 mod requests;
 #[path = "central/t3.rs"]
 mod t3;
+#[path = "central/tasks.rs"]
+mod tasks;
 #[path = "central/turns.rs"]
 mod turns;
 
