@@ -39,7 +39,8 @@ pub trait Engine: Send + Sync + 'static {
     /// wrote them. An answer passes the messages before it, since one of those can wait for the very work that
     /// waits for the answer. **That order holds within one channel.** What the engine does not take now for one
     /// channel does not hold back what goes to another, and an answer passes the word that the bot was resumed
-    /// when the engine gave that back: the bot may be at work until it has just that answer. The service
+    /// when the engine gave that back: the bot may be at work until it has just that answer. The word that it
+    /// left a channel passes the one that it went to another folder in the same way. The service
     /// hands a delivery over again after an error, after its own deadline, and after a restart
     /// that came before it recorded the `Ok`: an engine recognizes a repeat by
     /// [`Delivery::id`], which is never used for another delivery, and has the effect once.

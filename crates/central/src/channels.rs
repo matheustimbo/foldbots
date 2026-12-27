@@ -8,7 +8,7 @@ use crate::engine::{Body, Said, Seat, Shared};
 use crate::making;
 use crate::names;
 use crate::reports;
-use crate::space::{OF_CHANNEL, Tx, new_id};
+use crate::space::{OF_CHANNEL, Tx, json, new_id, parse};
 use crate::spaces;
 use client_contract::*;
 use rusqlite::{OptionalExtension, params};
@@ -252,8 +252,35 @@ fn leave(tx: &mut Tx<'_>, bot: &BotId, channel: &ChannelId) -> Sql<()> {
     tx.sql.execute(&waiting, [&bot.0, &channel.0])?;
     let seat = "DELETE FROM channel_bots WHERE channel_id = ?1 AND bot_id = ?2";
     tx.sql.execute(seat, [&channel.0, &bot.0])?;
+    drop_from_moves(tx, bot, channel)?;
     let channel = channel.clone();
     tx.deliver(bot, &Body::Left { channel })
+}
+
+/// Has the bot take nothing along from a channel it left, when the word that it went to another folder still
+/// waits. What it did there in the old one ends all the same.
+fn drop_from_moves(tx: &Tx<'_>, bot: &BotId, channel: &ChannelId) -> Sql<()> {
+    let waiting = "SELECT id, body FROM deliveries
+                   WHERE bot_id = ?1 AND json_type(body, '$.Moved') IS NOT NULL";
+    let waiting = tx
+        .sql
+        .prepare(waiting)?
+        .query_map([&bot.0], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Sql<Vec<(i64, String)>>>()?;
+    for (id, body) in waiting {
+        let Body::Moved(mut moved) = parse(&body)? else {
+            continue;
+        };
+        let seats = moved.channels.len();
+        moved.channels.retain(|seat| seat.channel != *channel);
+        if moved.channels.len() < seats {
+            moved.left.push(channel.clone());
+            let set = "UPDATE deliveries SET body = ?2 WHERE id = ?1";
+            tx.sql
+                .execute(set, params![id, json(&Body::Moved(moved))?])?;
+        }
+    }
+    Ok(())
 }
 
 /// What a message in this channel brings a bot of what was said there to others: all that ended since its last

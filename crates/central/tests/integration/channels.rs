@@ -1082,3 +1082,59 @@ async fn a_bot_that_went_to_another_folder_hears_nothing_of_before() {
         ["antes", "um", "ainda antes", "dois", "depois", "três"]
     );
 }
+
+fn goes_to_notas(bot: &BotId) -> Command {
+    Command::EditBot(EditBot {
+        folder: Some(FolderChoice::Use(UseFolder {
+            path: FolderPath("Projetos/notas".into()),
+        })),
+        ..crate::changing::nothing(bot)
+    })
+}
+
+/// The word that it went to another folder still waits when the owner takes it out of a channel. Then it brings
+/// nothing along from there.
+#[tokio::test]
+async fn a_bot_that_leaves_a_channel_after_its_move_takes_nothing_of_it_along() {
+    let mut home = Home::new().await;
+    let (pipa, teca) = (home.pipa.id.clone(), home.teca.id.clone());
+    let nino = home.nino.id.clone();
+    let festa = home.makes("Festa", &[&pipa, &teca, &nino]).await;
+    home.makes("Casa", &[&pipa, &teca]).await;
+    home.down(true);
+    assert_eq!(home.client.ask(goes_to_notas(&pipa)).await, ACCEPTED);
+    let out = edit(&festa, None, Some(&[&teca, &nino]));
+    assert_eq!(home.client.ask(out).await, ACCEPTED);
+    home.down(false);
+    let moved = format!("moved from {:?}, left {:?}", ["Casa"], [&festa]);
+    home.world.hand.wait(2).await;
+    let mut heard = home.heard(&pipa);
+    // Either may go first, since the engine gave both back.
+    heard.sort();
+    assert_eq!(heard, ["left", &moved[..]]);
+}
+
+/// The engine gives the word of a move back for as long as the bot is at work in one of its channels. That it
+/// left just that channel goes to it all the same: it is what ends the work.
+#[tokio::test]
+async fn the_word_that_a_bot_left_passes_the_one_that_it_moved() {
+    let mut home = Home::new().await;
+    let (pipa, teca) = (home.pipa.id.clone(), home.teca.id.clone());
+    let nino = home.nino.id.clone();
+    let festa = home.makes("Festa", &[&pipa, &teca, &nino]).await;
+    home.world.stop().await;
+    home.world.timing.retry = HANG * 2;
+    home.world.start().await;
+    home.client = home.world.client("web").await;
+    home.world.hand.busy_but_for(Some(festa.clone()));
+    assert_eq!(home.client.ask(goes_to_notas(&pipa)).await, ACCEPTED);
+    let out = edit(&festa, None, Some(&[&teca, &nino]));
+    assert_eq!(home.client.ask(out).await, ACCEPTED);
+    assert_eq!(home.until_heard(&pipa, "left").await, ["left"]);
+    home.world.hand.busy_but_for(None);
+    home.reports(&pipa, Report::Activity(BotActivity::Done))
+        .await
+        .expect("taken");
+    let moved = format!("moved from {:?}, left {:?}", [""; 0], [&festa]);
+    assert_eq!(home.until_heard(&pipa, &moved).await, ["left", &moved[..]]);
+}

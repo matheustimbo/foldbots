@@ -567,14 +567,16 @@ pub(crate) fn undone(tx: &mut Tx<'_>, change: i64) -> Sql<bool> {
         Command::EditBot(edit) => edit.folder.is_some(),
         _ => true,
     };
+    // The word wakes who hands over what waited for the change too. A paused bot gets nothing before it resumes.
     if stops && !is_paused(tx, &gone.bot)? {
         tx.deliver(&gone.bot, &Body::Resumed)?;
     }
     Ok(true)
 }
 
-/// The change is over on both sides.
-fn forget(tx: &Tx<'_>, bot: &BotId) -> Sql<()> {
+/// The change is over on both sides. What waited for it goes to the bot now: see [`IS_ON_ITS_WAY`].
+fn forget(tx: &mut Tx<'_>, bot: &BotId) -> Sql<()> {
+    tx.wake.insert(bot.clone());
     let gone = "DELETE FROM changes WHERE bot_id = ?1";
     tx.sql.execute(gone, [&bot.0]).map(drop)
 }

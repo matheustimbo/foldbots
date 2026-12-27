@@ -526,3 +526,42 @@ async fn a_bot_the_two_have_in_different_folders_does_not_work() {
         }
     }
 }
+
+/// An edit that names the folder the bot has already holds back what waits for it as a move does, and it is no
+/// move: nothing is told to the bot that would bring the rest along. What the owner wrote meanwhile goes to it at
+/// the end all the same, and does not wait until they write again.
+#[tokio::test]
+async fn what_waited_for_an_edit_with_the_same_folder_goes_once_it_is_over() {
+    for refused in [None, Some(NotChanged::LoginMayNotPublish)] {
+        let tower = Tower::whole();
+        let world = world(&tower).await;
+        let mut client = world.client("web").await;
+        let BotMade {
+            bot_id: bot,
+            channel_id,
+            ..
+        } = pipa(&mut client, &tower).await;
+        let reply = match &refused {
+            None => ACCEPTED,
+            Some(why) => {
+                tower.refuses_change(why.clone());
+                rejected(Why::LoginMayNotPublish)
+            }
+        };
+        tower.late(true);
+        let edit = goes(&bot, use_folder("FoldBots/convites"));
+        client.send(&edit).await;
+        tower.until_asked(&Question::Change(bot.clone()), 1).await;
+        assert_eq!(client.ask(post(&channel_id.0, "oi")).await, ACCEPTED);
+        assert_eq!(world.hand.tries(), [0; 0]);
+        tower.late(false);
+        assert_eq!(client.reply_to(&edit.command_id).await, reply);
+        let expected: &[&str] = match refused {
+            None => &["oi"],
+            // The computer may have stopped it to undo the change.
+            Some(_) => &["resumed", "oi"],
+        };
+        world.hand.wait(expected.len()).await;
+        assert_eq!(handed(&world), expected);
+    }
+}
