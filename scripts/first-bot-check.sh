@@ -3291,6 +3291,8 @@ declare -A running=()
 most=$(($(nproc) * 8))
 [ "$most" -le 32 ] || most=32
 most="${FOLDBOTS_FIRST_BOT_CASES_AT_ONCE:-$most}"
+[[ "$most" =~ ^[1-9][0-9]{0,2}$ ]] ||
+  { echo "FOLDBOTS_FIRST_BOT_CASES_AT_ONCE is a number from 1 to 999, not '${most}'" >&2; exit 2; }
 for case in $cases; do
   [ -z "$wanted" ] || [[ " $wanted " = *" $case "* ]] || continue
   # One more is there: it holds the ports.
