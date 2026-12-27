@@ -204,6 +204,7 @@ void main() {
       await tester.write('Função', 'Retratos');
       await tester.pumpAndSettle();
       expect(button('Salvar'), findsOneWidget);
+      await tester.write('Função', 'Fotos');
       await tester.go(page);
       expect(isOff(tester, 'Salvando'), isTrue);
       expect(writtenIn(tester, 'Função'), newJob);
@@ -213,20 +214,21 @@ void main() {
       await tester.hushed();
     });
 
-    testWidgets('says that the changes were lost when it is left without saving, and nothing when there were none', (
-      tester,
-    ) async {
+    testWidgets('starts from what the bot is after it was left without saving', (tester) async {
       final (served, history) = await open(tester);
       await rename(tester);
       await tester.does(button('Voltar'));
+      expect(history.hash, page.hash);
+      await tester.pump(const Duration(milliseconds: 1100));
+      await tester.does(button('Sair sem salvar'));
       expect(history.hash, '#/');
-      sees(tester, 'As mudanças não foram salvas.');
+      sees(tester, 'Nada mudou em Íris.');
       expect(asked(served), isEmpty);
       await tester.hushed();
       await tester.go(page);
       expect(writtenIn(tester, 'Função'), 'Alertas');
       await tester.does(button('Voltar'));
-      seesNot(tester, 'As mudanças não foram salvas.');
+      seesNot(tester, 'Nada mudou em Íris.');
     });
 
     testWidgets('changes the face on its own page', (tester) async {

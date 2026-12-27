@@ -8,9 +8,11 @@ import '../../routes/router.dart';
 import '../../store/display.dart';
 import '../../store/select.dart';
 import '../../ui/toast.dart';
+import '../../words/channel_editor_pt_br.dart';
 import '../../words/words.dart';
 import '../new_bot/making_words.dart';
 import 'bot_pages.dart';
+import 'leaving.dart';
 
 /// What the pages that make and edit a bot do whatever page is open: `useMakingPage` and `useEditingPage`. What the
 /// owner filled in is kept or lost as they leave, and what came of what they asked is said wherever they are by then.
@@ -153,6 +155,8 @@ class _BotWatchState extends State<BotWatch> {
     for (final MapEntry(key: botId, value: saving) in state.savings.entries) {
       final isHere = _isAt(botId);
       final name = _nameOf(state, botId);
+      final leaving = isHere && (_pages.leaving.value?.isSaving ?? false) ? _pages.leaving.value : null;
+      if (leaving != null && _goes(leaving, state, botId, saving)) continue;
       switch (saving.status) {
         case Accepted():
           // What was set aside while the bot works is still on the page.
@@ -174,6 +178,30 @@ class _BotWatchState extends State<BotWatch> {
         case _:
       }
     }
+  }
+
+  /// The owner leaves the page once it is saved. What waits for the work of the bot is not kept. What was not saved is on
+  /// the page, which says why.
+  bool _goes(Leaving leaving, ClientState state, BotId botId, Saving saving) {
+    if (saving.status is Sending) return false;
+    _pages.leaving.value = null;
+    if (saving.status is! Accepted) {
+      _router.go(leaving.here.at(EditPart.all), beside: true);
+      return false;
+    }
+    final edit = _client.state.edit;
+    final left = edit?.botId == botId ? changesOf(state, edit!) : const BotChanges();
+    _toaster.say(
+      !left.isEmpty
+          ? channelEditorWords.leaving.savedBut(namesOfParts(left))
+          : saving.command.folder == null
+          ? t.editBot.saved
+          : t.editBot.startsOver(_nameOf(state, botId)),
+    );
+    _client.heardSaving(botId);
+    if (!left.isEmpty) _client.dropEdit();
+    leaving.go();
+    return true;
   }
 
   void _paused(ClientState state) {

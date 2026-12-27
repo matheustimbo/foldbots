@@ -4,6 +4,7 @@
 class ChannelEditorWords {
   const ChannelEditorWords();
   WhoAnswersWords get who => const WhoAnswersWords();
+  LeavingWords get leaving => const LeavingWords();
 }
 
 const channelEditorWords = ChannelEditorWords();
@@ -39,4 +40,34 @@ class WhoAnswersWords {
   /// As [listed], with no more than [most] by name: "Pipa, Tomé e mais 2".
   String some(List<String> names, int most) =>
       names.length <= most ? listed(names) : '${names.take(most).join(', ')} e mais ${names.length - most}';
+}
+
+/// Who leaves the page that edits a bot is asked about the changes.
+class LeavingWords {
+  const LeavingWords();
+  String asks(int changes, String name) =>
+      changes == 1 ? 'Salvar a mudança em $name?' : 'Salvar as $changes mudanças em $name?';
+  String cannot(int changes) =>
+      changes == 1 ? 'Esta mudança ainda não pode ser salva' : 'Estas mudanças ainda não podem ser salvas';
+  String get face => 'Rosto';
+  String get faceChanges => 'Rosto, mudou';
+  String get folder => 'Pasta';
+
+  /// A field that the owner left with nothing in it: of the name, and of what it does.
+  String get noName => '(vazio)';
+  String get noJob => '(vazia)';
+
+  /// Of a value that this version of the app does not know.
+  String get other => 'outro';
+  String get folderNow => 'a pasta de agora';
+  String fromTo(String from, String to) => 'de $from para $to';
+  String get save => 'Salvar e sair';
+  String get saveAndMove => 'Salvar e trocar a pasta';
+  String get saveRest => 'Salvar o resto e sair';
+  String get stay => 'Continuar editando';
+  String get drop => 'Sair sem salvar';
+  String nothingChanged(String name) => 'Nada mudou em $name.';
+
+  /// `parts`: "pasta e modelo".
+  String savedBut(String parts) => 'Salvo, menos: $parts.';
 }
