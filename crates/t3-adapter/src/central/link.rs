@@ -242,6 +242,8 @@ pub(super) struct Place {
     rested: AtomicU64,
     /// When its instance was last named in T3 Code.
     named: StdMutex<Option<Instant>>,
+    /// Held by whoever sets something of the thread: what follows it and what sends to it both do.
+    putting: Mutex<()>,
 }
 
 impl Place {
@@ -281,6 +283,7 @@ impl Place {
             stirs: AtomicU64::new(1),
             rested: AtomicU64::new(0),
             named: StdMutex::default(),
+            putting: Mutex::default(),
         }
     }
 
@@ -1089,8 +1092,8 @@ impl Link {
             .await
     }
 
-    /// Sets something of the thread as it is since it last changed. An id T3 Code took once does
-    /// nothing again, so the next try goes under another.
+    /// Sets something of the thread as it is since it last changed, unless it was set since the caller
+    /// looked. An id T3 Code took once does nothing again, so the next try goes under another.
     async fn put(
         &self,
         client: &Connection,
@@ -1100,7 +1103,22 @@ impl Link {
         command: Command,
         what: &'static str,
     ) -> Result<(), Trouble> {
-        let since = format!("{} {}", thread.id.as_str(), thread.updated_at);
+        let _turn = place.putting.lock().await;
+        let now = match self.thread(client, &thread.id).await? {
+            Held::Here(now) => now,
+            // The caller finds that out by itself.
+            _ => Box::new(thread.clone()),
+        };
+        let is_so = match does {
+            Does::SetSelection => place.owns(Some(&now.model_selection.instance_id)),
+            Does::SetMode => place.in_its_mode(&now),
+            Does::KeepTitle => now.title_renamed,
+            _ => false,
+        };
+        if is_so {
+            return Ok(());
+        }
+        let since = format!("{} {}", now.id.as_str(), now.updated_at);
         let first = ids::command(does, &since);
         let make = |command_id, _| DispatchCommand {
             command_id,
