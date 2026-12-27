@@ -8,6 +8,7 @@ import {
   FilePath,
   MessageId,
   PersonId,
+  RoutineId,
   Timestamp,
   decodeCommandRejection,
   decodeRequestAnswer,
@@ -1855,12 +1856,13 @@ describe("conversation", () => {
       service.post(DM, { kind: "person", personId: PersonId("person-someone") }, "De outra pessoa");
       service.post(DM, { kind: "bot", botId: CORAL }, "Do Coral");
       service.post(DM, { kind: "$unknown", raw: { kind: "robot", id: "x" } }, "De um tipo novo");
+      service.post(DM, { kind: "routine", routineId: RoutineId("routine_1") }, "De uma rotina");
       service.post(DM, { kind: "person", personId: OWNER }, "Do dono");
     });
     const bubble = (text: string) => within(log).getByText(text).closest(".message");
     await within(log).findByText("Do dono");
     expect(bubble("Do dono")?.classList.contains("message-owner")).toBe(true);
-    for (const [text, author] of [["De outra pessoa", "Outra pessoa"], ["Do Coral", "Coral"], ["De um tipo novo", "Autor desconhecido"]] as const) {
+    for (const [text, author] of [["De outra pessoa", "Outra pessoa"], ["Do Coral", "Coral"], ["De um tipo novo", "Autor desconhecido"], ["De uma rotina", "Autor desconhecido"]] as const) {
       expect(bubble(text)?.classList.contains("message-owner"), text).toBe(false);
       expect(bubble(text)?.querySelector("header:not(.visually-hidden)")?.textContent, text).toContain(author);
     }

@@ -1,0 +1,297 @@
+{
+  "commandId": "cmd_1",
+  "at": "2026-12-28T10:30:00Z",
+  "reply": {
+    "type": "tasksRead",
+    "position": "1",
+    "tasks": [
+      {
+        "taskId": "task_1",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "messageId": "m_40",
+        "origin": {
+          "kind": "message"
+        },
+        "title": "Links dos documentos",
+        "state": {
+          "state": "finished"
+        },
+        "steps": [
+          {
+            "text": "Ler os documentos",
+            "doneAt": "2026-12-28T10:02:00Z"
+          }
+        ],
+        "attempt": 1,
+        "createdAt": "2026-12-28T10:00:00Z",
+        "since": "2026-12-28T10:30:00Z",
+        "outcome": {
+          "how": "failed",
+          "why": "botFailed"
+        }
+      },
+      {
+        "taskId": "task_1",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "messageId": "m_40",
+        "origin": {
+          "kind": "message"
+        },
+        "title": "Links dos documentos",
+        "state": {
+          "state": "finished"
+        },
+        "steps": [
+          {
+            "text": "Ler os documentos",
+            "doneAt": "2026-12-28T10:02:00Z"
+          }
+        ],
+        "attempt": 1,
+        "createdAt": "2026-12-28T10:00:00Z",
+        "since": "2026-12-28T10:30:00Z",
+        "outcome": {
+          "how": "failed",
+          "why": "botFailed"
+        }
+      },
+      {
+        "taskId": "task_1",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "messageId": "m_40",
+        "origin": {
+          "kind": "message"
+        },
+        "title": "Links dos documentos",
+        "state": {
+          "state": "finished"
+        },
+        "steps": [
+          {
+            "text": "Ler os documentos",
+            "doneAt": "2026-12-28T10:02:00Z"
+          }
+        ],
+        "attempt": 1,
+        "createdAt": "2026-12-28T10:00:00Z",
+        "since": "2026-12-28T10:30:00Z",
+        "outcome": {
+          "how": "failed",
+          "why": "botFailed"
+        }
+      },
+      {
+        "taskId": "task_1",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "messageId": "m_40",
+        "origin": {
+          "kind": "message"
+        },
+        "title": "Links dos documentos",
+        "state": {
+          "state": "finished"
+        },
+        "steps": [
+          {
+            "text": "Ler os documentos",
+            "doneAt": "2026-12-28T10:02:00Z"
+          }
+        ],
+        "attempt": 1,
+        "createdAt": "2026-12-28T10:00:00Z",
+        "since": "2026-12-28T10:30:00Z",
+        "outcome": {
+          "how": "failed",
+          "why": "botFailed"
+        }
+      },
+      {
+        "taskId": "task_1",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "messageId": "m_40",
+        "origin": {
+          "kind": "message"
+        },
+        "title": "Links dos documentos",
+        "state": {
+          "state": "finished"
+        },
+        "steps": [
+          {
+            "text": "Ler os documentos",
+            "doneAt": "2026-12-28T10:02:00Z"
+          }
+        ],
+        "attempt": 1,
+        "createdAt": "2026-12-28T10:00:00Z",
+        "since": "2026-12-28T10:30:00Z",
+        "outcome": {
+          "how": "failed",
+          "why": "botFailed"
+        }
+      },
+      {
+        "taskId": "task_1",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "messageId": "m_40",
+        "origin": {
+          "kind": "message"
+        },
+        "title": "Links dos documentos",
+        "state": {
+          "state": "finished"
+        },
+        "steps": [
+          {
+            "text": "Ler os documentos",
+            "doneAt": "2026-12-28T10:02:00Z"
+          }
+        ],
+        "attempt": 1,
+        "createdAt": "2026-12-28T10:00:00Z",
+        "since": "2026-12-28T10:30:00Z",
+        "outcome": {
+          "how": "failed",
+          "why": "botFailed"
+        }
+      },
+      {
+        "taskId": "task_1",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "messageId": "m_40",
+        "origin": {
+          "kind": "message"
+        },
+        "title": "Links dos documentos",
+        "state": {
+          "state": "finished"
+        },
+        "steps": [
+          {
+            "text": "Ler os documentos",
+            "doneAt": "2026-12-28T10:02:00Z"
+          }
+        ],
+        "attempt": 1,
+        "createdAt": "2026-12-28T10:00:00Z",
+        "since": "2026-12-28T10:30:00Z",
+        "outcome": {
+          "how": "failed",
+          "why": "botFailed"
+        }
+      },
+      {
+        "taskId": "task_1",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "messageId": "m_40",
+        "origin": {
+          "kind": "message"
+        },
+        "title": "Links dos documentos",
+        "state": {
+          "state": "finished"
+        },
+        "steps": [
+          {
+            "text": "Ler os documentos",
+            "doneAt": "2026-12-28T10:02:00Z"
+          }
+        ],
+        "attempt": 1,
+        "createdAt": "2026-12-28T10:00:00Z",
+        "since": "2026-12-28T10:30:00Z",
+        "outcome": {
+          "how": "failed",
+          "why": "botFailed"
+        }
+      },
+      {
+        "taskId": "task_1",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "messageId": "m_40",
+        "origin": {
+          "kind": "message"
+        },
+        "title": "Links dos documentos",
+        "state": {
+          "state": "finished"
+        },
+        "steps": [
+          {
+            "text": "Ler os documentos",
+            "doneAt": "2026-12-28T10:02:00Z"
+          }
+        ],
+        "attempt": 1,
+        "createdAt": "2026-12-28T10:00:00Z",
+        "since": "2026-12-28T10:30:00Z",
+        "outcome": {
+          "how": "failed",
+          "why": "botFailed"
+        }
+      },
+      {
+        "taskId": "task_1",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "messageId": "m_40",
+        "origin": {
+          "kind": "message"
+        },
+        "title": "Links dos documentos",
+        "state": {
+          "state": "finished"
+        },
+        "steps": [
+          {
+            "text": "Ler os documentos",
+            "doneAt": "2026-12-28T10:02:00Z"
+          }
+        ],
+        "attempt": 1,
+        "createdAt": "2026-12-28T10:00:00Z",
+        "since": "2026-12-28T10:30:00Z",
+        "outcome": {
+          "how": "failed",
+          "why": "botFailed"
+        }
+      },
+      {
+        "taskId": "task_1",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "messageId": "m_40",
+        "origin": {
+          "kind": "message"
+        },
+        "title": "Links dos documentos",
+        "state": {
+          "state": "finished"
+        },
+        "steps": [
+          {
+            "text": "Ler os documentos",
+            "doneAt": "2026-12-28T10:02:00Z"
+          }
+        ],
+        "attempt": 1,
+        "createdAt": "2026-12-28T10:00:00Z",
+        "since": "2026-12-28T10:30:00Z",
+        "outcome": {
+          "how": "failed",
+          "why": "botFailed"
+        }
+      }
+    ],
+    "hasOlder": false
+  }
+}

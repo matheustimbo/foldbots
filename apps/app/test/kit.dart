@@ -122,6 +122,7 @@ ClientState space(
   List<RemovedBot>? removedBots,
 }) {
   final all = [...talks ?? bots.map((bot) => talk(bot.name)), ...channels];
+  const read = TaskPages(isRead: true, hasOlder: false);
   return ClientState(
     status: ConnectionStatus.live,
     serviceVersion: contractVersion,
@@ -134,6 +135,7 @@ ClientState space(
     recent: [for (final channel in all) channel.channelId],
     requests: requests,
     removedBots: removedBots,
+    tasks: HeldTasks(open: read, ended: {null: read, for (final bot in bots) bot.botId: read}),
   );
 }
 

@@ -8,6 +8,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 
 const _bot = BotId('b 1');
 const _channel = ChannelId('c/1');
+const _task = TaskId('t/1');
 
 void main() {
   group('the hashes', () {
@@ -26,6 +27,10 @@ void main() {
         EditBotRoute(EditPart.all, _bot),
         EditBotRoute(EditPart.face, _bot, back: _channel),
         EditBotRoute(EditPart.folder, _bot, back: _channel),
+        TasksRoute(),
+        TasksRoute(of: _bot),
+        TaskRoute(_task),
+        TaskRoute(_task, of: _bot),
       ];
       for (final place in places) {
         expect(AppRoute.of(place.hash), place, reason: place.hash);
@@ -57,6 +62,8 @@ void main() {
     );
     expect(const EditBotRoute(EditPart.all, _bot, back: _channel).parent, const TalkRoute(_channel));
     expect(const EditBotRoute(EditPart.all, _bot).parent, FixedRoute.home);
+    expect(const TaskRoute(_task, of: _bot).parent, const TasksRoute(of: _bot));
+    expect(const TasksRoute(of: _bot).parent, FixedRoute.home);
   });
 
   group('the router', () {

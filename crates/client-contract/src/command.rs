@@ -9,10 +9,11 @@ use crate::bounds::{
 use crate::folder::{FolderChoice, SeenNotice};
 use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::RequestReply;
+use crate::routine::RoutinePlan;
 use crate::scalar::{
     AttachmentId, AuthorizationId, BotId, BotRequestId, ChannelId, ClientId, CommandId,
-    DeviceLinkId, FolderName, FolderPath, MessageId, SpaceId, Timestamp, Uint64, UpdateNoticeId,
-    UpdateOfferId, UpdateRunId,
+    DeviceLinkId, FolderName, FolderPath, MessageId, RoutineId, RoutineNoticeId, RoutineRunId,
+    SpaceId, TaskId, Timestamp, Uint64, UpdateNoticeId, UpdateOfferId, UpdateRunId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -27,7 +28,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// - The client picks the command id (see [`CommandId`]). Sending the same envelope again, after
 ///   a lost connection or a timeout, has the effect of sending it once: the service recognizes
 ///   the id and answers `commandAccepted` with `alreadyApplied`, or the read again. `makeBot`,
-///   `makeChannel`, and `makeSpace` are answered whole again, with the id of what they made: without
+///   `makeChannel`, `makeSpace`, and `createRoutine` are answered whole again, with the id of what they made: without
 ///   it, a client that lost the answer could not open it.
 /// - Some commands ask the [Computer](crate#glossary): `readFolders`, `makeBot`, `removeBot`, and an
 ///   `editBot` with `folder` or `publishes`. The service answers each within 20 seconds, and other
@@ -117,6 +118,18 @@ pub enum Command {
     StartUpdate(StartUpdate),
     LeaveUpdate(LeaveUpdate),
     DismissUpdateNotice(DismissUpdateNotice),
+    ReadTasks(ReadTasks),
+    ReadTask(ReadTask),
+    CancelTask(CancelTask),
+    ReadRoutines(ReadRoutines),
+    ReadRoutineRuns(ReadRoutineRuns),
+    CreateRoutine(CreateRoutine),
+    ChangeRoutine(ChangeRoutine),
+    PauseRoutine(PauseRoutine),
+    ResumeRoutine(ResumeRoutine),
+    RunRoutine(RunRoutine),
+    RemoveRoutine(RemoveRoutine),
+    DismissRoutineNotice(DismissRoutineNotice),
     /// A kind this build does not know, sent by a newer client. Keeps every field that arrived.
     #[serde(untagged)]
     Unknown(UnknownMember),
@@ -463,7 +476,8 @@ pub struct ResumeBot {
 
 /// Remove a bot, for good. What it was doing stops now, what waited for it is dropped, and it leaves
 /// its channels. Its conversation and its files stay: see [`RemovedBot`](crate::RemovedBot). The
-/// service sends `botRemoved`. One already removed gets `commandAccepted` with `alreadyApplied`, one
+/// service sends `botRemoved`. Its [routines](crate::Routine) go too, each with a `routineRemoved` before that
+/// and with its run that waits to begin. One already removed gets `commandAccepted` with `alreadyApplied`, one
 /// written by hand `madeInFile`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -527,6 +541,9 @@ pub struct MakeChannel {
 /// What a bot that leaves was doing there stops now, and what waited for it there is dropped. Before the
 /// `channelChanged`, a `botRequestResolved` with `taskCancelled` ends each request it had open there, and
 /// a `messageFailed` with `stopped` each message it was writing there. The bots that stay go on.
+///
+/// A [routine](crate::Routine) of that bot there is paused with `botLeftChannel`, and its run that waits to
+/// begin ends as `didNotRun` with the same reason, both before the `channelChanged`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EditChannel {
@@ -542,6 +559,9 @@ pub struct EditChannel {
 /// for them there is dropped. The service ends each request open there and each message being written
 /// there, and then sends [`ChannelRemoved`](crate::ChannelRemoved). A bot's own conversation gets
 /// `invalid`: it goes with the bot. One that is not there gets `notFound`.
+///
+/// A [routine](crate::Routine) that runs there is paused with `channelRemoved`, and its run that waits to begin
+/// ends as `didNotRun` with the same reason, both before the `channelRemoved`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveChannel {
@@ -620,6 +640,182 @@ pub struct DismissUpdateNotice {
     pub notice_id: UpdateNoticeId,
 }
 
+/// Read a page of the [tasks](crate::Task) that did not end, or of those that did. The service answers with
+/// `tasksRead`, at most [`TASKS_PAGE_MAX`](crate::bounds::TASKS_PAGE_MAX) of them.
+///
+/// Those that did not end come in the order they were created, and those that did in the order they ended. Without
+/// `before`, it is the newest page. With `before`, it holds the ones just before that task, which is
+/// the first of the page the client read last, also when that task has ended since. A task the service does not have
+/// gets `taskNotFound`, and a bot that never was `notFound`. A removed bot keeps its tasks.
+///
+/// A client holds each task once, by its `taskId`, and `taskChanged` applies on top of the pages, so a
+/// task that ends moves from one list to the other by itself. It orders each list by itself too. It drops
+/// them all at a `stateRead`, reads the newest pages again, and drops a page it asked for before that state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadTasks {
+    /// Only the tasks of this bot. Absent for those of all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<BotId>,
+    /// Those that ended, or those that did not.
+    pub ended: bool,
+    /// Absent for the newest page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<TaskId>,
+}
+
+/// Read one [task](crate::Task), with the text of the message that began it. The service answers with
+/// `taskRead`, or `taskNotFound`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadTask {
+    pub task_id: TaskId,
+}
+
+/// Cancel a [task](crate::Task). What the bot was doing for it stops now, what waited for it is dropped,
+/// and a request it had open ends with `taskCancelled`. What it did in its folder stays. The computer
+/// need not be in reach.
+///
+/// The service sends `taskChanged`, and answers `commandAccepted`. A task that was cancelled already gets
+/// `commandAccepted` with `alreadyApplied`, one that ended another way `taskEnded`, and one the service
+/// does not have `taskNotFound`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelTask {
+    pub task_id: TaskId,
+}
+
+/// Read a page of the [routines](crate::Routine). The service answers with `routinesRead`, at most
+/// [`ROUTINES_PAGE_MAX`](crate::bounds::ROUTINES_PAGE_MAX) of them.
+///
+/// They come in the order they were created. Without `before`, it is the newest page. With `before`, it holds the
+/// ones created just before that routine, which is the first of the page the client read last. One that was
+/// removed gets `routineNotFound`, and the client reads the newest page again. A bot that never was gets
+/// `notFound`. There are at most [`ROUTINES_MAX`](crate::bounds::ROUTINES_MAX), so a client that shows them reads
+/// every page.
+///
+/// A client holds each once, by its `routineId`, and the events apply on top of the pages. It drops them all at
+/// a `stateRead`, reads them again, and drops a page it asked for before that state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadRoutines {
+    /// Only the routines of this bot. Absent for those of all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<BotId>,
+    /// Absent for the newest page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<RoutineId>,
+}
+
+/// Read a page of the [runs](crate::RoutineRun) of a routine, those that did not happen among them. The
+/// service answers with `routineRunsRead`, at most
+/// [`ROUTINE_RUNS_PAGE_MAX`](crate::bounds::ROUTINE_RUNS_PAGE_MAX) of them, or `routineNotFound`.
+///
+/// They come in the order of their `dueAt`. Without `before`, it is the newest page. With `before`, it holds the
+/// ones just before that run. The service keeps the last
+/// [`ROUTINE_RUNS_MAX`](crate::bounds::ROUTINE_RUNS_MAX): a `before` that it dropped since gets an empty page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadRoutineRuns {
+    pub routine_id: RoutineId,
+    /// Absent for the newest page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<RoutineRunId>,
+}
+
+/// Create a routine, `active` from the start. The service sends `routineChanged`, and answers with
+/// [`RoutineCreated`](crate::RoutineCreated), whole again to a resend.
+///
+/// It refuses with `tooManyRoutines`, with `notFound` a bot or a channel that is not there, with
+/// `botNotInChannel`, with `noDays`, with `unknownZone`, and with `invalid` a [blank](crate::is_blank) name or
+/// text, a day that comes twice, or a time that no clock shows. A schedule of a kind the service does not know
+/// gets `unknownCommand`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateRoutine {
+    pub plan: RoutinePlan,
+}
+
+/// Put another plan in the place of the one a routine has. It holds from the next time on: a run that began
+/// keeps the text it began with. The service sends `routineChanged`, with the next `revision`.
+///
+/// A run that waits to begin ends as `didNotRun` with `planChanged` when the plan has another bot or
+/// another channel, or, for a run of the schedule, another schedule. Else it waits on, and begins with the new
+/// name and text. A routine that began by its schedule today does not again,
+/// whatever the new time: see [`Routine`](crate::Routine).
+///
+/// It gets `routineChangedMeanwhile` when the `revision` is not the one the routine has: the client shows the
+/// newer one and sends nothing by itself. It is refused as [`CreateRoutine`] is too, but for `tooManyRoutines`,
+/// with `routineNotFound`, and with `noticesFull` when as many devices wrote the routine as it holds
+/// [notices](crate::RoutineNotice) of.
+///
+/// A routine that was paused for its place, `botLeftChannel` or `channelRemoved`, is `active` again. One the
+/// owner or its failures paused stays so.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeRoutine {
+    pub routine_id: RoutineId,
+    /// The one of the routine the owner saw.
+    pub revision: u32,
+    pub plan: RoutinePlan,
+}
+
+/// Pause a routine. A run that began goes on. One that waits to begin, the owner's own too, ends as `didNotRun`
+/// with `routinePaused`: its `routineRunChanged` comes before the `routineChanged`. A routine that is paused
+/// already, for whatever reason, gets `commandAccepted` with `alreadyApplied`, keeps its reason, and a run the
+/// owner asked for since waits on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PauseRoutine {
+    pub routine_id: RoutineId,
+}
+
+/// Have a paused routine run by itself again, from its next time on. Its failures count from zero. One that is
+/// active gets `commandAccepted` with `alreadyApplied`. One paused for its place gets `botNotInChannel`, and
+/// takes a [`ChangeRoutine`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeRoutine {
+    pub routine_id: RoutineId,
+}
+
+/// Run a routine once, now, whether it is active or paused. The service writes a run whose `cause` is `owner`,
+/// sends `routineRunChanged`, and answers `commandAccepted`.
+///
+/// The run moves neither the `nextAt` nor the state, and counts neither as the one run of its day nor among the
+/// failures that pause a routine. What keeps a run from beginning keeps this one too, and the run then says so:
+/// it waits, or it did not run.
+///
+/// While a run of the routine is open, waiting or begun, it gets `routineRunOpen`. A routine that lost its place
+/// gets `botNotInChannel`, and a full space `spaceFull`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunRoutine {
+    pub routine_id: RoutineId,
+}
+
+/// Remove a routine, with its history, for good. The service sends [`RoutineRemoved`](crate::RoutineRemoved). A
+/// run that waits to begin does not run, and goes with the history, with no event of its own. One already removed gets `commandAccepted` with `alreadyApplied`, one
+/// that never was `routineNotFound`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveRoutine {
+    pub routine_id: RoutineId,
+}
+
+/// The owner saw this [notice](crate::RoutineNotice) of a routine. The service dismisses it for every client, and
+/// sends `routineChanged` without it.
+///
+/// The device that left it gets `invalid`: a device cannot dismiss its own notice. One the routine does not have
+/// gets `commandAccepted` with `alreadyApplied`, so one sent again late never dismisses what the owner did not
+/// see. So does one of a routine that was removed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DismissRoutineNotice {
+    pub routine_id: RoutineId,
+    pub notice_id: RoutineNoticeId,
+}
+
 impl CommandEnvelope {
     /// Reads a command from its text, as the service reads one: the scan in `frame.rs`, then the types.
     pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
@@ -687,6 +883,18 @@ impl<'de> Deserialize<'de> for Command {
             "startUpdate" => Self::StartUpdate(member.known()?),
             "leaveUpdate" => Self::LeaveUpdate(member.known()?),
             "dismissUpdateNotice" => Self::DismissUpdateNotice(member.known()?),
+            "readTasks" => Self::ReadTasks(member.known()?),
+            "readTask" => Self::ReadTask(member.known()?),
+            "cancelTask" => Self::CancelTask(member.known()?),
+            "readRoutines" => Self::ReadRoutines(member.known()?),
+            "readRoutineRuns" => Self::ReadRoutineRuns(member.known()?),
+            "createRoutine" => Self::CreateRoutine(member.known()?),
+            "changeRoutine" => Self::ChangeRoutine(member.known()?),
+            "pauseRoutine" => Self::PauseRoutine(member.known()?),
+            "resumeRoutine" => Self::ResumeRoutine(member.known()?),
+            "runRoutine" => Self::RunRoutine(member.known()?),
+            "removeRoutine" => Self::RemoveRoutine(member.known()?),
+            "dismissRoutineNotice" => Self::DismissRoutineNotice(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_COMMAND)?),
         })
     }

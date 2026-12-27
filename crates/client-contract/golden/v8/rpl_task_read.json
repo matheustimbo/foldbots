@@ -1,0 +1,41 @@
+{
+  "commandId": "cmd_read_task-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "taskRead",
+    "position": "170",
+    "task": {
+      "taskId": "task_1",
+      "botId": "bot_pipa",
+      "channelId": "ch_pipa",
+      "messageId": "m_40",
+      "origin": {
+        "kind": "message"
+      },
+      "title": "Links dos documentos",
+      "state": {
+        "state": "running"
+      },
+      "steps": [
+        {
+          "text": "Ler os documentos",
+          "doneAt": "2026-12-28T10:02:00Z"
+        },
+        {
+          "text": "Testar os links",
+          "doneAt": "2026-12-28T10:09:00Z"
+        },
+        {
+          "text": "Trocar os quebrados"
+        },
+        {
+          "text": "Conferir de novo"
+        }
+      ],
+      "attempt": 1,
+      "createdAt": "2026-12-28T10:00:00Z",
+      "since": "2026-12-28T10:01:00Z"
+    },
+    "request": "Arrume os links quebrados dos documentos."
+  }
+}

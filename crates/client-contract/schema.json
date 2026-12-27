@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
   "title": "FoldBots client contract",
-  "x-contract-version": 6,
+  "x-contract-version": 8,
   "x-roots": [
     "CommandEnvelope",
     "ServiceFrame",
@@ -87,7 +87,7 @@
         "commandId",
         "command"
       ],
-      "description": "One command from a client.\n\n- A connection starts with `hello`. The service answers every other command sent before it\n  with `commandRejected` and `helloFirst`.\n- Every command gets exactly one reply on the connection that sent it, a\n  [`ReplyEnvelope`](crate::ReplyEnvelope) with the same `commandId`: the reply its kind names,\n  `commandAccepted`, or `commandRejected`.\n- The client picks the command id (see [`CommandId`]). Sending the same envelope again, after\n  a lost connection or a timeout, has the effect of sending it once: the service recognizes\n  the id and answers `commandAccepted` with `alreadyApplied`, or the read again. `makeBot`,\n  `makeChannel`, and `makeSpace` are answered whole again, with the id of what they made: without\n  it, a client that lost the answer could not open it.\n- Some commands ask the [Computer](crate#glossary): `readFolders`, `makeBot`, `removeBot`, and an\n  `editBot` with `folder` or `publishes`. The service answers each within 20 seconds, and other\n  commands meanwhile. The same id sent again while the first is under way gets the same answer,\n  once there is one. When the computer does not answer, the client hears `computerUnreachable`, and\n  then nothing changed.\n- A client sends a command of version 5 or later, from `readFolders` on in [`Command`], or a value or\n  a field one of them brought, only to a service whose `welcome` says that version or a later one and\n  whose state lists the [`Ability`](crate::Ability) it takes. Version 6 begins at `lookForUpdate`.\n- A frame the service cannot decode, by the scan or by the types, gets no reply: the service\n  never answers by a command id it read from a frame it refused. It closes the connection,\n  with the reason `undecodableFrame`. The client must not send the same bytes again, on that\n  connection or a later one: they are refused the same way."
+      "description": "One command from a client.\n\n- A connection starts with `hello`. The service answers every other command sent before it\n  with `commandRejected` and `helloFirst`.\n- Every command gets exactly one reply on the connection that sent it, a\n  [`ReplyEnvelope`](crate::ReplyEnvelope) with the same `commandId`: the reply its kind names,\n  `commandAccepted`, or `commandRejected`.\n- The client picks the command id (see [`CommandId`]). Sending the same envelope again, after\n  a lost connection or a timeout, has the effect of sending it once: the service recognizes\n  the id and answers `commandAccepted` with `alreadyApplied`, or the read again. `makeBot`,\n  `makeChannel`, `makeSpace`, and `createRoutine` are answered whole again, with the id of what they made: without\n  it, a client that lost the answer could not open it.\n- Some commands ask the [Computer](crate#glossary): `readFolders`, `makeBot`, `removeBot`, and an\n  `editBot` with `folder` or `publishes`. The service answers each within 20 seconds, and other\n  commands meanwhile. The same id sent again while the first is under way gets the same answer,\n  once there is one. When the computer does not answer, the client hears `computerUnreachable`, and\n  then nothing changed.\n- A client sends a command of version 5 or later, from `readFolders` on in [`Command`], or a value or\n  a field one of them brought, only to a service whose `welcome` says that version or a later one and\n  whose state lists the [`Ability`](crate::Ability) it takes. Version 6 begins at `lookForUpdate`.\n- A frame the service cannot decode, by the scan or by the types, gets no reply: the service\n  never answers by a command id it read from a frame it refused. It closes the connection,\n  with the reason `undecodableFrame`. The client must not send the same bytes again, on that\n  connection or a later one: they are refused the same way."
     },
     "CommandId": {
       "type": "string",
@@ -578,6 +578,162 @@
           ]
         },
         {
+          "$ref": "#/$defs/ReadTasks",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readTasks"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ReadTask",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readTask"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/CancelTask",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "cancelTask"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ReadRoutines",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readRoutines"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ReadRoutineRuns",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readRoutineRuns"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/CreateRoutine",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "createRoutine"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ChangeRoutine",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "changeRoutine"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/PauseRoutine",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pauseRoutine"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ResumeRoutine",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "resumeRoutine"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RunRoutine",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "runRoutine"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RemoveRoutine",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "removeRoutine"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/DismissRoutineNotice",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "dismissRoutineNotice"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer client. Keeps every field that arrived.",
@@ -625,7 +781,19 @@
                   "lookForUpdate",
                   "startUpdate",
                   "leaveUpdate",
-                  "dismissUpdateNotice"
+                  "dismissUpdateNotice",
+                  "readTasks",
+                  "readTask",
+                  "cancelTask",
+                  "readRoutines",
+                  "readRoutineRuns",
+                  "createRoutine",
+                  "changeRoutine",
+                  "pauseRoutine",
+                  "resumeRoutine",
+                  "runRoutine",
+                  "removeRoutine",
+                  "dismissRoutineNotice"
                 ]
               }
             }
@@ -1790,7 +1958,7 @@
       "required": [
         "botId"
       ],
-      "description": "Remove a bot, for good. What it was doing stops now, what waited for it is dropped, and it leaves\nits channels. Its conversation and its files stay: see [`RemovedBot`](crate::RemovedBot). The\nservice sends `botRemoved`. One already removed gets `commandAccepted` with `alreadyApplied`, one\nwritten by hand `madeInFile`."
+      "description": "Remove a bot, for good. What it was doing stops now, what waited for it is dropped, and it leaves\nits channels. Its conversation and its files stay: see [`RemovedBot`](crate::RemovedBot). The\nservice sends `botRemoved`. Its [routines](crate::Routine) go too, each with a `routineRemoved` before that\nand with its run that waits to begin. One already removed gets `commandAccepted` with `alreadyApplied`, one\nwritten by hand `madeInFile`."
     },
     "ReadRemovedBots": {
       "type": "object",
@@ -1878,7 +2046,7 @@
       "required": [
         "channelId"
       ],
-      "description": "Change a channel's name, its bots, or both: what is absent stays as it is. It takes what\n[`MakeChannel`] takes and is refused as it is, and with `invalid` also when it gives neither, or\nnames a bot's own conversation.\n\nWhat a bot that leaves was doing there stops now, and what waited for it there is dropped. Before the\n`channelChanged`, a `botRequestResolved` with `taskCancelled` ends each request it had open there, and\na `messageFailed` with `stopped` each message it was writing there. The bots that stay go on."
+      "description": "Change a channel's name, its bots, or both: what is absent stays as it is. It takes what\n[`MakeChannel`] takes and is refused as it is, and with `invalid` also when it gives neither, or\nnames a bot's own conversation.\n\nWhat a bot that leaves was doing there stops now, and what waited for it there is dropped. Before the\n`channelChanged`, a `botRequestResolved` with `taskCancelled` ends each request it had open there, and\na `messageFailed` with `stopped` each message it was writing there. The bots that stay go on.\n\nA [routine](crate::Routine) of that bot there is paused with `botLeftChannel`, and its run that waits to\nbegin ends as `didNotRun` with the same reason, both before the `channelChanged`."
     },
     "RemoveChannel": {
       "type": "object",
@@ -1890,7 +2058,7 @@
       "required": [
         "channelId"
       ],
-      "description": "Remove a channel with its history, for good. What the bots were doing there stops now, and what waited\nfor them there is dropped. The service ends each request open there and each message being written\nthere, and then sends [`ChannelRemoved`](crate::ChannelRemoved). A bot's own conversation gets\n`invalid`: it goes with the bot. One that is not there gets `notFound`."
+      "description": "Remove a channel with its history, for good. What the bots were doing there stops now, and what waited\nfor them there is dropped. The service ends each request open there and each message being written\nthere, and then sends [`ChannelRemoved`](crate::ChannelRemoved). A bot's own conversation gets\n`invalid`: it goes with the bot. One that is not there gets `notFound`.\n\nA [routine](crate::Routine) that runs there is paused with `channelRemoved`, and its run that waits to begin\nends as `didNotRun` with the same reason, both before the `channelRemoved`."
     },
     "MakeSpace": {
       "type": "object",
@@ -1984,6 +2152,370 @@
         "noticeId"
       ],
       "description": "The owner saw this [notice](crate::UpdateNotice) of an update. The service dismisses it for every\nclient, and `updateChanged` brings the next that waits, or none.\n\nThe service dismisses it only while it is the one this device is shown: the oldest that another device\nleft. Any other gets `commandAccepted` with `alreadyApplied`, so one sent again late never dismisses what\nthe owner did not see. A device that names one it left gets `invalid`: a client never shows it, and so\nnever sends it."
+    },
+    "TaskId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "A [Task](crate#glossary)."
+    },
+    "ReadTasks": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only the tasks of this bot. Absent for those of all."
+        },
+        "ended": {
+          "type": "boolean",
+          "description": "Those that ended, or those that did not."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent for the newest page."
+        }
+      },
+      "required": [
+        "ended"
+      ],
+      "description": "Read a page of the [tasks](crate::Task) that did not end, or of those that did. The service answers with\n`tasksRead`, at most [`TASKS_PAGE_MAX`](crate::bounds::TASKS_PAGE_MAX) of them.\n\nThose that did not end come in the order they were created, and those that did in the order they ended. Without\n`before`, it is the newest page. With `before`, it holds the ones just before that task, which is\nthe first of the page the client read last, also when that task has ended since. A task the service does not have\ngets `taskNotFound`, and a bot that never was `notFound`. A removed bot keeps its tasks.\n\nA client holds each task once, by its `taskId`, and `taskChanged` applies on top of the pages, so a\ntask that ends moves from one list to the other by itself. It orders each list by itself too. It drops\nthem all at a `stateRead`, reads the newest pages again, and drops a page it asked for before that state."
+    },
+    "ReadTask": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        }
+      },
+      "required": [
+        "taskId"
+      ],
+      "description": "Read one [task](crate::Task), with the text of the message that began it. The service answers with\n`taskRead`, or `taskNotFound`."
+    },
+    "CancelTask": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        }
+      },
+      "required": [
+        "taskId"
+      ],
+      "description": "Cancel a [task](crate::Task). What the bot was doing for it stops now, what waited for it is dropped,\nand a request it had open ends with `taskCancelled`. What it did in its folder stays. The computer\nneed not be in reach.\n\nThe service sends `taskChanged`, and answers `commandAccepted`. A task that was cancelled already gets\n`commandAccepted` with `alreadyApplied`, one that ended another way `taskEnded`, and one the service\ndoes not have `taskNotFound`."
+    },
+    "RoutineId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "A [Routine](crate#glossary)."
+    },
+    "ReadRoutines": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only the routines of this bot. Absent for those of all."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent for the newest page."
+        }
+      },
+      "description": "Read a page of the [routines](crate::Routine). The service answers with `routinesRead`, at most\n[`ROUTINES_PAGE_MAX`](crate::bounds::ROUTINES_PAGE_MAX) of them.\n\nThey come in the order they were created. Without `before`, it is the newest page. With `before`, it holds the\nones created just before that routine, which is the first of the page the client read last. One that was\nremoved gets `routineNotFound`, and the client reads the newest page again. A bot that never was gets\n`notFound`. There are at most [`ROUTINES_MAX`](crate::bounds::ROUTINES_MAX), so a client that shows them reads\nevery page.\n\nA client holds each once, by its `routineId`, and the events apply on top of the pages. It drops them all at\na `stateRead`, reads them again, and drops a page it asked for before that state."
+    },
+    "RoutineRunId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "One [run](crate::RoutineRun) of a routine."
+    },
+    "ReadRoutineRuns": {
+      "type": "object",
+      "properties": {
+        "routineId": {
+          "$ref": "#/$defs/RoutineId"
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineRunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent for the newest page."
+        }
+      },
+      "required": [
+        "routineId"
+      ],
+      "description": "Read a page of the [runs](crate::RoutineRun) of a routine, those that did not happen among them. The\nservice answers with `routineRunsRead`, at most\n[`ROUTINE_RUNS_PAGE_MAX`](crate::bounds::ROUTINE_RUNS_PAGE_MAX) of them, or `routineNotFound`.\n\nThey come in the order of their `dueAt`. Without `before`, it is the newest page. With `before`, it holds the\nones just before that run. The service keeps the last\n[`ROUTINE_RUNS_MAX`](crate::bounds::ROUTINE_RUNS_MAX): a `before` that it dropped since gets an empty page."
+    },
+    "RoutinePlan": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Not [blank](crate::is_blank), which the service sees to. Two routines can have the same."
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "What to do, as the bot gets it. Not [blank](crate::is_blank)."
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId",
+          "description": "Where it runs and tells the result: the bot's own conversation, or a channel the bot is in."
+        },
+        "schedule": {
+          "$ref": "#/$defs/RoutineSchedule"
+        }
+      },
+      "required": [
+        "name",
+        "text",
+        "botId",
+        "channelId",
+        "schedule"
+      ],
+      "description": "What the owner writes of a [`Routine`]. It travels whole: a change that gives one part gives them all."
+    },
+    "RoutineSchedule": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WeeklySchedule",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "weekly"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "A schedule this build does not know. Keeps every field that arrived.",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "weekly"
+                ]
+              }
+            }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 512
+        }
+      ],
+      "description": "When a [`Routine`] runs. A client shows one it does not know as a routine that runs at times this version\ncannot tell, and does not offer to edit it."
+    },
+    "Weekday": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday"
+          ]
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ]
+    },
+    "ZoneName": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "A time zone by its name in the IANA database, as in `America/Sao_Paulo`. The service refuses one it does\nnot know with `unknownZone`. A client that does not know one shows the name."
+    },
+    "WeeklySchedule": {
+      "type": "object",
+      "properties": {
+        "days": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Weekday"
+          },
+          "maxItems": 7,
+          "description": "Each at most once. Their order says nothing. The service refuses an empty list with `noDays`."
+        },
+        "hour": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "0 to 23. The service refuses another with `invalid`."
+        },
+        "minute": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "0 to 59. The service refuses another with `invalid`."
+        },
+        "zone": {
+          "$ref": "#/$defs/ZoneName",
+          "description": "It stays with the routine when the owner travels."
+        }
+      },
+      "required": [
+        "days",
+        "hour",
+        "minute",
+        "zone"
+      ],
+      "description": "On some days of the week, at one time of the day. A [`Routine`] begins by it at most once per day of the\n`zone`, also when the owner changes the time, the days or the zone after it began: then the day counts as\nused in the new zone, and `nextAt` is on a later one.\n\nThe time is that of a clock on a wall in the `zone`. Where the clock goes forward over it, the routine\nruns at the first moment after. Where it happens twice, at the first."
+    },
+    "CreateRoutine": {
+      "type": "object",
+      "properties": {
+        "plan": {
+          "$ref": "#/$defs/RoutinePlan"
+        }
+      },
+      "required": [
+        "plan"
+      ],
+      "description": "Create a routine, `active` from the start. The service sends `routineChanged`, and answers with\n[`RoutineCreated`](crate::RoutineCreated), whole again to a resend.\n\nIt refuses with `tooManyRoutines`, with `notFound` a bot or a channel that is not there, with\n`botNotInChannel`, with `noDays`, with `unknownZone`, and with `invalid` a [blank](crate::is_blank) name or\ntext, a day that comes twice, or a time that no clock shows. A schedule of a kind the service does not know\ngets `unknownCommand`."
+    },
+    "ChangeRoutine": {
+      "type": "object",
+      "properties": {
+        "routineId": {
+          "$ref": "#/$defs/RoutineId"
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The one of the routine the owner saw."
+        },
+        "plan": {
+          "$ref": "#/$defs/RoutinePlan"
+        }
+      },
+      "required": [
+        "routineId",
+        "revision",
+        "plan"
+      ],
+      "description": "Put another plan in the place of the one a routine has. It holds from the next time on: a run that began\nkeeps the text it began with. The service sends `routineChanged`, with the next `revision`.\n\nA run that waits to begin ends as `didNotRun` with `planChanged` when the plan has another bot or\nanother channel, or, for a run of the schedule, another schedule. Else it waits on, and begins with the new\nname and text. A routine that began by its schedule today does not again,\nwhatever the new time: see [`Routine`](crate::Routine).\n\nIt gets `routineChangedMeanwhile` when the `revision` is not the one the routine has: the client shows the\nnewer one and sends nothing by itself. It is refused as [`CreateRoutine`] is too, but for `tooManyRoutines`,\nwith `routineNotFound`, and with `noticesFull` when as many devices wrote the routine as it holds\n[notices](crate::RoutineNotice) of.\n\nA routine that was paused for its place, `botLeftChannel` or `channelRemoved`, is `active` again. One the\nowner or its failures paused stays so."
+    },
+    "PauseRoutine": {
+      "type": "object",
+      "properties": {
+        "routineId": {
+          "$ref": "#/$defs/RoutineId"
+        }
+      },
+      "required": [
+        "routineId"
+      ],
+      "description": "Pause a routine. A run that began goes on. One that waits to begin, the owner's own too, ends as `didNotRun`\nwith `routinePaused`: its `routineRunChanged` comes before the `routineChanged`. A routine that is paused\nalready, for whatever reason, gets `commandAccepted` with `alreadyApplied`, keeps its reason, and a run the\nowner asked for since waits on."
+    },
+    "ResumeRoutine": {
+      "type": "object",
+      "properties": {
+        "routineId": {
+          "$ref": "#/$defs/RoutineId"
+        }
+      },
+      "required": [
+        "routineId"
+      ],
+      "description": "Have a paused routine run by itself again, from its next time on. Its failures count from zero. One that is\nactive gets `commandAccepted` with `alreadyApplied`. One paused for its place gets `botNotInChannel`, and\ntakes a [`ChangeRoutine`]."
+    },
+    "RunRoutine": {
+      "type": "object",
+      "properties": {
+        "routineId": {
+          "$ref": "#/$defs/RoutineId"
+        }
+      },
+      "required": [
+        "routineId"
+      ],
+      "description": "Run a routine once, now, whether it is active or paused. The service writes a run whose `cause` is `owner`,\nsends `routineRunChanged`, and answers `commandAccepted`.\n\nThe run moves neither the `nextAt` nor the state, and counts neither as the one run of its day nor among the\nfailures that pause a routine. What keeps a run from beginning keeps this one too, and the run then says so:\nit waits, or it did not run.\n\nWhile a run of the routine is open, waiting or begun, it gets `routineRunOpen`. A routine that lost its place\ngets `botNotInChannel`, and a full space `spaceFull`."
+    },
+    "RemoveRoutine": {
+      "type": "object",
+      "properties": {
+        "routineId": {
+          "$ref": "#/$defs/RoutineId"
+        }
+      },
+      "required": [
+        "routineId"
+      ],
+      "description": "Remove a routine, with its history, for good. The service sends [`RoutineRemoved`](crate::RoutineRemoved). A\nrun that waits to begin does not run, and goes with the history, with no event of its own. One already removed gets `commandAccepted` with `alreadyApplied`, one\nthat never was `routineNotFound`."
+    },
+    "RoutineNoticeId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "One [notice of a routine](crate::RoutineNotice). The service gives each its own, and never the same\ntwice."
+    },
+    "DismissRoutineNotice": {
+      "type": "object",
+      "properties": {
+        "routineId": {
+          "$ref": "#/$defs/RoutineId"
+        },
+        "noticeId": {
+          "$ref": "#/$defs/RoutineNoticeId"
+        }
+      },
+      "required": [
+        "routineId",
+        "noticeId"
+      ],
+      "description": "The owner saw this [notice](crate::RoutineNotice) of a routine. The service dismisses it for every client, and\nsends `routineChanged` without it.\n\nThe device that left it gets `invalid`: a device cannot dismiss its own notice. One the routine does not have\ngets `commandAccepted` with `alreadyApplied`, so one sent again late never dismisses what the owner did not\nsee. So does one of a routine that was removed."
     },
     "ServiceFrame": {
       "description": "One frame from the service: an event of the space's history, which has a `seq`, or the reply\nto a command, which has a `commandId`. A frame with both or neither is refused.",
@@ -2335,6 +2867,58 @@
           ]
         },
         {
+          "$ref": "#/$defs/TaskChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "taskChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RoutineChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "routineChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RoutineRemoved",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "routineRemoved"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RoutineRunChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "routineRunChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe client ignores it.",
@@ -2369,7 +2953,11 @@
                   "botRemoved",
                   "spacesChanged",
                   "computerChanged",
-                  "updateChanged"
+                  "updateChanged",
+                  "taskChanged",
+                  "routineChanged",
+                  "routineRemoved",
+                  "routineRunChanged"
                 ]
               }
             }
@@ -2408,6 +2996,20 @@
           ]
         },
         {
+          "$ref": "#/$defs/RoutineAuthor",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "routine"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A routine, when its time came: the text is what the owner wrote there. The `routine` of the message has\nwhat to show of it. From version 8."
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind of author this build does not know. Keeps every field that arrived.",
@@ -2420,7 +3022,8 @@
               "not": {
                 "enum": [
                   "person",
-                  "bot"
+                  "bot",
+                  "routine"
                 ]
               }
             }
@@ -2456,6 +3059,18 @@
       },
       "required": [
         "botId"
+      ]
+    },
+    "RoutineAuthor": {
+      "type": "object",
+      "properties": {
+        "routineId": {
+          "$ref": "#/$defs/RoutineId",
+          "description": "It may have been removed since."
+        }
+      },
+      "required": [
+        "routineId"
       ]
     },
     "Reaction": {
@@ -2560,11 +3175,6 @@
       ],
       "description": "More text for a message that a bot is still writing. Append `delta` to what came before.\n\nVersion 1. From version 2 the service sends [`MessageAppended`], which says where the text\ngoes."
     },
-    "TaskId": {
-      "type": "string",
-      "maxLength": 64,
-      "description": "A [Task](crate#glossary)."
-    },
     "TaskState": {
       "anyOf": [
         {
@@ -2577,7 +3187,8 @@
           },
           "required": [
             "state"
-          ]
+          ],
+          "description": "The bot did not begin it: it is at work elsewhere, or a new try is about to begin."
         },
         {
           "type": "object",
@@ -2589,7 +3200,8 @@
           },
           "required": [
             "state"
-          ]
+          ],
+          "description": "The bot is at it."
         },
         {
           "$ref": "#/$defs/Suspension",
@@ -2602,7 +3214,8 @@
           },
           "required": [
             "state"
-          ]
+          ],
+          "description": "It cannot go on by itself now, and the reason says what it waits for."
         },
         {
           "type": "object",
@@ -2614,7 +3227,8 @@
           },
           "required": [
             "state"
-          ]
+          ],
+          "description": "It ended, and never changes again. The `outcome` of the [`Task`] says how."
         },
         {
           "type": "object",
@@ -2652,7 +3266,7 @@
         {
           "type": "string",
           "const": "awaitingAuthorization",
-          "description": "The task needs an answer to an authorization."
+          "description": "The task needs the owner's answer to what the bot asked: an authorization, and from version 2 a\n[`BotRequest`](crate::BotRequest), a permission or questions. The request is among the open\nones, with the bot and the channel of the task."
         },
         {
           "type": "string",
@@ -2661,10 +3275,21 @@
         },
         {
           "type": "string",
+          "const": "botPaused",
+          "description": "The owner paused the bot. The task goes on once they resume it. From version 7."
+        },
+        {
+          "type": "string",
+          "const": "stepsLeft",
+          "description": "The bot stopped with steps undone, and asked for nothing in a request. It may have asked in\nits message: the owner answers in the conversation, and the task goes on. From version 7."
+        },
+        {
+          "type": "string",
           "maxLength": 64,
           "description": "A value this build does not know, sent by a newer one. Keeps the value."
         }
-      ]
+      ],
+      "description": "What a task waits for. With `awaitingAuthorization` and `stepsLeft` it is the owner's answer. A client\nsays of one it does not know only that the task is stopped, and not that it waits for the owner."
     },
     "Suspension": {
       "type": "object",
@@ -2695,7 +3320,7 @@
         "botId",
         "state"
       ],
-      "description": "A task moved to another state."
+      "description": "A task moved to another state.\n\nVersion 1. No service sends it: from version 7 [`TaskChanged`] says it, with the rest of the task."
     },
     "AuthorizationPending": {
       "type": "object",
@@ -2786,6 +3411,17 @@
             }
           ],
           "description": "Why the bot stopped, in a `failed` message. Absent in every other state, from a service\nolder than version 3, and in a message that failed under one."
+        },
+        "routine": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineMark"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What to show of the routine that wrote it. There when the author is a\n[`Routine`](crate::Author::Routine), and absent otherwise."
         }
       },
       "required": [
@@ -2864,6 +3500,105 @@
         }
       ],
       "description": "Why a message a bot was writing ended before it was whole. A client shows a reason it does\nnot know, and an absent one, as a message that stopped."
+    },
+    "RoutineMark": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "dueAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "The `dueAt` of the run."
+        },
+        "lateWhy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunObstacle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As in [`RunWork`]."
+        }
+      },
+      "required": [
+        "name",
+        "dueAt"
+      ],
+      "description": "What a message written by a routine shows of it. It is as it was then, and stays when the routine is\nchanged or removed."
+    },
+    "RunObstacle": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "computerOff",
+          "description": "The computer was off or asleep, or FoldBots was not running on it."
+        },
+        {
+          "type": "string",
+          "const": "botPaused",
+          "description": "The owner had paused the bot."
+        },
+        {
+          "type": "string",
+          "const": "botBusy",
+          "description": "The bot was at work elsewhere. In a run that did not happen, until its day ended."
+        },
+        {
+          "type": "string",
+          "const": "lastRunAwaitsOwner",
+          "description": "The run before was open, and waited for the owner's answer."
+        },
+        {
+          "type": "string",
+          "const": "lastRunOpen",
+          "description": "The run before was open for any other reason."
+        },
+        {
+          "type": "string",
+          "const": "othersRunning",
+          "description": "As many routines ran as the service lets at once."
+        },
+        {
+          "type": "string",
+          "const": "usageLimit",
+          "description": "The usage limit of the bot's login was reached."
+        },
+        {
+          "type": "string",
+          "const": "spaceFull",
+          "description": "The space is full, and the run's message had no room."
+        },
+        {
+          "type": "string",
+          "const": "routinePaused",
+          "description": "The owner paused the routine."
+        },
+        {
+          "type": "string",
+          "const": "botLeftChannel",
+          "description": "The bot of the routine left the channel."
+        },
+        {
+          "type": "string",
+          "const": "channelRemoved",
+          "description": "The owner removed the channel."
+        },
+        {
+          "type": "string",
+          "const": "planChanged",
+          "description": "The owner gave the routine another bot or place, or another schedule than the one the run was of."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "What kept a run from its time: it began late, or did not run. A client says of one it does not know\nonly that, and gives no reason.\n\nThe last four end a run that waited, and are never why one began late."
     },
     "MessageCreated": {
       "type": "object",
@@ -4479,6 +5214,804 @@
       ],
       "description": "Anything the state says of an [`Update`] changed: a look began or ended, an offer came, an update\nmoved on, was left, or ended, or a notice came or went. Replaces what the client held, whole."
     },
+    "Task": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId",
+          "description": "The bot that does it, which may have been removed since."
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId",
+          "description": "The conversation it runs in. A bot has at most one task there that did not end."
+        },
+        "messageId": {
+          "$ref": "#/$defs/MessageId",
+          "description": "The message that began it. `taskRead` has its text."
+        },
+        "origin": {
+          "$ref": "#/$defs/TaskOrigin"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "One line, and not [blank](crate::is_blank), which the service sees to. It can change while the\ntask has not ended."
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskStep"
+          },
+          "maxItems": 12,
+          "description": "In the order the bot gave them. The list can change whole while the task has not ended. Empty when the bot gave\nnone. The step the bot is at is the first without a `doneAt`. A client draws each step by its own `doneAt`,\nnever by the `outcome`: a task can be done with steps left."
+        },
+        "attempt": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Which try this is, from 1. It grows when the service has the bot go on after its work failed or was cut,\nand not for a wait on the usage limit or on the computer."
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the message that began it was sent."
+        },
+        "since": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it came into its `state`: of one that is `finished`, when it ended."
+        },
+        "resumedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the bot last went on with it after it was cut. Absent when it never was. The `attempt` need not have\ngrown: a wait for the computer or for the usage limit is no new try."
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How it ended. There when the `state` is `finished`, and absent otherwise."
+        }
+      },
+      "required": [
+        "taskId",
+        "botId",
+        "channelId",
+        "messageId",
+        "origin",
+        "title",
+        "state",
+        "steps",
+        "attempt",
+        "createdAt",
+        "since"
+      ],
+      "description": "A [Task](crate#glossary): a request the service holds until it has an end. A message becomes one when\nthe bot that answers it says the steps it will take.\n\nIt runs in the conversation it came from. What the bot answers, and what it asks, are there, as\nfor every other message.\n\nThe title and the steps are the bot's own words, and a client shows them as text. That a step is done is the bot's\nword too. How the task ended is not: the service knows it by itself."
+    },
+    "TaskOrigin": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "message"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A message of the owner's."
+        },
+        {
+          "$ref": "#/$defs/RoutineOrigin",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "routine"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A run of a routine, from version 8. It is a task from its start, with or without steps, and its title is the\nname of the routine until the bot gives one. It is never `suspended` with `stepsLeft`: the bot that stops\nwith steps undone ends it as `done`, because nobody may be there to answer."
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "An origin this build does not know. Keeps every field that arrived.",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "message",
+                  "routine"
+                ]
+              }
+            }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 256
+        }
+      ],
+      "description": "What a [`Task`] came from. A client shows one it does not know as a task, and says nothing of where it came from."
+    },
+    "RoutineOrigin": {
+      "type": "object",
+      "properties": {
+        "routineId": {
+          "$ref": "#/$defs/RoutineId",
+          "description": "The routine may have been removed since."
+        },
+        "runId": {
+          "$ref": "#/$defs/RoutineRunId"
+        }
+      },
+      "required": [
+        "routineId",
+        "runId"
+      ]
+    },
+    "TaskStep": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "doneAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the bot said that it was done. Absent until then."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "description": "One step of a [`Task`], in the bot's own words."
+    },
+    "TaskOutcome": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "how": {
+              "type": "string",
+              "const": "done"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "description": "The bot finished its work. A task that came from a message left no step undone. One of another\norigin may have, because nobody is there to go on with it."
+        },
+        {
+          "$ref": "#/$defs/FailedTask",
+          "type": "object",
+          "properties": {
+            "how": {
+              "type": "string",
+              "const": "failed"
+            }
+          },
+          "required": [
+            "how"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "how": {
+              "type": "string",
+              "const": "cancelled"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "description": "The owner cancelled it, or removed the bot, or took it out of the channel, or stopped the work in\nthe engine's own app. What was done in the bot's folder until then stays."
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "An outcome this build does not know. Keeps every field that arrived.",
+          "required": [
+            "how"
+          ],
+          "properties": {
+            "how": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "done",
+                  "failed",
+                  "cancelled"
+                ]
+              }
+            }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 256
+        }
+      ],
+      "description": "How a [`Task`] ended. A client says of one it does not know only that the task ended."
+    },
+    "TaskFailure": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "botFailed",
+          "description": "The bot's own work failed."
+        },
+        {
+          "type": "string",
+          "const": "interrupted",
+          "description": "Something outside the bot cut its work."
+        },
+        {
+          "type": "string",
+          "const": "tookTooLong",
+          "description": "It worked for longer than the service lets a run of a routine, and was stopped. From version 8."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "What ended the last try of a [`Task`] that failed. A client says of one it does not know only that\nthe task failed."
+    },
+    "FailedTask": {
+      "type": "object",
+      "properties": {
+        "why": {
+          "$ref": "#/$defs/TaskFailure"
+        },
+        "saidWhy": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the bot wrote a message in the try that failed, so that a client can send the owner to it.\nAbsent when that is not known, and a client then promises no message."
+        }
+      },
+      "required": [
+        "why"
+      ],
+      "description": "The service had the bot try as many times as it does, and the last one did not end well either."
+    },
+    "TaskChanged": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/Task"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "description": "A task began, or anything it holds changed. Holds the whole task, and replaces the one the client has\nwith that `taskId`. One the client does not hold is new, or of a page it did not read: never an event it lost.\n\nWhen the owner removes a bot, or takes it out of a channel, this ends each task it had open there, as `cancelled`, before\n`botRemoved` or `channelChanged`. When they remove a channel its tasks go with it, with no event of\ntheir own: the client drops them at `channelRemoved`."
+    },
+    "Routine": {
+      "type": "object",
+      "properties": {
+        "routineId": {
+          "$ref": "#/$defs/RoutineId"
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Which writing of the `plan` this is, from 1. `changeRoutine` names the one the owner saw. A pause, a\nrun, or a notice does not move it."
+        },
+        "plan": {
+          "$ref": "#/$defs/RoutinePlan"
+        },
+        "state": {
+          "$ref": "#/$defs/RoutineState"
+        },
+        "nextAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it runs next by its schedule: the first of its times still ahead that is on a day it did not begin\non. Moved from 8:00 to 9:00 at 8:30, one that began at 8:00 runs next on its next day, and one that did\nnot begin runs at 9:00. There while it is `active` and its schedule has a next time, and absent\notherwise. A `runRoutine` does not move it."
+        },
+        "lastRun": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run with the latest `dueAt`. Absent when it never had one. `routineRunChanged` alone says that it\nchanged: a client that holds the routine takes a run from there when it is this one, or due later."
+        },
+        "openRun": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run that waits to begin, or that began and did not end, when it is not the `lastRun`: the times\nthat passed meanwhile are runs due later, which did not happen. A routine has at most one open run, and\nit is here or it is the `lastRun`, never both. So this is absent when the `lastRun` is open, and when no run is.\nIts bot is never a removed one.\n\n`routineRunChanged` alone says that it changed. A client that holds the routine puts the run in the\nplace of the one it has here or as the `lastRun` with the same `runId`, and drops from here one that\nended. A run due later than the `lastRun` takes its place, and the one before, when it is open, comes\nhere. Any other run changes nothing of the routine. Of a [`RunProgress`] it does not know, a client takes\nthe run for open."
+        },
+        "notices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RoutineNotice"
+          },
+          "maxItems": 4,
+          "description": "Which devices wrote it, of those whose notice was not dismissed. The oldest comes first. Often empty."
+        }
+      },
+      "required": [
+        "routineId",
+        "revision",
+        "plan",
+        "state",
+        "notices"
+      ],
+      "description": "A [Routine](crate#glossary), as it is now.\n\nIt begins by its schedule at most once per day, whatever the owner changes that day, and never beside\nitself. The day is that of the zone its schedule has now, at the moment the run begins. One that did not\nrun does not use up the day, and neither does a `runRoutine`, which does not count.\n\nA time that passed while the computer was off runs when it is back, once and for the latest of them,\nhowever many days went by. The ones before are runs that [did not happen](RunProgress::DidNotRun). One\nthat begins so uses up the day it begins on, though it was due on another."
+    },
+    "RoutineState": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "active"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RoutinePause",
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "paused"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "description": "It does not run by itself until it is active again. The times that pass meanwhile are no runs, and\nare not in its history."
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "A state this build does not know. Keeps every field that arrived.",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "active",
+                  "paused"
+                ]
+              }
+            }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 256
+        }
+      ],
+      "description": "Whether a [`Routine`] runs by itself. A client says of a state it does not know nothing but the rest of the\nroutine, and not that it is active."
+    },
+    "PauseReason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "owner",
+          "description": "The owner paused it."
+        },
+        {
+          "type": "string",
+          "const": "failures",
+          "description": "It failed three times in a row. The last runs say how."
+        },
+        {
+          "type": "string",
+          "const": "botLeftChannel",
+          "description": "Its bot is no longer in the channel. It takes a `changeRoutine` with another place."
+        },
+        {
+          "type": "string",
+          "const": "channelRemoved",
+          "description": "The owner removed the channel. It takes a `changeRoutine` with another place."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "Why a [`Routine`] is paused. All but `owner` ask something of the owner. A client says of one it does not\nknow only that the routine is paused, and offers to resume it."
+    },
+    "RoutinePause": {
+      "type": "object",
+      "properties": {
+        "why": {
+          "$ref": "#/$defs/PauseReason"
+        }
+      },
+      "required": [
+        "why"
+      ]
+    },
+    "RoutineRun": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "$ref": "#/$defs/RoutineRunId"
+        },
+        "routineId": {
+          "$ref": "#/$defs/RoutineId"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId",
+          "description": "The bot it was for, which need not be the one the routine has now, and may have been removed since."
+        },
+        "dueAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "The time it was for: the planned one, or when the owner asked. It never changes, and orders the runs: no\ntwo of a routine have the same."
+        },
+        "cause": {
+          "$ref": "#/$defs/RunCause"
+        },
+        "progress": {
+          "$ref": "#/$defs/RunProgress"
+        }
+      },
+      "required": [
+        "runId",
+        "routineId",
+        "botId",
+        "dueAt",
+        "cause",
+        "progress"
+      ],
+      "description": "One time a [`Routine`] ran, or should have."
+    },
+    "RunCause": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "schedule"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "owner",
+          "description": "The owner, with `runRoutine`."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "What made a [`RoutineRun`]. A client says nothing of one it does not know."
+    },
+    "RunProgress": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "waiting"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Its time came and it did not begin yet: the bot is at work elsewhere, or as many routines run as the\nservice lets at once. It has no message and no task, and begins with the name and the text the routine\nhas then.\n\nIt ends as `didNotRun` when the day ends in the zone of the routine, with what kept it, or before, with\n`routinePaused`, `botLeftChannel`, `channelRemoved` or `planChanged`. When the routine is removed it goes\nwith it, and has no end of its own."
+        },
+        {
+          "$ref": "#/$defs/RunWork",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "began"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "$ref": "#/$defs/MissedRun",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "didNotRun"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "It will not run. It never becomes anything else."
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "A progress this build does not know. Keeps every field that arrived.",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "waiting",
+                  "began",
+                  "didNotRun"
+                ]
+              }
+            }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 1024
+        }
+      ],
+      "description": "How far a [`RoutineRun`] came. A client shows one it does not know by its time alone."
+    },
+    "RunSteps": {
+      "type": "object",
+      "properties": {
+        "done": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "done",
+        "total"
+      ],
+      "description": "How many steps the bot gave, and how many of them it said were done."
+    },
+    "RunWork": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId",
+          "description": "Where it ran, which need not be where the routine runs now."
+        },
+        "messageId": {
+          "$ref": "#/$defs/MessageId",
+          "description": "The message it wrote there."
+        },
+        "startedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it wrote it."
+        },
+        "lateWhy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunObstacle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What kept it from beginning at its `dueAt`. Absent when it began on time."
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState",
+          "description": "That of its task."
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "That of its task. There when the `state` is `finished`, and absent otherwise."
+        },
+        "endedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "There when the `state` is `finished`, and absent otherwise."
+        },
+        "workedSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How long the bot worked, without the waits for the owner. There when the `state` is `finished`, and\nabsent otherwise."
+        },
+        "steps": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunSteps"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when the bot gave none. With an `outcome` of `done` some can be left, and a client says so."
+        },
+        "result": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 120,
+          "description": "One line of the bot's own words on how it went, or on what went wrong. A client shows it as text, and\nas the bot's. Absent when there is none."
+        }
+      },
+      "required": [
+        "taskId",
+        "channelId",
+        "messageId",
+        "startedAt",
+        "state"
+      ],
+      "description": "The work of a run: a message in the conversation, by [`Author::Routine`](crate::Author::Routine), and the\n[`Task`](crate::Task) it began.\n\nIt says of the task what the history shows, so a client reads no task for it. It is over when the\n`state` is `finished`, and then never changes again."
+    },
+    "MissedRun": {
+      "type": "object",
+      "properties": {
+        "why": {
+          "$ref": "#/$defs/RunObstacle"
+        }
+      },
+      "required": [
+        "why"
+      ]
+    },
+    "RoutineNotice": {
+      "type": "object",
+      "properties": {
+        "noticeId": {
+          "$ref": "#/$defs/RoutineNoticeId",
+          "description": "What `dismissRoutineNotice` names it by."
+        },
+        "clientId": {
+          "$ref": "#/$defs/ClientId"
+        },
+        "deviceName": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "What that device called itself then. It may have left the list of devices since. A claim, as\nin [`Device`](crate::Device)."
+        },
+        "what": {
+          "$ref": "#/$defs/RoutineWriting",
+          "description": "The first of what the device did since its last notice was dismissed."
+        },
+        "at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it did that."
+        }
+      },
+      "required": [
+        "noticeId",
+        "clientId",
+        "deviceName",
+        "what",
+        "at"
+      ],
+      "description": "A device created a [`Routine`], or changed its plan. A routine goes on after its device is taken out, so\nevery other device shows the notice until one of them dismisses it with\n[`DismissRoutineNotice`](crate::DismissRoutineNotice). It goes with the routine when that is removed.\n\nNo notice takes the place of another device's. The device that left one does not show it, and cannot\ndismiss it. A device that writes the routine again while its notice is there has that one still, with a\nnew `noticeId`: a dismissal of what the owner saw before does not reach what they did not."
+    },
+    "RoutineWriting": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "created",
+            "changed"
+          ]
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "What a device did to a [`Routine`]. A client says of one it does not know that the routine was changed."
+    },
+    "RoutineChanged": {
+      "type": "object",
+      "properties": {
+        "routine": {
+          "$ref": "#/$defs/Routine"
+        }
+      },
+      "required": [
+        "routine"
+      ],
+      "description": "A routine was created, or anything it holds changed but its `lastRun` and `openRun` alone. Holds the whole routine, and\nreplaces the one the client has with that `routineId`. One the client does not hold is new, or of a page\nit did not read: never an event it lost."
+    },
+    "RoutineRemoved": {
+      "type": "object",
+      "properties": {
+        "routineId": {
+          "$ref": "#/$defs/RoutineId"
+        }
+      },
+      "required": [
+        "routineId"
+      ],
+      "description": "A routine was removed, with its history: by the owner, or because its bot was, before the `botRemoved`. The\nmessages it wrote and their tasks stay, and one that did not end goes on."
+    },
+    "RoutineRunChanged": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/RoutineRun"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "description": "A run came due, went on, or ended, or it did not happen. Holds the whole run, and replaces the one the\nclient has with that `runId`. A client that holds the routine also keeps its `lastRun` and its `openRun` from\nhere, by the rule on [`Routine`](crate::Routine). One of a routine the client does not hold it ignores."
+    },
     "ReplyEnvelope": {
       "type": "object",
       "properties": {
@@ -4724,6 +6257,71 @@
           ]
         },
         {
+          "$ref": "#/$defs/TasksRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "tasksRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/TaskRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "taskRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RoutinesRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "routinesRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RoutineRunsRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "routineRunsRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RoutineCreated",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "routineCreated"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe command it answers is answered, and was not rejected.",
@@ -4751,7 +6349,12 @@
                   "removedBotsRead",
                   "removedBotNoticesRead",
                   "channelMade",
-                  "spaceMade"
+                  "spaceMade",
+                  "tasksRead",
+                  "taskRead",
+                  "routinesRead",
+                  "routineRunsRead",
+                  "routineCreated"
                 ]
               }
             }
@@ -4976,6 +6579,16 @@
           "type": "string",
           "const": "updates",
           "description": "`lookForUpdate`, `startUpdate`, and `leaveUpdate`: the computer has an updater, and it\nanswers. From version 6."
+        },
+        {
+          "type": "string",
+          "const": "tasks",
+          "description": "`readTasks`, `readTask`, and `cancelTask`. From version 7."
+        },
+        {
+          "type": "string",
+          "const": "routines",
+          "description": "Every command about a routine, from `readRoutines` to `dismissRoutineNotice`. From version 8. It is of\nroutines by time alone."
         },
         {
           "type": "string",
@@ -5861,7 +7474,7 @@
         {
           "type": "string",
           "const": "noticesFull",
-          "description": "The bot has as many [notices](crate::FolderNotice) that wait as the service keeps\n([`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX)). Another device dismisses some\nfirst."
+          "description": "The bot has as many [notices](crate::FolderNotice) that wait as the service keeps\n([`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX)), or the routine as many of\n[its own](crate::RoutineNotice) ([`ROUTINE_NOTICES_MAX`](crate::bounds::ROUTINE_NOTICES_MAX)). Another device dismisses some\nfirst."
         },
         {
           "type": "string",
@@ -5887,6 +7500,51 @@
           "type": "string",
           "const": "needsComputer",
           "description": "This version is brought at the computer, and not from a client."
+        },
+        {
+          "type": "string",
+          "const": "taskNotFound",
+          "description": "The service has no such task: there never was one, or it went with its channel."
+        },
+        {
+          "type": "string",
+          "const": "taskEnded",
+          "description": "The task ended before it could be cancelled."
+        },
+        {
+          "type": "string",
+          "const": "routineNotFound",
+          "description": "The service has no such routine: there never was one, or it was removed."
+        },
+        {
+          "type": "string",
+          "const": "routineChangedMeanwhile",
+          "description": "Another device changed the routine since the owner saw it. The newer one came in a `routineChanged`."
+        },
+        {
+          "type": "string",
+          "const": "routineRunOpen",
+          "description": "A run of the routine waits to begin, or did not end."
+        },
+        {
+          "type": "string",
+          "const": "tooManyRoutines",
+          "description": "There are as many routines as the owner may have\n([`ROUTINES_MAX`](crate::bounds::ROUTINES_MAX))."
+        },
+        {
+          "type": "string",
+          "const": "unknownZone",
+          "description": "The service does not know the time zone."
+        },
+        {
+          "type": "string",
+          "const": "noDays",
+          "description": "The schedule has no day."
+        },
+        {
+          "type": "string",
+          "const": "botNotInChannel",
+          "description": "The bot of the routine is not in the channel, or the channel is not there any more."
         },
         {
           "type": "string",
@@ -6336,6 +7994,175 @@
         "spaceId"
       ],
       "description": "The space that `makeSpace` made. Its `spacesChanged` came before. A resend gets this again."
+    },
+    "TasksRead": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/Uint64",
+          "description": "As in [`MessagesRead`]: it does not set the last `seq` applied."
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Task"
+          },
+          "maxItems": 10,
+          "description": "The one created first comes first, or among those that ended the one that ended first."
+        },
+        "hasOlder": {
+          "type": "boolean",
+          "description": "There are more before the first one here. A page that says so is not empty."
+        },
+        "removedBots": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/BotFace"
+          },
+          "maxItems": 4,
+          "description": "Each removed bot that has a task of this page, once, so that the task keeps a name and a face. A page\nhas tasks of no more of them than this holds: the service ends it sooner, with fewer tasks and\n`hasOlder`. Absent when there is none."
+        }
+      },
+      "required": [
+        "position",
+        "tasks",
+        "hasOlder"
+      ],
+      "description": "A page of tasks, in answer to `readTasks`. It holds them as they are at `position`, and `taskChanged`\napplies on top. A client takes them in place of those it holds with the same ids."
+    },
+    "TaskRead": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/Uint64",
+          "description": "As in [`MessagesRead`]: it does not set the last `seq` applied."
+        },
+        "task": {
+          "$ref": "#/$defs/Task"
+        },
+        "request": {
+          "type": "string",
+          "maxLength": 16384,
+          "description": "The whole text of the message that began it, which never changes. The client may hold no page with\nthat message."
+        },
+        "removedBots": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/BotFace"
+          },
+          "maxItems": 4,
+          "description": "The bot of the task, when it was removed, as in [`TasksRead`]. Absent when it was not."
+        }
+      },
+      "required": [
+        "position",
+        "task",
+        "request"
+      ],
+      "description": "One task, in answer to `readTask`, as it is at `position`. `taskChanged` applies on top."
+    },
+    "RoutinesRead": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/Uint64",
+          "description": "As in [`MessagesRead`]: it does not set the last `seq` applied."
+        },
+        "routines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Routine"
+          },
+          "maxItems": 4,
+          "description": "The one created first comes first."
+        },
+        "hasOlder": {
+          "type": "boolean",
+          "description": "There are more before the first one here. A page that says so is not empty."
+        },
+        "zone": {
+          "$ref": "#/$defs/ZoneName",
+          "description": "The time zone of the computer that runs FoldBots, which a client offers first for a new routine."
+        },
+        "removedBots": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/BotFace"
+          },
+          "maxItems": 4,
+          "description": "Each removed bot that a `lastRun` of this page was for, once, as in [`TasksRead`]. Neither a routine nor its\n`openRun` ever has a removed bot: the one goes with it, and the other ends. Absent when there is none."
+        }
+      },
+      "required": [
+        "position",
+        "routines",
+        "hasOlder",
+        "zone"
+      ],
+      "description": "A page of routines, in answer to `readRoutines`. It holds them as they are at `position`, and the events of\nroutines apply on top. A client takes them in place of those it holds with the same ids."
+    },
+    "RoutineRunsRead": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/Uint64",
+          "description": "As in [`MessagesRead`]: it does not set the last `seq` applied."
+        },
+        "routineId": {
+          "$ref": "#/$defs/RoutineId"
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RoutineRun"
+          },
+          "maxItems": 20,
+          "description": "The one due first comes first."
+        },
+        "hasOlder": {
+          "type": "boolean",
+          "description": "There are more before the first one here. A page that says so is not empty."
+        },
+        "removedBots": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/BotFace"
+          },
+          "maxItems": 4,
+          "description": "Each removed bot that a run of this page was for, once, as in [`TasksRead`]: the owner can have given\nthe routine to another one. The service ends a page sooner that would have more of them than this\nholds. Absent when there is none."
+        }
+      },
+      "required": [
+        "position",
+        "routineId",
+        "runs",
+        "hasOlder"
+      ],
+      "description": "A page of the runs of a routine, in answer to `readRoutineRuns`. It holds them as they are at `position`,\nand `routineRunChanged` applies on top."
+    },
+    "RoutineCreated": {
+      "type": "object",
+      "properties": {
+        "routineId": {
+          "$ref": "#/$defs/RoutineId"
+        }
+      },
+      "required": [
+        "routineId"
+      ],
+      "description": "The routine that `createRoutine` created. Its `routineChanged` came before. A resend gets this again."
     },
     "CloseReason": {
       "anyOf": [

@@ -137,6 +137,10 @@ pub(crate) fn answer(
             | Command::ReadRemovedBots(_)
             | Command::ReadFolderNotices(_)
             | Command::ReadRemovedBotNotices(_)
+            | Command::ReadTasks(_)
+            | Command::ReadTask(_)
+            | Command::ReadRoutines(_)
+            | Command::ReadRoutineRuns(_)
     );
     let of_the_update = matches!(
         command,
@@ -454,7 +458,19 @@ fn apply(
         | Command::RemoveChannel(_)
         | Command::MakeSpace(_)
         | Command::RenameSpace(_)
-        | Command::RemoveSpace(_) => Ok(rejected(CommandRejection::NotOffered)),
+        | Command::RemoveSpace(_)
+        | Command::ReadTasks(_)
+        | Command::ReadTask(_)
+        | Command::CancelTask(_)
+        | Command::ReadRoutines(_)
+        | Command::ReadRoutineRuns(_)
+        | Command::CreateRoutine(_)
+        | Command::ChangeRoutine(_)
+        | Command::PauseRoutine(_)
+        | Command::ResumeRoutine(_)
+        | Command::RunRoutine(_)
+        | Command::RemoveRoutine(_)
+        | Command::DismissRoutineNotice(_) => Ok(rejected(CommandRejection::NotOffered)),
         Command::LookForUpdate if tx.facts.updater.is_some() => updates::look(tx, timing),
         Command::StartUpdate(start) if tx.facts.updater.is_some() => {
             updates::start(tx, device, limits, start)
@@ -566,6 +582,7 @@ fn post_message(
         command_id: Some(id.clone()),
         state: MessageState::Complete,
         failure: None,
+        routine: None,
     };
     tx.sql.execute(
         "INSERT INTO messages (message_id, channel_id, sent_at, text, length, state, command_id)

@@ -294,6 +294,7 @@ fn start_message(
         command_id: None,
         state: MessageState::Writing,
         failure: None,
+        routine: None,
     };
     tx.sql.execute(
         "INSERT INTO messages (message_id, channel_id, bot_id, sent_at, text, length, state)

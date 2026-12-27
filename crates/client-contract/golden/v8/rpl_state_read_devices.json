@@ -1,0 +1,54 @@
+{
+  "commandId": "cmd_read_state-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "stateRead",
+    "position": "130",
+    "space": {
+      "name": "Lume"
+    },
+    "owner": "p_owner",
+    "bots": [],
+    "channels": [],
+    "requests": [],
+    "away": null,
+    "spaceFull": false,
+    "devices": [
+      {
+        "clientId": "cl_laptop",
+        "name": "Firefox on Linux",
+        "addedAt": "2026-12-19T09:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "thisComputer",
+        "noticed": true
+      },
+      {
+        "clientId": "cl_phone",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T09:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": true,
+        "addedBy": "cl_laptop"
+      },
+      {
+        "clientId": "cl_tablet",
+        "name": "Chrome on Android",
+        "addedAt": "2026-12-19T09:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false,
+        "addedBy": "cl_phone"
+      },
+      {
+        "clientId": "cl_other",
+        "name": "FoldBots",
+        "addedAt": "2026-12-19T09:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "x-unknown-way",
+        "noticed": true
+      }
+    ],
+    "openLinkId": "link_1"
+  }
+}

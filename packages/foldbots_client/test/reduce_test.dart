@@ -274,6 +274,74 @@ void main() {
       }
     });
 
+    test('changes nothing but the position for a task that the service does '
+        'not offer, whatever it holds', () {
+      final before = _page(_live(), [_message('m-1')]);
+      final tasks = frames(7, 'evt_task_changed');
+      expect(tasks, contains('evt_task_changed_unknown.json'));
+      for (final MapEntry(key: name, value: text) in tasks.entries) {
+        final frame = ServiceFrame.fromText(text) as EventEnvelope;
+        expect(frame.event, isA<TaskChanged>(), reason: name);
+        final after = _event(before, frame.event);
+        expect(recorded(after), {
+          ...recorded(before),
+          'position': '11',
+        }, reason: name);
+        expect(after.owed, same(before.owed), reason: name);
+        expect(after.tasks, same(before.tasks), reason: name);
+      }
+    });
+
+    test(
+      'changes nothing but the position for a routine and its runs, whatever '
+      'they hold',
+      () {
+        final before = _page(_live(), [_message('m-1')]);
+        final told = {...frames(8, 'evt_routine'), ...frames(8, 'evt_run')};
+        final kinds = <Type>{};
+        for (final MapEntry(key: name, value: text) in told.entries) {
+          final frame = ServiceFrame.fromText(text) as EventEnvelope;
+          kinds.add(frame.event.runtimeType);
+          final after = _event(before, frame.event);
+          expect(recorded(after), {
+            ...recorded(before),
+            'position': '11',
+          }, reason: name);
+          expect(after.owed, same(before.owed), reason: name);
+        }
+        expect(kinds, {RoutineChanged, RoutineRemoved, RoutineRunChanged});
+      },
+    );
+
+    test('what a command on routines answers is taken, and holds nothing', () {
+      final before = _page(_live(), [_message('m-1')]);
+      const routineId = RoutineId('r-1');
+      final kinds = <Type>{};
+      for (final MapEntry(key: name, value: text) in frames(
+        8,
+        'rpl_routine',
+      ).entries) {
+        final reply = (ServiceFrame.fromText(text) as ReplyEnvelope).reply;
+        kinds.add(reply.runtimeType);
+        final after = _asks(before, switch (reply) {
+          RoutinesRead() => const ReadRoutines(),
+          RoutineRunsRead() => const ReadRoutineRuns(routineId: routineId),
+          _ => const CreateRoutine(
+            plan: RoutinePlan(
+              name: 'Resumo',
+              text: 'Resuma.',
+              botId: _bento,
+              channelId: _dm,
+              schedule: RoutineScheduleUnknown({'kind': 'monthly'}),
+            ),
+          ),
+        }, reply);
+        expect(after.pending, isEmpty, reason: name);
+        expect(recorded(after), recorded(before), reason: name);
+      }
+      expect(kinds, {RoutinesRead, RoutineRunsRead, RoutineCreated});
+    });
+
     test('owes the state for a bot, a channel or a request it should hold and '
         'does not', () {
       const ghost = BotId('bot-ghost');

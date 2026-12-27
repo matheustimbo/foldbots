@@ -823,15 +823,9 @@ async fn killed_at(does: Does, step: Step) {
         Does::Remove => (remove(&shop), &["Casa", "Loja"], &["Casa"]),
     };
     let sent = envelope(command);
-    world.gate.freeze_at(step);
+    world.gate.walk();
     client.send(&sent).await;
-    soon(async {
-        while !world.gate.holds() {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await;
-    let mut next = world.as_killed();
+    let mut next = world.killed_at(step, &answered(&sent)).await;
     next.start().await;
     let mut again = next.client("web").await;
     let applied = matches!(step, Step::Committed | Step::Told);

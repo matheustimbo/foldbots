@@ -242,7 +242,14 @@ impl Held {
             Reply::CommandRejected(r) => {
                 format!("rejected {}", wire(&r.reason).as_str().expect("a word"))
             }
-            Reply::ChannelMade(_) | Reply::SpaceMade(_) | Reply::Unknown(_) => "answered".into(),
+            Reply::ChannelMade(_)
+            | Reply::SpaceMade(_)
+            | Reply::TasksRead(_)
+            | Reply::TaskRead(_)
+            | Reply::RoutinesRead(_)
+            | Reply::RoutineRunsRead(_)
+            | Reply::RoutineCreated(_)
+            | Reply::Unknown(_) => "answered".into(),
         };
         self.commands.insert(id.to_owned(), outcome);
     }

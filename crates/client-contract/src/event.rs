@@ -11,10 +11,12 @@ use crate::device::{Device, DeviceLinkEnding};
 use crate::message::{Channel, FailureReason, Message, MessagePreview};
 use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::{RequestSummary, Resolution};
+use crate::routine::{Routine, RoutineRun};
 use crate::scalar::{
-    AuthorizationId, BotId, BotRequestId, ChannelId, DeviceLinkId, MessageId, PersonId, TaskId,
-    Timestamp, Uint64,
+    AuthorizationId, BotId, BotRequestId, ChannelId, DeviceLinkId, MessageId, PersonId, RoutineId,
+    TaskId, Timestamp, Uint64,
 };
+use crate::task::Task;
 use crate::update::Update;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -77,6 +79,10 @@ pub enum Event {
     SpacesChanged(SpacesChanged),
     ComputerChanged(ComputerChanged),
     UpdateChanged(UpdateChanged),
+    TaskChanged(TaskChanged),
+    RoutineChanged(RoutineChanged),
+    RoutineRemoved(RoutineRemoved),
+    RoutineRunChanged(RoutineRunChanged),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The client ignores it.
     #[serde(untagged)]
@@ -113,6 +119,9 @@ pub struct MessageAdded {
 pub enum Author {
     Person(PersonAuthor),
     Bot(BotAuthor),
+    /// A routine, when its time came: the text is what the owner wrote there. The `routine` of the message has
+    /// what to show of it. From version 8.
+    Routine(RoutineAuthor),
     /// A kind of author this build does not know. Keeps every field that arrived.
     #[serde(untagged)]
     Unknown(UnknownMember),
@@ -128,6 +137,13 @@ pub struct PersonAuthor {
 #[serde(rename_all = "camelCase")]
 pub struct BotAuthor {
     pub bot_id: BotId,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineAuthor {
+    /// It may have been removed since.
+    pub routine_id: RoutineId,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -149,6 +165,8 @@ pub struct MessageDelta {
 }
 
 /// A task moved to another state.
+///
+/// Version 1. No service sends it: from version 7 [`TaskChanged`] says it, with the rest of the task.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskStateChanged {
@@ -160,9 +178,13 @@ pub struct TaskStateChanged {
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum TaskState {
+    /// The bot did not begin it: it is at work elsewhere, or a new try is about to begin.
     Waiting,
+    /// The bot is at it.
     Running,
+    /// It cannot go on by itself now, and the reason says what it waits for.
     Suspended(Suspension),
+    /// It ended, and never changes again. The `outcome` of the [`Task`] says how.
     Finished,
     /// A state this build does not know. Keeps every field that arrived.
     #[serde(untagged)]
@@ -176,12 +198,21 @@ pub struct Suspension {
 }
 
 open_enum!(
+    /// What a task waits for. With `awaitingAuthorization` and `stepsLeft` it is the owner's answer. A client
+    /// says of one it does not know only that the task is stopped, and not that it waits for the owner.
     SuspendReason {
-        /// The task needs an answer to an authorization.
+        /// The task needs the owner's answer to what the bot asked: an authorization, and from version 2 a
+        /// [`BotRequest`](crate::BotRequest), a permission or questions. The request is among the open
+        /// ones, with the bot and the channel of the task.
         AwaitingAuthorization = "awaitingAuthorization",
         RateLimited = "rateLimited",
         /// The engine that runs the task cannot be reached.
         ServerOffline = "serverOffline",
+        /// The owner paused the bot. The task goes on once they resume it. From version 7.
+        BotPaused = "botPaused",
+        /// The bot stopped with steps undone, and asked for nothing in a request. It may have asked in
+        /// its message: the owner answers in the conversation, and the task goes on. From version 7.
+        StepsLeft = "stepsLeft",
     }
 );
 
@@ -455,6 +486,44 @@ pub struct UpdateChanged {
     pub update: Box<Update>,
 }
 
+/// A task began, or anything it holds changed. Holds the whole task, and replaces the one the client has
+/// with that `taskId`. One the client does not hold is new, or of a page it did not read: never an event it lost.
+///
+/// When the owner removes a bot, or takes it out of a channel, this ends each task it had open there, as `cancelled`, before
+/// `botRemoved` or `channelChanged`. When they remove a channel its tasks go with it, with no event of
+/// their own: the client drops them at `channelRemoved`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskChanged {
+    pub task: Box<Task>,
+}
+
+/// A routine was created, or anything it holds changed but its `lastRun` and `openRun` alone. Holds the whole routine, and
+/// replaces the one the client has with that `routineId`. One the client does not hold is new, or of a page
+/// it did not read: never an event it lost.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineChanged {
+    pub routine: Box<Routine>,
+}
+
+/// A routine was removed, with its history: by the owner, or because its bot was, before the `botRemoved`. The
+/// messages it wrote and their tasks stay, and one that did not end goes on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineRemoved {
+    pub routine_id: RoutineId,
+}
+
+/// A run came due, went on, or ended, or it did not happen. Holds the whole run, and replaces the one the
+/// client has with that `runId`. A client that holds the routine also keeps its `lastRun` and its `openRun` from
+/// here, by the rule on [`Routine`](crate::Routine). One of a routine the client does not hold it ignores.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineRunChanged {
+    pub run: Box<RoutineRun>,
+}
+
 impl EventEnvelope {
     /// Reads an event from its text, as a client reads one: the scan in `frame.rs`, then the types.
     pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
@@ -504,6 +573,10 @@ impl<'de> Deserialize<'de> for Event {
             "spacesChanged" => Self::SpacesChanged(member.known()?),
             "computerChanged" => Self::ComputerChanged(member.known()?),
             "updateChanged" => Self::UpdateChanged(member.known()?),
+            "taskChanged" => Self::TaskChanged(member.known()?),
+            "routineChanged" => Self::RoutineChanged(member.known()?),
+            "routineRemoved" => Self::RoutineRemoved(member.known()?),
+            "routineRunChanged" => Self::RoutineRunChanged(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_EVENT)?),
         })
     }
@@ -515,6 +588,7 @@ impl<'de> Deserialize<'de> for Author {
         Ok(match member.kind.as_str() {
             "person" => Self::Person(member.known()?),
             "bot" => Self::Bot(member.known()?),
+            "routine" => Self::Routine(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_AUTHOR)?),
         })
     }

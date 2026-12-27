@@ -3,6 +3,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 
 import '../text/address.dart';
 import '../text/names.dart';
+import '../words/tasks_pt_br.dart';
 import '../words/words.dart';
 
 /// The client, with every name and label the service or a bot chose cleaned for display. The client
@@ -53,6 +54,13 @@ final class Shown implements Listenable {
   final _folders = _Each<Space>((space) => Space(spaceId: space.spaceId, name: displayName(space.name)));
   final _faces = _Each<BotFace>(_face);
   final _notices = _Each<RemovedBotNotice>(_notice);
+  final _tasks = _Each<Task>(_task);
+  late final _heldTasks = _Each<HeldTasks>(
+    (held) => held.copyWith(
+      byId: held.byId.map((id, task) => MapEntry(id, _tasks.one(task))),
+      faded: held.faded.map((id, task) => MapEntry(id, _tasks.one(task))),
+    ),
+  );
 
   ClientState _display(ClientState raw) => raw.copyWith(
     space: (raw.space == null ? null : _spaces.one(raw.space!),),
@@ -63,6 +71,7 @@ final class Shown implements Listenable {
     removed: _out.all(raw.removed),
     removedBots: (raw.removedBots == null ? null : _removed.all(raw.removedBots!),),
     removedNotices: _notices.all(raw.removedNotices),
+    tasks: _heldTasks.one(raw.tasks),
     faces: raw.faces.map((botId, face) => MapEntry(botId, _faces.one(face))),
   );
 }
@@ -148,4 +157,21 @@ RemovedDevice _removedDevice(RemovedDevice device) => RemovedDevice(
   name: _name(device.name, t.devices.unnamed),
   letIn: device.letIn,
   looked: device.looked,
+);
+
+/// Its title and its steps are the bot's own words. What the owner asked for stays as they wrote it.
+Task _task(Task task) => Task(
+  taskId: task.taskId,
+  botId: task.botId,
+  channelId: task.channelId,
+  messageId: task.messageId,
+  origin: task.origin,
+  title: _name(task.title, taskWords.untitled),
+  state: task.state,
+  steps: [for (final step in task.steps) TaskStep(text: _name(step.text, taskWords.unnamedStep), doneAt: step.doneAt)],
+  attempt: task.attempt,
+  createdAt: task.createdAt,
+  since: task.since,
+  resumedAt: task.resumedAt,
+  outcome: task.outcome,
 );

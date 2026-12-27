@@ -32,12 +32,12 @@ const PLANS = [
       { text: (body) => `REHEARSAL-3: I asked, and I was told: ${lastResult(body)}` },
     ],
   },
-  { word: "ten paragraphs", steps: [{ text: "REHEARSAL-4: that was the tenth.", slow: 10 }] },
+  { word: "ten paragraphs", steps: [{ text: "REHEARSAL-4: that was the tenth.", slow: 10, every: 2000 }] },
   { word: "second message", steps: [{ text: "REHEARSAL-5: this is the second one." }] },
   { word: "long story", steps: [{ text: "REHEARSAL-6: the end of the story.", slow: 60 }] },
   // Only an update ends the first try. T3 Code goes on by itself with what was cut. That try is short, and held until
   // the owner sees the bot at work again: a turn that is over before the service reads again is told as no news.
-  { word: "story with no end", steps: [{ text: "REHEARSAL-9: the end, after all.", slow: 5000, once: true }] },
+  { word: "story with no end", steps: [{ text: "REHEARSAL-9: the end, after all.", slow: 5000, every: 2000, once: true }] },
   { word: "still there", steps: [{ text: (body) => `REHEARSAL-7: still here. ${memory(body)}` }] },
   {
     word: "allowed.txt",
@@ -102,7 +102,7 @@ async function answer(body, response) {
     // T3 Code passes an answer on a paragraph at a time.
     for (let part = 1; part <= slow && !response.destroyed; part++) {
       write("content_block_delta", { index: 0, delta: { type: "text_delta", text: `Part ${part} of ${step.slow}.\n\n` } });
-      await wait(500);
+      await wait(step.every ?? 500);
     }
     while (again && step.once && !existsSync(letsGo) && !response.destroyed) {
       write("ping", {});

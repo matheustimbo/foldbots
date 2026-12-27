@@ -8,6 +8,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 import '../routes/route.dart';
 import '../routes/router.dart';
 import '../screens/home/home_list.dart';
+import '../screens/table.dart' show ListPlace;
 import '../store/groups.dart';
 import '../store/select.dart';
 import '../text/names.dart';
@@ -43,8 +44,12 @@ enum PlaceName {
     settings => t.places.settings,
   };
 
-  /// Those this version has. The others say that they do not exist yet.
-  bool get exists => this == bots || this == settings;
+  /// Those that this version and the service have. The others say that they do not exist yet.
+  bool existsIn(ClientState state) => switch (this) {
+    bots || settings => true,
+    tasks => hasTasks(state),
+    routines || library => false,
+  };
 }
 
 /// The places of the app, and the bots that the owner pinned: what the drawer has.
@@ -95,7 +100,12 @@ class _PlacesState extends State<Places> with SingleTickerProviderStateMixin {
     final router = RouterScope.of(context);
     final beside = context.shellWidth.beside;
     final menu = MenuLayer.of(context);
-    final here = router.value.isSettings ? PlaceName.settings : PlaceName.bots;
+    final here = switch (ListPlace.of(router.value)) {
+      ListPlace.bots => PlaceName.bots,
+      ListPlace.settings => PlaceName.settings,
+      ListPlace.tasks => PlaceName.tasks,
+    };
+    final shown = ClientScope.of(context);
     void press(PlaceName place) {
       menu.close();
       switch (place) {
@@ -103,6 +113,8 @@ class _PlacesState extends State<Places> with SingleTickerProviderStateMixin {
           router.toBots(beside: beside);
         case PlaceName.settings:
           router.toSettings(beside: beside);
+        case PlaceName.tasks when place.existsIn(shown.state):
+          router.toTasks(beside: beside);
         case _:
           sayMissing(context, place.word);
       }
@@ -137,19 +149,22 @@ class _PlacesState extends State<Places> with SingleTickerProviderStateMixin {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     for (final place in PlaceName.values)
-                      _DrawerRow(
-                        lit: place == here,
-                        onLit: _light,
-                        dim: !place.exists,
-                        selected: place == here,
-                        waits: place == PlaceName.bots,
-                        name: place.word,
-                        onPress: () => press(place),
-                        face: PicIcon(place.pic, size: 20, stroke: 1.75, color: place.exists ? color.text : color.hint),
-                        gap: 13,
-                        child: Text(
-                          place.word,
-                          style: TextStyles.place.copyWith(color: place.exists ? color.text : color.hint),
+                      Select(
+                        place.existsIn,
+                        builder: (context, exists, _) => _DrawerRow(
+                          lit: place == here,
+                          onLit: _light,
+                          dim: !exists,
+                          selected: place == here,
+                          waits: place == PlaceName.bots,
+                          name: place.word,
+                          onPress: () => press(place),
+                          face: PicIcon(place.pic, size: 20, stroke: 1.75, color: exists ? color.text : color.hint),
+                          gap: 13,
+                          child: Text(
+                            place.word,
+                            style: TextStyles.place.copyWith(color: exists ? color.text : color.hint),
+                          ),
                         ),
                       ),
                   ],

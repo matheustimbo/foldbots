@@ -16,7 +16,7 @@ use crate::support;
 use central::computer::State;
 use central::engine::{Asked, Ended, Refused, Report};
 use central::updater::OrderAnswer;
-use central::{Limits, SERVED_VERSION, Seed, SeedChannel, Timing};
+use central::{Limits, SERVED_VERSION, Seed, SeedChannel, Timing, UPDATES_VERSION};
 use client_contract::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1650,7 +1650,7 @@ async fn play(path: &Path, has_updater: bool) -> (Value, Value) {
         .collect();
     let steps = recorded["steps"].as_array().expect("steps");
     // The recording is of a service that speaks the contract's own version. This one says at each
-    // `hello` that it speaks the one before.
+    // `hello` that it speaks an older one, and which one goes by whether there is an updater.
     let (versions, others): (Differences, Differences) = run
         .differ
         .into_iter()
@@ -1660,8 +1660,12 @@ async fn play(path: &Path, has_updater: bool) -> (Value, Value) {
         .filter(|step| step["envelope"]["command"]["type"] == "hello")
         .count();
     let told: Vec<Value> = versions.into_iter().map(|(_, told)| told).collect();
-    let hellos = if has_updater { 0 } else { hellos };
-    assert_eq!(told, vec![json!(SERVED_VERSION); hellos], "{name}: hello");
+    let speaks = if has_updater {
+        UPDATES_VERSION
+    } else {
+        SERVED_VERSION
+    };
+    assert_eq!(told, vec![json!(speaks); hellos], "{name}: hello");
     // The recorded service has an outside address, which this one does not have yet.
     let (outside, others): (Differences, Differences) = others
         .into_iter()
@@ -1869,6 +1873,8 @@ async fn every_recorded_command_of_every_version_gets_exactly_one_reply() {
         "golden/v4",
         "golden/v5",
         "golden/v6",
+        "golden/v7",
+        "golden/v8",
     ] {
         for path in files(version) {
             if !stem(&path).starts_with("cmd_") {

@@ -14,6 +14,8 @@ import {
   DeviceLinkId,
   MessageId,
   PersonId,
+  RoutineId,
+  TaskId,
   Timestamp,
   decodeCommandEnvelope,
   decodeServiceFrame,
@@ -34,6 +36,15 @@ import { describe, expect, it } from "vitest";
 import { noteLink, noteMade, recorded, recordedNames, sequences } from "../../mock/sequences.ts";
 import { aftermath } from "./devices.ts";
 import { ENDED_HELD, MESSAGES_HELD, disconnected, endedBefore, endedLines, initialState, linkTimeOver, newcomers, received, refused, sent, shownHistory, shutOut, type ClientState, type LinkEnding } from "./model.ts";
+
+const ofTasks = import.meta.glob<string>("../../../../crates/client-contract/golden/v7/*_task*.json", { query: "?raw", import: "default", eager: true });
+const ofRoutines = import.meta.glob<string>("../../../../crates/client-contract/golden/v8/*_{routine,run}*.json", { query: "?raw", import: "default", eager: true });
+/** The recorded frames whose names start so: those of tasks are of version 7, those of routines of version 8. */
+const frames = (prefix: string, of = ofTasks): [name: string, text: string][] =>
+  Object.entries(of).flatMap(([path, text]) => {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    return name.startsWith(prefix) ? [[name, text] satisfies [string, string]] : [];
+  });
 
 const outcome = (reply: Reply): string =>
   reply.type === "commandAccepted" ? (reply.alreadyApplied ? "alreadyApplied" : "accepted") : reply.type === "commandRejected" ? `rejected ${encodeCommandRejection(reply.reason)}` : "answered";
@@ -150,6 +161,61 @@ describe("events", () => {
     const unknown = event(before, { type: "$unknown", raw: { type: "botWaved" } });
     expect(unknown).toEqual({ ...before, position: 11n });
     expect(event(before, { type: "messageDelta", messageId: MessageId("m-1"), delta: "?" })).toEqual({ ...before, position: 11n });
+  });
+
+  it("changes nothing but the position for a task, whatever it holds", () => {
+    const before = page(live(), [message("m-1")]);
+    const tasks = frames("evt_task_changed");
+    expect(tasks.map(([name]) => name)).toContain("evt_task_changed_unknown.json");
+    for (const [name, text] of tasks) {
+      const frame = decodeServiceFrame(text);
+      if (!("event" in frame)) throw new Error(`${name} is no event`);
+      expect(frame.event.type).toBe("taskChanged");
+      expect(event(before, frame.event), name).toEqual({ ...before, position: 11n });
+    }
+  });
+
+  it("holds nothing of a read of tasks, which is answered", () => {
+    const before = page(live(), [message("m-1")]);
+    for (const [name, text] of [...frames("rpl_tasks_read"), ...frames("rpl_task_read")]) {
+      const frame = decodeServiceFrame(text);
+      if (!("reply" in frame)) throw new Error(`${name} is no reply`);
+      const asked: Command = frame.reply.type === "taskRead" ? { type: "readTask", taskId: TaskId("t-1") } : { type: "readTasks", ended: false };
+      expect(ask(before, asked, frame.reply), name).toEqual(before);
+    }
+  });
+
+  it("changes nothing but the position for a routine and its runs, whatever they hold", () => {
+    const before = page(live(), [message("m-1")]);
+    const told = [...frames("evt_routine", ofRoutines), ...frames("evt_run", ofRoutines)];
+    const kinds = new Set<string>();
+    for (const [name, text] of told) {
+      const frame = decodeServiceFrame(text);
+      if (!("event" in frame)) throw new Error(`${name} is no event`);
+      kinds.add(frame.event.type);
+      expect(event(before, frame.event), name).toEqual({ ...before, position: 11n });
+    }
+    expect([...kinds].sort()).toEqual(["routineChanged", "routineRemoved", "routineRunChanged"]);
+  });
+
+  it("holds nothing of what a command on routines answers", () => {
+    const before = page(live(), [message("m-1")]);
+    const routineId = RoutineId("r-1");
+    const kinds = new Set<string>();
+    for (const [name, text] of frames("rpl_routine", ofRoutines)) {
+      const frame = decodeServiceFrame(text);
+      if (!("reply" in frame)) throw new Error(`${name} is no reply`);
+      const { reply } = frame;
+      kinds.add(reply.type);
+      const asked: Command =
+        reply.type === "routinesRead"
+          ? { type: "readRoutines" }
+          : reply.type === "routineRunsRead"
+            ? { type: "readRoutineRuns", routineId }
+            : { type: "createRoutine", plan: { name: "Resumo", text: "Resuma.", botId: BENTO, channelId: DM, schedule: { kind: "$unknown", raw: { kind: "monthly" } } } };
+      expect(ask(before, asked, reply), name).toEqual(before);
+    }
+    expect([...kinds].sort()).toEqual(["routineCreated", "routineRunsRead", "routinesRead"]);
   });
 
   it("owes the state for a bot, a channel or a request it should hold and does not", () => {

@@ -19,7 +19,7 @@ if [[ ${FOLDBOTS_WEB_BUILD+x} ]]; then
     exit 1
   fi
   command -v dart >/dev/null || {
-    echo "FOLDBOTS_WEB_BUILD requires dart on PATH. Run: mise exec dart@3.14.0 -- scripts/app-central.sh" >&2
+    echo "FOLDBOTS_WEB_BUILD requires dart on PATH. Run: mise exec dart@3.14.0 node@26.13.1 pnpm@12.21.0 -- scripts/app-central.sh" >&2
     exit 1
   }
   web_build="$(cd "$FOLDBOTS_WEB_BUILD" && pwd -P)"
@@ -36,6 +36,18 @@ else
   source tool/flutter.sh
   cd "$root"
   web_build="${root}/apps/app/build/web"
+fi
+
+# The page that the owner's test had before this one: a browser goes from one to the other in a test. It goes when
+# apps/web does.
+if [[ -z "${FOLDBOTS_REACT_BUILD:-}" ]]; then
+  command -v pnpm >/dev/null || {
+    echo "this needs node and pnpm for the React page. Run it with: mise run app-central" >&2
+    exit 1
+  }
+  pnpm install --frozen-lockfile
+  env -u VITE_FOLDBOTS_SERVICE_URL pnpm --filter @foldbots/web build
+  FOLDBOTS_REACT_BUILD="${root}/apps/web/dist"
 fi
 
 cargo build -q -p central --bin foldbots-central
@@ -71,7 +83,7 @@ cd packages/foldbots_client
 dart pub get
 # In the background, so `wait` returns as soon as a signal arrives and the trap runs at once.
 TMPDIR="$LAB" FOLDBOTS_LAB="$LAB" FOLDBOTS_CENTRAL_BIN="${target}/debug/foldbots-central" \
-  FOLDBOTS_WEB_BUILD="$web_build" dart test central/web_app_test.dart "$@" &
+  FOLDBOTS_WEB_BUILD="$web_build" FOLDBOTS_REACT_BUILD="$FOLDBOTS_REACT_BUILD" dart test central/web_app_test.dart "$@" &
 tests=$!
 status=0
 wait "$tests" || status=$?

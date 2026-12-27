@@ -11,8 +11,8 @@ To port a screen, read this page and the React screen.
 | Command | What it does |
 |---|---|
 | `mise run app-check` | Format, lints with no warning, the generated tokens, every test. One runs in Chrome or Chromium. The test files share a few isolates, to be compiled fewer times; `CI=1` gives each its own, as CI does |
-| `mise run app-web` | The release web build, its compressed files and its size budget |
-| `mise run app-central` | The web build served by the real `crates/central`, in Chrome or Chromium: pairing, a conversation, a request, a removed device, and a newer version |
+| `mise run app-web` | The release web build, with the fonts for every other alphabet, its compressed files and its size budget. `scripts/first-bot.sh` builds the page of the owner's test in the same way, with a Flutter that mise brings |
+| `mise run app-central` | The web build served by the real `crates/central`, in Chrome or Chromium: pairing, a conversation, a request, a removed device, a newer version, and a browser that came in by the React page |
 | `mise run app-tokens` | Writes `lib/theme/tokens.g.dart` anew after a change in `design/` |
 | `flutter run -t test/demo/main.dart` | The app with made-up bots. `--dart-define=scene=many` has 500 of them |
 | `tool/pair_loop.sh <program>` | A desktop build of `test/demo/pair_loop.dart`: comes in by a link, opens again, is removed, has nothing left |
@@ -216,7 +216,7 @@ shows the page above it. The shell applies it, so a page is built only when it c
 ### What goes on above the pages
 
 A page is gone when the owner leaves it. What still has to happen then goes in the watch of its folder
-(`ChannelWatch`, `BotWatch`, `NotMineWatch`, `TalkWatch`, `LinkWatch`), which `shell/over_pages.dart` puts around the
+(`ChannelWatch`, `BotWatch`, `NotMineWatch`, `TalkWatch`, `LinkWatch`, `TaskWatch`), which `shell/over_pages.dart` puts around the
 shell once and for as long as the space is open. A watch listens to the client and the router, and builds only its
 child. On the web a page is fetched late, and the owner may leave before it is there: what has to be ended when they do
 is ended by the watch, unless the page itself is what began it.
@@ -227,6 +227,26 @@ the page's folder and ask for it with `PageMemory.of(context).one(MyClass.new)`.
 
 `NoticesStrip` is the strip of what another device did. The list has it, and a conversation that has the whole screen
 puts it over itself. The shell reads it aloud.
+
+## Tasks
+
+The React app has no tasks. Their pages follow a drawing of their own, and their words are in `words/tasks_pt_br.dart`.
+A service that does not offer the ability `tasks` shows none of it: no route, no strip, no line and no row.
+
+- `screens/tasks/` has the list (`#/tarefas`), one task (`#/tarefas/<id>`) and `TaskCancel`, which asks before it
+  cancels. `TaskLook` in `task_facts.dart` is the one place that reads a state, a reason or an outcome. One that this
+  build does not know says only that the task is stopped, or that it ended.
+- `TaskStrip` is over the field of a conversation. `strip_rows.dart` says what it shows: one task, with its steps, or a
+  `StripRow` for each thing that goes on. A `StripRow` names no task, so something else that a bot goes on with gets a
+  row there too.
+  The field comes first: the strip has the room that the header, the notes and the field leave, closes with less than a
+  row of it, and is not there when its own line does not fit.
+- "Perguntar o que houve" writes in the field and sends nothing. In a channel it chooses that bot in the line of who
+  answers. It leaves an answer that the owner writes to a request as it is.
+- A step is drawn by its own `doneAt`, never by how the task ended.
+- `TalkMemory.asks` is a text that another page has the owner ask. The conversation puts it in its field and does not
+  send it.
+- `scene=tasks` and `scene=tasks-ended` of `test/demo/main.dart` have every state.
 
 ## How to add a screen
 
@@ -359,8 +379,19 @@ are read and built again.
 
 The bundled fonts have the letters of Latin alphabets. For any other, the emoji included, Flutter's web engine
 asks Google's servers for a font unless it is told otherwise. `web/flutter_bootstrap.js` points it at
-`fallback-fonts/` of the build, which is not there yet, so on the web such a letter shows as a box. The other
-platforms use the fonts of the system.
+`fallback-fonts/` of the build. `tool/web.sh` puts there every font that this Flutter can ask for, from
+`tool/fallback_fonts.txt`: 727 parts of the Noto fonts, 36 MB on the disk. A browser fetches only the parts whose
+letters are on screen, and keeps them. The emoji are ten of the parts, most
+of some 130 KB and the largest of 710.
+
+- **All of them are there, and not a choice.** After ten fonts that do not come, the engine stops looking until the
+  page is loaded again, and then an emoji shows as nothing.
+- The list has the SHA-256 of each. They are downloaded once, into `.cache/fallback-fonts` of the repository, and a
+  font that is not the listed one fails the build. For another Flutter, write the list anew:
+  `cd apps/app && source tool/flutter.sh && node tool/fallback_fonts.mjs --pin`.
+- They are under the SIL Open Font License, which goes with them (`fallback-fonts/OFL.txt`).
+
+The other platforms use the fonts of the system.
 
 ## Budgets
 

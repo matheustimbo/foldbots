@@ -1,0 +1,11 @@
+{
+  "seq": "10",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "authorizationPending",
+    "authorizationId": "auth_1",
+    "taskId": "t_1",
+    "botId": "bot_1",
+    "summary": "Push branch fix/login to origin"
+  }
+}
