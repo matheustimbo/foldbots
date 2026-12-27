@@ -4,6 +4,7 @@ import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
 import 'history.dart';
 import 'status.dart';
+import 'tasks.dart';
 
 /// `outdated`: the service no longer serves this version of the app. Only a new version helps.
 enum ConnectionStatus { connecting, live, offline, outdated }
@@ -733,6 +734,7 @@ final class ClientState {
     this.channelDraft,
     this.channelActs = const {},
     this.update = const HeldUpdate(),
+    this.tasks = const HeldTasks(),
   });
 
   final ConnectionStatus status;
@@ -866,6 +868,9 @@ final class ClientState {
   /// The version of FoldBots that runs, and a newer one.
   final HeldUpdate update;
 
+  /// Those that the service told of. There is none while it does not offer them.
+  final HeldTasks tasks;
+
   ClientState copyWith({
     ConnectionStatus? status,
     (Entry?,)? entry,
@@ -921,6 +926,7 @@ final class ClientState {
     (ChannelDraft?,)? channelDraft,
     Map<ChannelId?, ChannelAct>? channelActs,
     HeldUpdate? update,
+    HeldTasks? tasks,
   }) => ClientState(
     status: status ?? this.status,
     entry: entry == null ? this.entry : entry.$1,
@@ -980,5 +986,6 @@ final class ClientState {
     channelDraft: channelDraft == null ? this.channelDraft : channelDraft.$1,
     channelActs: channelActs ?? this.channelActs,
     update: update ?? this.update,
+    tasks: tasks ?? this.tasks,
   );
 }

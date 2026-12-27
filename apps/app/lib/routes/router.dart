@@ -34,7 +34,11 @@ final class AppRouter extends ChangeNotifier implements ValueListenable<AppRoute
 
   bool get _isFromHere =>
       (_now is EditChannelRoute && _history.cameFrom == FixedRoute.home.hash) ||
+      (_now.isTasks && AppRoute.of(_history.cameFrom ?? '') is TalkRoute) ||
       (_now == FixedRoute.look && _history.cameFrom != null && _history.cameFrom != FixedRoute.settings.hash);
+
+  /// The app came here from the page before, and did not go back to here.
+  bool get isForward => _history.cameFrom == _last?.hash;
 
   /// Where [up] leads.
   AppRoute get above => _isFromHere ? AppRoute.of(_history.cameFrom!) : _now.parent;

@@ -53,7 +53,7 @@ void main() {
     // It explains. It does not answer: what there is to press edits the bot, and opens the channel it is in.
     expect(
       [for (final press in inPanel(find.byType(Press)).evaluate()) texts(tester, find.byWidget(press.widget)).join()],
-      ['Editar Bento', contains('Equipe')],
+      ['Editar Bento', contains('Tarefas'), contains('Equipe')],
     );
   });
 
@@ -78,6 +78,8 @@ void main() {
 
   testWidgets('leads to the channels of the bot, and says who is in one, each with its sign', (tester) async {
     await openTalk(tester, client(request: push()), size: three);
+    await tester.ensureVisible(inPanel(find.textContaining('Equipe')));
+    await tester.pumpAndSettle();
     await tester.tap(inPanel(find.textContaining('Equipe')));
     await tester.pumpAndSettle();
     expect(hears(tester, 'Sobre #Equipe'), isNotNull);
