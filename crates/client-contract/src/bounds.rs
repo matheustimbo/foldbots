@@ -82,7 +82,7 @@ pub const REMOVED_BOT_NOTICES_MAX: usize = 4;
 /// Notices of removed bots in one page. One at its worst weighs less than [`UNKNOWN_REPLY`] with 36, and
 /// this leaves room for what a later version adds to a notice.
 pub const REMOVED_BOT_NOTICES_PAGE_MAX: usize = 20;
-/// Removed bots named beside one page of a channel's history or of its ended requests. More would fit
+/// Removed bots named beside one page of a channel's history, of its ended requests, or of tasks. More would fit
 /// with a full page of history at its worst, 9 of them. This leaves room for a small field that a later
 /// version adds to each message.
 pub const PAGE_REMOVED_BOTS_MAX: usize = 4;

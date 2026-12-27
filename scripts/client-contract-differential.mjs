@@ -201,7 +201,7 @@ const MAY_BE_ABSENT = [
   /^(botChanged\.bot|stateRead\.bots\[\])\.(job|spaceId|paused|madeInFile|trouble|folderNotice)$/,
   /^(botRemoved\.bot|(removedBotsRead|stateRead)\.removedBots\[\])\.(job|folderNotice)$/,
   /^(removedBotNoticesRead\.notices|stateRead\.removedBotNotices)\[\]\.bot\.job$/,
-  /^(messagesRead|endedRequestsRead)\.removedBots(\[\]\.job)?$/,
+  /^(messagesRead|endedRequestsRead|tasksRead|taskRead)\.removedBots(\[\]\.job)?$/,
   /^endedRequestsRead\.requests\[\]\.request\.(kind|place)$/,
   /^(channelChanged\.channel|stateRead\.channels\[\])\.spaceId$/,
   /^stateRead\.(spaceFull|spaces|removedBots|olderRemovedBots|removedBotNotices|olderRemovedBotNotices|hadBots|computer|abilities|update)$/,
@@ -210,7 +210,7 @@ const MAY_BE_ABSENT = [
   /^foldersRead\.folders\[\]\.botId$/,
   /^(updateChanged|stateRead)\.update\.(run|look|offer|last|left|offer\.needsComputer|last\.problem|left\.by|(run|last\.run|left\.run)\.by)$/,
   /^readTasks\.(botId|before)$/,
-  /^(taskChanged\.task|taskRead\.task|tasksRead\.tasks\[\])\.(resumedAt|outcome|steps\[\]\.doneAt)$/,
+  /^(taskChanged\.task|taskRead\.task|tasksRead\.tasks\[\])\.(resumedAt|outcome|outcome\.saidWhy|steps\[\]\.doneAt)$/,
 ];
 const golden = path.join(import.meta.dirname, "../crates/client-contract/golden");
 const framesOf = (version) => fs.readdirSync(path.join(golden, version)).filter((f) => /^(cmd|evt|rpl)_/.test(f));

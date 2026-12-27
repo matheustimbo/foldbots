@@ -5023,10 +5023,14 @@ export interface Task {
   readonly state: TaskState;
   /**
    * In the order the bot gave them. The list can change whole while the task has not ended. Empty when the bot gave
-   * none. The step the bot is at is the first without a `doneAt`.
+   * none. The step the bot is at is the first without a `doneAt`. A client draws each step by its own `doneAt`,
+   * never by the `outcome`: a task can be done with steps left.
    */
   readonly steps: readonly TaskStep[];
-  /** Which try this is, from 1. It grows when the service has the bot go on after its work failed or was cut. */
+  /**
+   * Which try this is, from 1. It grows when the service has the bot go on after its work failed or was cut,
+   * and not for a wait on the usage limit or on the computer.
+   */
   readonly attempt: number;
   /** When the message that began it was sent. */
   readonly createdAt: Timestamp;
@@ -5172,7 +5176,10 @@ export function encodeTaskOutcome(v: TaskOutcome): Record<string, unknown> {
       return v.raw;
   }
 }
-/** The bot finished its work, and left no step undone. */
+/**
+ * The bot finished its work. A task that came from a message left no step undone. One of another
+ * origin may have, because nobody is there to go on with it.
+ */
 export interface TaskOutcomeDone {
   readonly how: "done";
 }
@@ -5192,24 +5199,32 @@ export function encodeTaskOutcomeDone(_v: TaskOutcomeDone): Record<string, unkno
 export interface FailedTask {
   readonly how: "failed";
   readonly why: TaskFailure;
+  /**
+   * Whether the bot wrote a message in the try that failed, so that a client can send the owner to it.
+   * Absent when that is not known, and a client then promises no message.
+   */
+  readonly saidWhy?: boolean;
 }
 export function decodeFailedTask(j: unknown, at = "$"): FailedTask {
   const o = obj(j, at);
   if (tagOf(o, "how", at) !== "failed") fail(`${at}.how`, "expected failed");
+  const $saidWhy = own(o, "saidWhy");
   return {
     how: "failed",
     why: decodeTaskFailure(need(o, "why", at), `${at}.why`),
+    ...($saidWhy === undefined || $saidWhy === null ? {} : { saidWhy: bool($saidWhy, `${at}.saidWhy`) }),
   };
 }
 export function encodeFailedTask(v: FailedTask): Record<string, unknown> {
   return {
     how: "failed",
     why: encodeTaskFailure(v.why),
+    ...(v.saidWhy === undefined ? {} : { saidWhy: v.saidWhy }),
   };
 }
 /**
- * The owner cancelled it, or removed the bot, or took it out of the channel. What was done in
- * the bot's folder until then stays.
+ * The owner cancelled it, or removed the bot, or took it out of the channel, or stopped the work in
+ * the engine's own app. What was done in the bot's folder until then stays.
  */
 export interface TaskOutcomeCancelled {
   readonly how: "cancelled";
@@ -6082,15 +6097,23 @@ export interface TasksRead {
   readonly tasks: readonly Task[];
   /** There are more before the first one here. A page that says so is not empty. */
   readonly hasOlder: boolean;
+  /**
+   * Each removed bot that has a task of this page, once, so that the task keeps a name and a face. A page
+   * has tasks of no more of them than this holds: the service ends it sooner, with fewer tasks and
+   * `hasOlder`. Absent when there is none.
+   */
+  readonly removedBots?: readonly BotFace[];
 }
 export function decodeTasksRead(j: unknown, at = "$"): TasksRead {
   const o = obj(j, at);
   if (tagOf(o, "type", at) !== "tasksRead") fail(`${at}.type`, "expected tasksRead");
+  const $removedBots = own(o, "removedBots");
   return {
     type: "tasksRead",
     position: u64(need(o, "position", at), `${at}.position`),
     tasks: arr(need(o, "tasks", at), `${at}.tasks`, 10).map((x0, i0) => decodeTask(x0, `${at}.tasks[${i0}]`)),
     hasOlder: bool(need(o, "hasOlder", at), `${at}.hasOlder`),
+    ...($removedBots === undefined || $removedBots === null ? {} : { removedBots: arr($removedBots, `${at}.removedBots`, 4).map((x0, i0) => decodeBotFace(x0, `${at}.removedBots[${i0}]`)) }),
   };
 }
 export function encodeTasksRead(v: TasksRead): Record<string, unknown> {
@@ -6099,6 +6122,7 @@ export function encodeTasksRead(v: TasksRead): Record<string, unknown> {
     position: v.position.toString(),
     tasks: v.tasks.map((x0) => encodeTask(x0)),
     hasOlder: v.hasOlder,
+    ...(v.removedBots === undefined ? {} : { removedBots: v.removedBots.map((x0) => encodeBotFace(x0)) }),
   };
 }
 /** One task, in answer to `readTask`, as it is at `position`. `taskChanged` applies on top. */
@@ -6112,15 +6136,19 @@ export interface TaskRead {
    * that message.
    */
   readonly request: string;
+  /** The bot of the task, when it was removed, as in [`TasksRead`]. Absent when it was not. */
+  readonly removedBots?: readonly BotFace[];
 }
 export function decodeTaskRead(j: unknown, at = "$"): TaskRead {
   const o = obj(j, at);
   if (tagOf(o, "type", at) !== "taskRead") fail(`${at}.type`, "expected taskRead");
+  const $removedBots = own(o, "removedBots");
   return {
     type: "taskRead",
     position: u64(need(o, "position", at), `${at}.position`),
     task: decodeTask(need(o, "task", at), `${at}.task`),
     request: text(need(o, "request", at), `${at}.request`, 16384),
+    ...($removedBots === undefined || $removedBots === null ? {} : { removedBots: arr($removedBots, `${at}.removedBots`, 4).map((x0, i0) => decodeBotFace(x0, `${at}.removedBots[${i0}]`)) }),
   };
 }
 export function encodeTaskRead(v: TaskRead): Record<string, unknown> {
@@ -6129,6 +6157,7 @@ export function encodeTaskRead(v: TaskRead): Record<string, unknown> {
     position: v.position.toString(),
     task: encodeTask(v.task),
     request: v.request,
+    ...(v.removedBots === undefined ? {} : { removedBots: v.removedBots.map((x0) => encodeBotFace(x0)) }),
   };
 }
 
