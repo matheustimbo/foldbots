@@ -11,8 +11,12 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 # shellcheck source=scripts/leftovers.sh
 source scripts/leftovers.sh
+# shellcheck source=scripts/turn.sh
+source scripts/turn.sh
 
 node="$(command -v node)" || { echo "this needs node. Run it with: mise run first-bot-check" >&2; exit 1; }
+# All of it takes a turn among the heavy suites of this computer. Named tests are a quick look, and take none.
+[ "$#" -gt 0 ] || take_turn first-bot-check
 # Short, so that a case has room for the socket of a bot made in the app.
 LAB="$(mktemp -d /var/tmp/foldbots-check.XXXXXX)"
 guard first-bot-check
