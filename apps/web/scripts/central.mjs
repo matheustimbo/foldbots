@@ -408,6 +408,12 @@ const refusable = (page) => (mayBeRefused.add(page), page);
 /** The connections a page tried, as far as the browser told of them. */
 const triedBy = (page) => traffic.get(page).tried;
 const sentBy = async (page, type) => (await framesOf(page)).sent.map((f) => f.command).filter((c) => c.type === type);
+/** The texts the page posted and has no answer about. */
+const unanswered = async (page) => {
+  const { sent, received } = await framesOf(page);
+  const answered = new Set(received.map(({ commandId }) => commandId));
+  return sent.filter(({ command, commandId }) => command.type === "postMessage" && !answered.has(commandId)).map(({ command }) => command.text);
+};
 const welcomes = async (page) => (await framesOf(page)).received.flatMap(({ reply }) => (reply?.type === "welcome" ? [reply.clientId] : []));
 const texts = async (page) => (await shown(page)).messages.map(([, text]) => text);
 const times = (list, text) => list.filter((t) => t === text).length;
@@ -941,7 +947,9 @@ const flows = {
     wire.mend();
     await until(async () => assert.deepEqual([await heldTimes("no caminho"), await heldTimes("sem linha")], [1, 1]));
 
-    // The service takes the message, and the page never hears so.
+    // The service takes the message, and the page never hears so. Only once it heard of the ones before: a channel
+    // sends one text at a time, so without their answers this one would not leave the page.
+    await until(async () => assert.deepEqual(await unanswered(page), []));
     wire.loses = "toPage";
     await say(page, "no escuro");
     await until(async () => assert.equal(await heldTimes("no escuro"), 1));
