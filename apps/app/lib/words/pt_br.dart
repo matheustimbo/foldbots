@@ -130,6 +130,13 @@ class Words {
     .needsComputer => 'Essa atualização só pode ser feita no computador.',
     .taskNotFound => 'Essa tarefa não existe mais.',
     .taskEnded => 'Essa tarefa já terminou.',
+    .routineNotFound => 'Essa rotina não existe mais.',
+    .routineChangedMeanwhile => 'Essa rotina mudou em outro aparelho. Veja como ela ficou antes de salvar.',
+    .routineRunOpen => 'Essa rotina já está rodando ou esperando a vez.',
+    .tooManyRoutines => 'Você chegou ao limite de rotinas.',
+    .unknownZone => 'O serviço não conhece esse fuso horário.',
+    .noDays => 'Escolha pelo menos um dia.',
+    .botNotInChannel => 'O bot não está mais nessa conversa.',
   };
   String get refusalUndecodable => 'O serviço não conseguiu ler o que foi enviado.';
   String get refusalUnknownReply => 'O serviço respondeu algo que esta versão não conhece.';

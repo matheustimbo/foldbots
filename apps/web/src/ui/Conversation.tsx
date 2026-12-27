@@ -62,6 +62,8 @@ function writerOf(state: ClientState, { author }: Message): Writer {
       const bot = writerIn(state, author.botId);
       return bot ? { kind: "bot", bot } : { kind: "other", label: t.conversation.unknownBot };
     }
+    // This build shows no routine yet, so it does not name one either.
+    case "routine":
     case "$unknown":
       return { kind: "other", label: t.conversation.unknownAuthor };
   }
