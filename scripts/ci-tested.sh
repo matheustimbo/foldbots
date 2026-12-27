@@ -7,7 +7,7 @@
 # - the commit came from one pull request, whose last commit has the same tree;
 # - that last commit holds main as it was just before, so the merge that the run tested was that tree too;
 # - the pull request was always against main: a run tests the merge with the base it had then;
-# - a run of ci.yml for that pull request's last commit passed, with no job skipped or let fail;
+# - a run of ci.yml for that pull request, against main, on its last commit passed, with no job skipped or let fail;
 # - the push changes nothing that CI keeps between runs or that says how it runs: only a run on main
 #   writes a cache that every pull request reads.
 # Whatever it cannot find out is `false`: CI then runs.
@@ -40,7 +40,9 @@ git merge-base --is-ancestor "$before" "$head" ||
 moved="$(gh api --paginate "repos/${repo}/issues/${number}/timeline?per_page=100" --jq '.[] | select(.event == "base_ref_changed" or .event == "automatic_base_change_succeeded") | .event')"
 [ -z "$moved" ] || answer false "pull request ${number} had another base before"
 
-run="$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?event=pull_request&status=success&head_sha=${head}&per_page=1" --jq '.workflow_runs[0].id // empty')"
+# Two pull requests can have one last commit, and other bases. The run's name says whose it is (ci.yml).
+run="$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?event=pull_request&status=success&head_sha=${head}&per_page=100" \
+  --jq "[.workflow_runs[] | select(.display_title | startswith(\"PR ${number} into main: \")) | .id][0] // empty")"
 [ -n "$run" ] || answer false "no run of pull request ${number} passed on ${head}"
 other="$(gh api "repos/${repo}/actions/runs/${run}/jobs?per_page=100" --jq '[.jobs[] | select(.conclusion != "success") | .name] | join(", ")')"
 [ -z "$other" ] || answer false "run ${run} did not run whole: ${other}"
