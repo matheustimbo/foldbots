@@ -2,12 +2,16 @@ import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldbots_client/testing.dart' show aBot, aChannel, aMessage, aState, sampleTime;
 
 import '../kit.dart';
+import '../screens/tasks/tasks_kit.dart';
+import '../screens/update_kit.dart' show updates;
 
 /// Made-up spaces, by name.
 final Map<String, ClientState Function()> scenes = {
   'ordinary': ordinary,
   'lume': lume,
   'many': many,
+  'tasks': tasks,
+  'tasks-ended': () => tasks(silent: true),
   'none': () => space(const []),
 };
 
@@ -91,34 +95,6 @@ ClientState lume() {
     ])
       aMessage('last-$id', channel: 'talk-$id', bot: id, text: text, sentAt: sampleTime(300)),
   ];
-  BotRequest ask(String id, String prompt, String yes, String no) => BotRequest(
-    requestId: BotRequestId('ask-$id'),
-    botId: BotId(id),
-    channelId: ChannelId('talk-$id'),
-    openedAt: sampleTime(480),
-    machine: 'lume',
-    title: 'Question',
-    summary: ClaimedSummary(prompt),
-    reason: null,
-    detail: Questions(
-      questions: [
-        Question(
-          header: '',
-          prompt: prompt,
-          options: [
-            QuestionOption(label: yes, description: ''),
-            QuestionOption(label: no, description: ''),
-          ],
-          multiple: false,
-          ownWords: false,
-          required_: true,
-        ),
-      ],
-    ),
-    approvals: const [ApprovalKnown.reply],
-    refusals: const [RefusalKnown.dismiss],
-    recommended: null,
-  );
   return aState(
     space: 'Lume',
     bots: bots,
@@ -132,8 +108,8 @@ ClientState lume() {
     ],
     messages: messages,
     requests: [
-      ask('nilo', 'Aplico a correção em search.ts?', 'Aplicar', 'Deixar como está'),
-      ask('pipa', 'O foco volta ao botão?', 'Voltar', 'Deixar'),
+      _ask('nilo', 'Aplico a correção em search.ts?', 'Aplicar', 'Deixar como está'),
+      _ask('pipa', 'O foco volta ao botão?', 'Voltar', 'Deixar'),
     ],
   ).copyWith(
     spaces: const [Space(spaceId: SpaceId('space-1'), name: 'Lume')],
@@ -185,4 +161,102 @@ MessagePreview _from(String name, String text, int minutes) => said(
   text,
   minutes: minutes,
   author: BotAuthor(botId: botNamed(name)),
+);
+
+/// The tasks of the drawing, by today's clock: one of each state, and a channel where three bots have one. [silent]:
+/// that of Vega failed, and it did not say why.
+ClientState tasks({bool silent = false}) {
+  final now = DateTime.now();
+  const entrega = ChannelId('entrega');
+  Message said(String id, int ago, String bot, String text, {ChannelId? channel}) => aMessage(
+    id,
+    channel: (channel ?? talkOf(bot)).value,
+    bot: bot,
+    text: text,
+    sentAt: before(ago, now: now),
+  );
+  Message asked(String id, int ago, String bot, String text, {ChannelId? channel}) => aMessage(
+    id,
+    channel: (channel ?? talkOf(bot)).value,
+    text: text,
+    sentAt: before(ago, now: now),
+  );
+  final suiteNow = silent
+      ? suite(
+          outcome: const FailedTask(why: TaskFailureKnown.botFailed, saidWhy: false),
+          attempt: 3,
+          now: now,
+        )
+      : suite(now: now);
+  Task inEntrega(String bot, String title, List<String> steps, int done, {TaskState? state}) => taskOf(
+    'entrega-$bot',
+    bot,
+    title,
+    steps, //
+    done: done,
+    state: state ?? const TaskStateRunning(),
+    channel: entrega,
+    now: now,
+  );
+  final state = withTasks(
+    [
+      for (final task in drawn(now: now)) task.taskId == suiteNow.taskId ? suiteNow : task,
+      inEntrega(
+        'nilo',
+        'Preservar o limite zero', //
+        ['Reproduzir', 'Corrigir a paginação', 'Corrigir a busca', 'Rodar os testes'],
+        2,
+        state: silent ? waits(SuspendReasonKnown.stepsLeft) : null,
+      ),
+      inEntrega('vega', 'Rodar a suíte web', suiteSteps, 2),
+      inEntrega('iris', 'Revisar o que entrou', ['Ler o diff', 'Conferir os testes'], 1),
+    ],
+    channels: [
+      aChannel('entrega', name: 'entrega', bots: ['nilo', 'vega', 'iris']),
+    ],
+    requests: [_ask('nilo', 'Aplico a correção em search.ts?', 'Aplicar', 'Deixar como está')],
+    messages: [
+      asked('v1', 30, 'vega', requestsOfDrawn['suite']!),
+      said('v2', 29, 'vega', 'Vou rodar tudo e te conto no fim.'),
+      asked('n1', 41, 'nilo', requestsOfDrawn['limite']!),
+      said('n2', 40, 'nilo', 'Encontrei o mesmo caso em `search.ts`. O teste com limite zero falhou lá também.'),
+      asked('i1', 200, 'iris', 'Revise a mudança na busca.'),
+      said('i2', 199, 'iris', 'Vou ler o diff inteiro antes de comentar.'),
+      said('i3', 181, 'iris', 'Revisei. A ordenação agora usa o ID como desempate. Por mim, pode entrar.'),
+      asked('e1', 33, 'vega', 'O que falta para a versão de sexta?', channel: entrega),
+      said('e2', 32, 'vega', 'Falta a suíte web. Doze dos dezoito testes já passaram.', channel: entrega),
+      said('e3', 31, 'nilo', 'A paginação está pronta. A busca espera o seu sim.', channel: entrega),
+      said('e4', 30, 'iris', 'Revisei o que já entrou. Por mim, pode sair.', channel: entrega),
+    ],
+  );
+  return state.copyWith(update: updates['offer']!());
+}
+
+BotRequest _ask(String id, String prompt, String yes, String no) => BotRequest(
+  requestId: BotRequestId('ask-$id'),
+  botId: BotId(id),
+  channelId: ChannelId('talk-$id'),
+  openedAt: sampleTime(480),
+  machine: 'lume',
+  title: 'Question',
+  summary: ClaimedSummary(prompt),
+  reason: null,
+  detail: Questions(
+    questions: [
+      Question(
+        header: '',
+        prompt: prompt,
+        options: [
+          QuestionOption(label: yes, description: ''),
+          QuestionOption(label: no, description: ''),
+        ],
+        multiple: false,
+        ownWords: false,
+        required_: true,
+      ),
+    ],
+  ),
+  approvals: const [ApprovalKnown.reply],
+  refusals: const [RefusalKnown.dismiss],
+  recommended: null,
 );

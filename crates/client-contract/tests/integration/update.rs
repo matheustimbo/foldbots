@@ -78,20 +78,16 @@ fn recorded_commands(version: u32) -> Vec<Value> {
     found
 }
 
-/// The recorded commands of every kind the contract has and version 5 had not. The kinds are the schema's,
-/// so one added to version 6 is held to the rules here with nobody writing it down.
+/// The recorded commands of every kind that version 6 has and version 5 had not.
 fn commands() -> Vec<Value> {
-    let schema = schema();
-    let kinds = schema["$defs"]["Command"]["anyOf"]
-        .as_array()
-        .expect("the kinds of a command");
-    let kinds: BTreeSet<&str> = kinds
+    let recorded = recorded_commands(6);
+    let kinds: BTreeSet<&str> = recorded
         .iter()
-        .filter_map(|kind| kind["properties"]["type"]["const"].as_str())
+        .filter_map(|c| c["type"].as_str().filter(|kind| !kind.starts_with("x-")))
         .collect();
     let before = recorded_commands(5);
     let before: BTreeSet<&str> = before.iter().filter_map(|c| c["type"].as_str()).collect();
-    let mut commands = recorded_commands(6);
+    let mut commands = recorded.clone();
     // One that carries a field no kind has is written back without it.
     commands.retain(|c| {
         let read = command(c).expect("a command");

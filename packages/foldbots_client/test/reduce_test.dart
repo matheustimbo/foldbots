@@ -274,6 +274,24 @@ void main() {
       }
     });
 
+    test('changes nothing but the position for a task that the service does '
+        'not offer, whatever it holds', () {
+      final before = _page(_live(), [_message('m-1')]);
+      final tasks = frames(7, 'evt_task_changed');
+      expect(tasks, contains('evt_task_changed_unknown.json'));
+      for (final MapEntry(key: name, value: text) in tasks.entries) {
+        final frame = ServiceFrame.fromText(text) as EventEnvelope;
+        expect(frame.event, isA<TaskChanged>(), reason: name);
+        final after = _event(before, frame.event);
+        expect(recorded(after), {
+          ...recorded(before),
+          'position': '11',
+        }, reason: name);
+        expect(after.owed, same(before.owed), reason: name);
+        expect(after.tasks, same(before.tasks), reason: name);
+      }
+    });
+
     test('owes the state for a bot, a channel or a request it should hold and '
         'does not', () {
       const ghost = BotId('bot-ghost');

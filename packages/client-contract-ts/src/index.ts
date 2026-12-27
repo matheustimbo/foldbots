@@ -2,7 +2,7 @@
 // Do not edit. Run `mise run client-contract-gen`.
 
 /** The version of the contract this code was generated from. */
-export const CONTRACT_VERSION = 6;
+export const CONTRACT_VERSION = 7;
 /** The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it. */
 export const FRAME_BYTES_MAX = 2097152;
 /** The most levels of objects and arrays one frame nests, the envelope included. */
@@ -339,7 +339,7 @@ export function encodeCommandEnvelope(v: CommandEnvelope): Record<string, unknow
 export type CommandId = string & { readonly __brand: "CommandId" };
 export const CommandId = (value: string): CommandId => value as CommandId;
 
-export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | RemoveDevice | NoticeDevice | CommandMakeDeviceLink | EndDeviceLink | ReadFolders | MakeBot | ReadBotSettings | EditBot | NoticeBots | ReadFolderNotices | PauseBot | ResumeBot | RemoveBot | ReadRemovedBots | ReadRemovedBotNotices | MakeChannel | EditChannel | RemoveChannel | MakeSpace | RenameSpace | RemoveSpace | CommandLookForUpdate | StartUpdate | LeaveUpdate | DismissUpdateNotice | CommandUnknown;
+export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | RemoveDevice | NoticeDevice | CommandMakeDeviceLink | EndDeviceLink | ReadFolders | MakeBot | ReadBotSettings | EditBot | NoticeBots | ReadFolderNotices | PauseBot | ResumeBot | RemoveBot | ReadRemovedBots | ReadRemovedBotNotices | MakeChannel | EditChannel | RemoveChannel | MakeSpace | RenameSpace | RemoveSpace | CommandLookForUpdate | StartUpdate | LeaveUpdate | DismissUpdateNotice | ReadTasks | ReadTask | CancelTask | CommandUnknown;
 /** A kind this build does not know, sent by a newer client. Keeps every field that arrived. */
 export interface CommandUnknown {
   readonly type: "$unknown";
@@ -422,6 +422,12 @@ export function decodeCommand(j: unknown, at = "$"): Command {
       return decodeLeaveUpdate(o, at);
     case "dismissUpdateNotice":
       return decodeDismissUpdateNotice(o, at);
+    case "readTasks":
+      return decodeReadTasks(o, at);
+    case "readTask":
+      return decodeReadTask(o, at);
+    case "cancelTask":
+      return decodeCancelTask(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -502,6 +508,12 @@ export function encodeCommand(v: Command): Record<string, unknown> {
       return encodeLeaveUpdate(v);
     case "dismissUpdateNotice":
       return encodeDismissUpdateNotice(v);
+    case "readTasks":
+      return encodeReadTasks(v);
+    case "readTask":
+      return encodeReadTask(v);
+    case "cancelTask":
+      return encodeCancelTask(v);
     case "$unknown":
       return v.raw;
   }
@@ -1605,6 +1617,97 @@ export function encodeDismissUpdateNotice(v: DismissUpdateNotice): Record<string
     noticeId: v.noticeId,
   };
 }
+/**
+ * Read a page of the [tasks](crate::Task) that did not end, or of those that did. The service answers with
+ * `tasksRead`, at most [`TASKS_PAGE_MAX`](crate::bounds::TASKS_PAGE_MAX) of them.
+ *
+ * Those that did not end come in the order they were created, and those that did in the order they ended. Without
+ * `before`, it is the newest page. With `before`, it holds the ones just before that task, which is
+ * the first of the page the client read last, also when that task has ended since. A task the service does not have
+ * gets `taskNotFound`, and a bot that never was `notFound`. A removed bot keeps its tasks.
+ *
+ * A client holds each task once, by its `taskId`, and `taskChanged` applies on top of the pages, so a
+ * task that ends moves from one list to the other by itself. It orders each list by itself too. It drops
+ * them all at a `stateRead`, reads the newest pages again, and drops a page it asked for before that state.
+ */
+export interface ReadTasks {
+  readonly type: "readTasks";
+  /** Only the tasks of this bot. Absent for those of all. */
+  readonly botId?: BotId;
+  /** Those that ended, or those that did not. */
+  readonly ended: boolean;
+  /** Absent for the newest page. */
+  readonly before?: TaskId;
+}
+export function decodeReadTasks(j: unknown, at = "$"): ReadTasks {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "readTasks") fail(`${at}.type`, "expected readTasks");
+  const $botId = own(o, "botId");
+  const $before = own(o, "before");
+  return {
+    type: "readTasks",
+    ...($botId === undefined || $botId === null ? {} : { botId: (text($botId, `${at}.botId`, 64) as BotId) }),
+    ended: bool(need(o, "ended", at), `${at}.ended`),
+    ...($before === undefined || $before === null ? {} : { before: (text($before, `${at}.before`, 64) as TaskId) }),
+  };
+}
+export function encodeReadTasks(v: ReadTasks): Record<string, unknown> {
+  return {
+    type: "readTasks",
+    ...(v.botId === undefined ? {} : { botId: v.botId }),
+    ended: v.ended,
+    ...(v.before === undefined ? {} : { before: v.before }),
+  };
+}
+/**
+ * Read one [task](crate::Task), with the text of the message that began it. The service answers with
+ * `taskRead`, or `taskNotFound`.
+ */
+export interface ReadTask {
+  readonly type: "readTask";
+  readonly taskId: TaskId;
+}
+export function decodeReadTask(j: unknown, at = "$"): ReadTask {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "readTask") fail(`${at}.type`, "expected readTask");
+  return {
+    type: "readTask",
+    taskId: (text(need(o, "taskId", at), `${at}.taskId`, 64) as TaskId),
+  };
+}
+export function encodeReadTask(v: ReadTask): Record<string, unknown> {
+  return {
+    type: "readTask",
+    taskId: v.taskId,
+  };
+}
+/**
+ * Cancel a [task](crate::Task). What the bot was doing for it stops now, what waited for it is dropped,
+ * and a request it had open ends with `taskCancelled`. What it did in its folder stays. The computer
+ * need not be in reach.
+ *
+ * The service sends `taskChanged`, and answers `commandAccepted`. A task that was cancelled already gets
+ * `commandAccepted` with `alreadyApplied`, one that ended another way `taskEnded`, and one the service
+ * does not have `taskNotFound`.
+ */
+export interface CancelTask {
+  readonly type: "cancelTask";
+  readonly taskId: TaskId;
+}
+export function decodeCancelTask(j: unknown, at = "$"): CancelTask {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "cancelTask") fail(`${at}.type`, "expected cancelTask");
+  return {
+    type: "cancelTask",
+    taskId: (text(need(o, "taskId", at), `${at}.taskId`, 64) as TaskId),
+  };
+}
+export function encodeCancelTask(v: CancelTask): Record<string, unknown> {
+  return {
+    type: "cancelTask",
+    taskId: v.taskId,
+  };
+}
 
 /** A [Channel](crate#glossary). */
 export type ChannelId = string & { readonly __brand: "ChannelId" };
@@ -2361,6 +2464,10 @@ export const UpdateRunId = (value: string): UpdateRunId => value as UpdateRunId;
 export type UpdateNoticeId = string & { readonly __brand: "UpdateNoticeId" };
 export const UpdateNoticeId = (value: string): UpdateNoticeId => value as UpdateNoticeId;
 
+/** A [Task](crate#glossary). */
+export type TaskId = string & { readonly __brand: "TaskId" };
+export const TaskId = (value: string): TaskId => value as TaskId;
+
 /**
  * One frame from the service: an event of the space's history, which has a `seq`, or the reply
  * to a command, which has a `commandId`. A frame with both or neither is refused.
@@ -2433,7 +2540,7 @@ export function encodeEventEnvelope(v: EventEnvelope): Record<string, unknown> {
   };
 }
 
-export type Event = MessageAdded | MessageDelta | TaskStateChanged | AuthorizationPending | MessageCreated | MessageAppended | MessageFinished | MessageFailed | ChannelPreviewChanged | UnreadChanged | BotChanged | BotActivityChanged | BotRequestOpened | BotRequestResolved | AwayDismissed | SpaceFullChanged | DevicesChanged | DeviceLinkEnded | ChannelChanged | ChannelRemoved | BotRemoved | SpacesChanged | ComputerChanged | UpdateChanged | EventUnknown;
+export type Event = MessageAdded | MessageDelta | TaskStateChanged | AuthorizationPending | MessageCreated | MessageAppended | MessageFinished | MessageFailed | ChannelPreviewChanged | UnreadChanged | BotChanged | BotActivityChanged | BotRequestOpened | BotRequestResolved | AwayDismissed | SpaceFullChanged | DevicesChanged | DeviceLinkEnded | ChannelChanged | ChannelRemoved | BotRemoved | SpacesChanged | ComputerChanged | UpdateChanged | TaskChanged | EventUnknown;
 /**
  * A kind this build does not know, sent by a newer service. Keeps every field that arrived.
  * The client ignores it.
@@ -2493,6 +2600,8 @@ export function decodeEvent(j: unknown, at = "$"): Event {
       return decodeComputerChanged(o, at);
     case "updateChanged":
       return decodeUpdateChanged(o, at);
+    case "taskChanged":
+      return decodeTaskChanged(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -2547,6 +2656,8 @@ export function encodeEvent(v: Event): Record<string, unknown> {
       return encodeComputerChanged(v);
     case "updateChanged":
       return encodeUpdateChanged(v);
+    case "taskChanged":
+      return encodeTaskChanged(v);
     case "$unknown":
       return v.raw;
   }
@@ -2629,7 +2740,11 @@ export function encodeMessageDelta(v: MessageDelta): Record<string, unknown> {
     delta: v.delta,
   };
 }
-/** A task moved to another state. */
+/**
+ * A task moved to another state.
+ *
+ * Version 1. No service sends it: from version 7 [`TaskChanged`] says it, with the rest of the task.
+ */
 export interface TaskStateChanged {
   readonly type: "taskStateChanged";
   readonly taskId: TaskId;
@@ -3211,6 +3326,32 @@ export function encodeUpdateChanged(v: UpdateChanged): Record<string, unknown> {
     update: encodeUpdate(v.update),
   };
 }
+/**
+ * A task began, or anything it holds changed. Holds the whole task, and replaces the one the client has
+ * with that `taskId`. One the client does not hold is new, or of a page it did not read: never an event it lost.
+ *
+ * When the owner removes a bot, or takes it out of a channel, this ends each task it had open there, as `cancelled`, before
+ * `botRemoved` or `channelChanged`. When they remove a channel its tasks go with it, with no event of
+ * their own: the client drops them at `channelRemoved`.
+ */
+export interface TaskChanged {
+  readonly type: "taskChanged";
+  readonly task: Task;
+}
+export function decodeTaskChanged(j: unknown, at = "$"): TaskChanged {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "taskChanged") fail(`${at}.type`, "expected taskChanged");
+  return {
+    type: "taskChanged",
+    task: decodeTask(need(o, "task", at), `${at}.task`),
+  };
+}
+export function encodeTaskChanged(v: TaskChanged): Record<string, unknown> {
+  return {
+    type: "taskChanged",
+    task: encodeTask(v.task),
+  };
+}
 
 /** Who wrote a message. */
 export type Author = PersonAuthor | BotAuthor | AuthorUnknown;
@@ -3299,10 +3440,6 @@ export function encodeReaction(v: Reaction): Record<string, unknown> {
   };
 }
 
-/** A [Task](crate#glossary). */
-export type TaskId = string & { readonly __brand: "TaskId" };
-export const TaskId = (value: string): TaskId => value as TaskId;
-
 export type TaskState = TaskStateWaiting | TaskStateRunning | Suspension | TaskStateFinished | TaskStateUnknown;
 /** A state this build does not know. Keeps every field that arrived. */
 export interface TaskStateUnknown {
@@ -3338,6 +3475,7 @@ export function encodeTaskState(v: TaskState): Record<string, unknown> {
       return v.raw;
   }
 }
+/** The bot did not begin it: it is at work elsewhere, or a new try is about to begin. */
 export interface TaskStateWaiting {
   readonly state: "waiting";
 }
@@ -3353,6 +3491,7 @@ export function encodeTaskStateWaiting(_v: TaskStateWaiting): Record<string, unk
     state: "waiting",
   };
 }
+/** The bot is at it. */
 export interface TaskStateRunning {
   readonly state: "running";
 }
@@ -3368,6 +3507,7 @@ export function encodeTaskStateRunning(_v: TaskStateRunning): Record<string, unk
     state: "running",
   };
 }
+/** It cannot go on by itself now, and the reason says what it waits for. */
 export interface Suspension {
   readonly state: "suspended";
   readonly reason: SuspendReason;
@@ -3386,6 +3526,7 @@ export function encodeSuspension(v: Suspension): Record<string, unknown> {
     reason: encodeSuspendReason(v.reason),
   };
 }
+/** It ended, and never changes again. The `outcome` of the [`Task`] says how. */
 export interface TaskStateFinished {
   readonly state: "finished";
 }
@@ -3402,7 +3543,11 @@ export function encodeTaskStateFinished(_v: TaskStateFinished): Record<string, u
   };
 }
 
-export type SuspendReason = "rateLimited" | "awaitingAuthorization" | "serverOffline" | SuspendReasonUnknown;
+/**
+ * What a task waits for. With `awaitingAuthorization` and `stepsLeft` it is the owner's answer. A client
+ * says of one it does not know only that the task is stopped, and not that it waits for the owner.
+ */
+export type SuspendReason = "rateLimited" | "awaitingAuthorization" | "serverOffline" | "botPaused" | "stepsLeft" | SuspendReasonUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface SuspendReasonUnknown {
   readonly raw: string;
@@ -3413,6 +3558,8 @@ export function decodeSuspendReason(j: unknown, at = "$"): SuspendReason {
     case "rateLimited":
     case "awaitingAuthorization":
     case "serverOffline":
+    case "botPaused":
+    case "stepsLeft":
       return s;
     default:
       return { raw: s };
@@ -4850,6 +4997,275 @@ export function encodeUpdateNotice(v: UpdateNotice): Record<string, unknown> {
 }
 
 /**
+ * A [Task](crate#glossary): a request the service holds until it has an end. A message becomes one when
+ * the bot that answers it says the steps it will take.
+ *
+ * It runs in the conversation it came from. What the bot answers, and what it asks, are there, as
+ * for every other message.
+ *
+ * The title and the steps are the bot's own words, and a client shows them as text. That a step is done is the bot's
+ * word too. How the task ended is not: the service knows it by itself.
+ */
+export interface Task {
+  readonly taskId: TaskId;
+  /** The bot that does it, which may have been removed since. */
+  readonly botId: BotId;
+  /** The conversation it runs in. A bot has at most one task there that did not end. */
+  readonly channelId: ChannelId;
+  /** The message that began it. `taskRead` has its text. */
+  readonly messageId: MessageId;
+  readonly origin: TaskOrigin;
+  /**
+   * One line, and not [blank](crate::is_blank), which the service sees to. It can change while the
+   * task has not ended.
+   */
+  readonly title: string;
+  readonly state: TaskState;
+  /**
+   * In the order the bot gave them. The list can change whole while the task has not ended. Empty when the bot gave
+   * none. The step the bot is at is the first without a `doneAt`. A client draws each step by its own `doneAt`,
+   * never by the `outcome`: a task can be done with steps left.
+   */
+  readonly steps: readonly TaskStep[];
+  /**
+   * Which try this is, from 1. It grows when the service has the bot go on after its work failed or was cut,
+   * and not for a wait on the usage limit or on the computer.
+   */
+  readonly attempt: number;
+  /** When the message that began it was sent. */
+  readonly createdAt: Timestamp;
+  /** When it came into its `state`: of one that is `finished`, when it ended. */
+  readonly since: Timestamp;
+  /**
+   * When the bot last went on with it after it was cut. Absent when it never was. The `attempt` need not have
+   * grown: a wait for the computer or for the usage limit is no new try.
+   */
+  readonly resumedAt?: Timestamp;
+  /** How it ended. There when the `state` is `finished`, and absent otherwise. */
+  readonly outcome?: TaskOutcome;
+}
+export function decodeTask(j: unknown, at = "$"): Task {
+  const o = obj(j, at);
+  const $resumedAt = own(o, "resumedAt");
+  const $outcome = own(o, "outcome");
+  return {
+    taskId: (text(need(o, "taskId", at), `${at}.taskId`, 64) as TaskId),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
+    origin: decodeTaskOrigin(need(o, "origin", at), `${at}.origin`),
+    title: text(need(o, "title", at), `${at}.title`, 120),
+    state: decodeTaskState(need(o, "state", at), `${at}.state`),
+    steps: arr(need(o, "steps", at), `${at}.steps`, 12).map((x0, i0) => decodeTaskStep(x0, `${at}.steps[${i0}]`)),
+    attempt: int(need(o, "attempt", at), `${at}.attempt`, 0, 4294967295),
+    createdAt: (shaped(need(o, "createdAt", at), `${at}.createdAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+    since: (shaped(need(o, "since", at), `${at}.since`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+    ...($resumedAt === undefined || $resumedAt === null ? {} : { resumedAt: (shaped($resumedAt, `${at}.resumedAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp) }),
+    ...($outcome === undefined || $outcome === null ? {} : { outcome: decodeTaskOutcome($outcome, `${at}.outcome`) }),
+  };
+}
+export function encodeTask(v: Task): Record<string, unknown> {
+  return {
+    taskId: v.taskId,
+    botId: v.botId,
+    channelId: v.channelId,
+    messageId: v.messageId,
+    origin: encodeTaskOrigin(v.origin),
+    title: v.title,
+    state: encodeTaskState(v.state),
+    steps: v.steps.map((x0) => encodeTaskStep(x0)),
+    attempt: v.attempt,
+    createdAt: v.createdAt,
+    since: v.since,
+    ...(v.resumedAt === undefined ? {} : { resumedAt: v.resumedAt }),
+    ...(v.outcome === undefined ? {} : { outcome: encodeTaskOutcome(v.outcome) }),
+  };
+}
+
+/** What a [`Task`] came from. A client shows one it does not know as a task, and says nothing of where it came from. */
+export type TaskOrigin = TaskOriginMessage | TaskOriginUnknown;
+/** An origin this build does not know. Keeps every field that arrived. */
+export interface TaskOriginUnknown {
+  readonly kind: "$unknown";
+  readonly raw: Readonly<Record<string, unknown>>;
+}
+export function decodeTaskOrigin(j: unknown, at = "$"): TaskOrigin {
+  const o = obj(j, at);
+  switch (tagOf(o, "kind", at)) {
+    case "message":
+      return decodeTaskOriginMessage(o, at);
+    default:
+      return { kind: "$unknown", raw: unknownMember(o, at, 4, 256) };
+  }
+}
+export function encodeTaskOrigin(v: TaskOrigin): Record<string, unknown> {
+  switch (v.kind) {
+    case "message":
+      return encodeTaskOriginMessage(v);
+    case "$unknown":
+      return v.raw;
+  }
+}
+/** A message of the owner's. */
+export interface TaskOriginMessage {
+  readonly kind: "message";
+}
+export function decodeTaskOriginMessage(j: unknown, at = "$"): TaskOriginMessage {
+  const o = obj(j, at);
+  if (tagOf(o, "kind", at) !== "message") fail(`${at}.kind`, "expected message");
+  return {
+    kind: "message",
+  };
+}
+export function encodeTaskOriginMessage(_v: TaskOriginMessage): Record<string, unknown> {
+  return {
+    kind: "message",
+  };
+}
+
+/** One step of a [`Task`], in the bot's own words. */
+export interface TaskStep {
+  readonly text: string;
+  /** When the bot said that it was done. Absent until then. */
+  readonly doneAt?: Timestamp;
+}
+export function decodeTaskStep(j: unknown, at = "$"): TaskStep {
+  const o = obj(j, at);
+  const $doneAt = own(o, "doneAt");
+  return {
+    text: text(need(o, "text", at), `${at}.text`, 120),
+    ...($doneAt === undefined || $doneAt === null ? {} : { doneAt: (shaped($doneAt, `${at}.doneAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp) }),
+  };
+}
+export function encodeTaskStep(v: TaskStep): Record<string, unknown> {
+  return {
+    text: v.text,
+    ...(v.doneAt === undefined ? {} : { doneAt: v.doneAt }),
+  };
+}
+
+/** How a [`Task`] ended. A client says of one it does not know only that the task ended. */
+export type TaskOutcome = TaskOutcomeDone | FailedTask | TaskOutcomeCancelled | TaskOutcomeUnknown;
+/** An outcome this build does not know. Keeps every field that arrived. */
+export interface TaskOutcomeUnknown {
+  readonly how: "$unknown";
+  readonly raw: Readonly<Record<string, unknown>>;
+}
+export function decodeTaskOutcome(j: unknown, at = "$"): TaskOutcome {
+  const o = obj(j, at);
+  switch (tagOf(o, "how", at)) {
+    case "done":
+      return decodeTaskOutcomeDone(o, at);
+    case "failed":
+      return decodeFailedTask(o, at);
+    case "cancelled":
+      return decodeTaskOutcomeCancelled(o, at);
+    default:
+      return { how: "$unknown", raw: unknownMember(o, at, 4, 256) };
+  }
+}
+export function encodeTaskOutcome(v: TaskOutcome): Record<string, unknown> {
+  switch (v.how) {
+    case "done":
+      return encodeTaskOutcomeDone(v);
+    case "failed":
+      return encodeFailedTask(v);
+    case "cancelled":
+      return encodeTaskOutcomeCancelled(v);
+    case "$unknown":
+      return v.raw;
+  }
+}
+/**
+ * The bot finished its work. A task that came from a message left no step undone. One of another
+ * origin may have, because nobody is there to go on with it.
+ */
+export interface TaskOutcomeDone {
+  readonly how: "done";
+}
+export function decodeTaskOutcomeDone(j: unknown, at = "$"): TaskOutcomeDone {
+  const o = obj(j, at);
+  if (tagOf(o, "how", at) !== "done") fail(`${at}.how`, "expected done");
+  return {
+    how: "done",
+  };
+}
+export function encodeTaskOutcomeDone(_v: TaskOutcomeDone): Record<string, unknown> {
+  return {
+    how: "done",
+  };
+}
+/** The service had the bot try as many times as it does, and the last one did not end well either. */
+export interface FailedTask {
+  readonly how: "failed";
+  readonly why: TaskFailure;
+  /**
+   * Whether the bot wrote a message in the try that failed, so that a client can send the owner to it.
+   * Absent when that is not known, and a client then promises no message.
+   */
+  readonly saidWhy?: boolean;
+}
+export function decodeFailedTask(j: unknown, at = "$"): FailedTask {
+  const o = obj(j, at);
+  if (tagOf(o, "how", at) !== "failed") fail(`${at}.how`, "expected failed");
+  const $saidWhy = own(o, "saidWhy");
+  return {
+    how: "failed",
+    why: decodeTaskFailure(need(o, "why", at), `${at}.why`),
+    ...($saidWhy === undefined || $saidWhy === null ? {} : { saidWhy: bool($saidWhy, `${at}.saidWhy`) }),
+  };
+}
+export function encodeFailedTask(v: FailedTask): Record<string, unknown> {
+  return {
+    how: "failed",
+    why: encodeTaskFailure(v.why),
+    ...(v.saidWhy === undefined ? {} : { saidWhy: v.saidWhy }),
+  };
+}
+/**
+ * The owner cancelled it, or removed the bot, or took it out of the channel, or stopped the work in
+ * the engine's own app. What was done in the bot's folder until then stays.
+ */
+export interface TaskOutcomeCancelled {
+  readonly how: "cancelled";
+}
+export function decodeTaskOutcomeCancelled(j: unknown, at = "$"): TaskOutcomeCancelled {
+  const o = obj(j, at);
+  if (tagOf(o, "how", at) !== "cancelled") fail(`${at}.how`, "expected cancelled");
+  return {
+    how: "cancelled",
+  };
+}
+export function encodeTaskOutcomeCancelled(_v: TaskOutcomeCancelled): Record<string, unknown> {
+  return {
+    how: "cancelled",
+  };
+}
+
+/**
+ * What ended the last try of a [`Task`] that failed. A client says of one it does not know only that
+ * the task failed.
+ */
+export type TaskFailure = "botFailed" | "interrupted" | TaskFailureUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface TaskFailureUnknown {
+  readonly raw: string;
+}
+export function decodeTaskFailure(j: unknown, at = "$"): TaskFailure {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "botFailed":
+    case "interrupted":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeTaskFailure(v: TaskFailure): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/**
  * The one reply to a command, sent only to the connection that sent it. It has no `seq`: it is
  * not part of the space's history. See [`EventEnvelope`](crate::EventEnvelope) for how a reply
  * that reads the state or a page sits among the events.
@@ -4881,7 +5297,7 @@ export function encodeReplyEnvelope(v: ReplyEnvelope): Record<string, unknown> {
   };
 }
 
-export type Reply = Welcome | StateRead | MessagesRead | RequestRead | CommandAccepted | CommandRejected | EndedRequestsRead | DevicesRemoved | DeviceLinkMade | FoldersRead | BotMade | BotSettingsRead | FolderNoticesRead | RemovedBotsRead | RemovedBotNoticesRead | ChannelMade | SpaceMade | ReplyUnknown;
+export type Reply = Welcome | StateRead | MessagesRead | RequestRead | CommandAccepted | CommandRejected | EndedRequestsRead | DevicesRemoved | DeviceLinkMade | FoldersRead | BotMade | BotSettingsRead | FolderNoticesRead | RemovedBotsRead | RemovedBotNoticesRead | ChannelMade | SpaceMade | TasksRead | TaskRead | ReplyUnknown;
 /**
  * A kind this build does not know, sent by a newer service. Keeps every field that arrived.
  * The command it answers is answered, and was not rejected.
@@ -4927,6 +5343,10 @@ export function decodeReply(j: unknown, at = "$"): Reply {
       return decodeChannelMade(o, at);
     case "spaceMade":
       return decodeSpaceMade(o, at);
+    case "tasksRead":
+      return decodeTasksRead(o, at);
+    case "taskRead":
+      return decodeTaskRead(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -4967,6 +5387,10 @@ export function encodeReply(v: Reply): Record<string, unknown> {
       return encodeChannelMade(v);
     case "spaceMade":
       return encodeSpaceMade(v);
+    case "tasksRead":
+      return encodeTasksRead(v);
+    case "taskRead":
+      return encodeTaskRead(v);
     case "$unknown":
       return v.raw;
   }
@@ -5661,6 +6085,81 @@ export function encodeSpaceMade(v: SpaceMade): Record<string, unknown> {
     spaceId: v.spaceId,
   };
 }
+/**
+ * A page of tasks, in answer to `readTasks`. It holds them as they are at `position`, and `taskChanged`
+ * applies on top. A client takes them in place of those it holds with the same ids.
+ */
+export interface TasksRead {
+  readonly type: "tasksRead";
+  /** As in [`MessagesRead`]: it does not set the last `seq` applied. */
+  readonly position: bigint;
+  /** The one created first comes first, or among those that ended the one that ended first. */
+  readonly tasks: readonly Task[];
+  /** There are more before the first one here. A page that says so is not empty. */
+  readonly hasOlder: boolean;
+  /**
+   * Each removed bot that has a task of this page, once, so that the task keeps a name and a face. A page
+   * has tasks of no more of them than this holds: the service ends it sooner, with fewer tasks and
+   * `hasOlder`. Absent when there is none.
+   */
+  readonly removedBots?: readonly BotFace[];
+}
+export function decodeTasksRead(j: unknown, at = "$"): TasksRead {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "tasksRead") fail(`${at}.type`, "expected tasksRead");
+  const $removedBots = own(o, "removedBots");
+  return {
+    type: "tasksRead",
+    position: u64(need(o, "position", at), `${at}.position`),
+    tasks: arr(need(o, "tasks", at), `${at}.tasks`, 10).map((x0, i0) => decodeTask(x0, `${at}.tasks[${i0}]`)),
+    hasOlder: bool(need(o, "hasOlder", at), `${at}.hasOlder`),
+    ...($removedBots === undefined || $removedBots === null ? {} : { removedBots: arr($removedBots, `${at}.removedBots`, 4).map((x0, i0) => decodeBotFace(x0, `${at}.removedBots[${i0}]`)) }),
+  };
+}
+export function encodeTasksRead(v: TasksRead): Record<string, unknown> {
+  return {
+    type: "tasksRead",
+    position: v.position.toString(),
+    tasks: v.tasks.map((x0) => encodeTask(x0)),
+    hasOlder: v.hasOlder,
+    ...(v.removedBots === undefined ? {} : { removedBots: v.removedBots.map((x0) => encodeBotFace(x0)) }),
+  };
+}
+/** One task, in answer to `readTask`, as it is at `position`. `taskChanged` applies on top. */
+export interface TaskRead {
+  readonly type: "taskRead";
+  /** As in [`MessagesRead`]: it does not set the last `seq` applied. */
+  readonly position: bigint;
+  readonly task: Task;
+  /**
+   * The whole text of the message that began it, which never changes. The client may hold no page with
+   * that message.
+   */
+  readonly request: string;
+  /** The bot of the task, when it was removed, as in [`TasksRead`]. Absent when it was not. */
+  readonly removedBots?: readonly BotFace[];
+}
+export function decodeTaskRead(j: unknown, at = "$"): TaskRead {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "taskRead") fail(`${at}.type`, "expected taskRead");
+  const $removedBots = own(o, "removedBots");
+  return {
+    type: "taskRead",
+    position: u64(need(o, "position", at), `${at}.position`),
+    task: decodeTask(need(o, "task", at), `${at}.task`),
+    request: text(need(o, "request", at), `${at}.request`, 16384),
+    ...($removedBots === undefined || $removedBots === null ? {} : { removedBots: arr($removedBots, `${at}.removedBots`, 4).map((x0, i0) => decodeBotFace(x0, `${at}.removedBots[${i0}]`)) }),
+  };
+}
+export function encodeTaskRead(v: TaskRead): Record<string, unknown> {
+  return {
+    type: "taskRead",
+    position: v.position.toString(),
+    task: encodeTask(v.task),
+    request: v.request,
+    ...(v.removedBots === undefined ? {} : { removedBots: v.removedBots.map((x0) => encodeBotFace(x0)) }),
+  };
+}
 
 /** The [Space](crate#glossary) as its owner sees it. */
 export interface SpaceProfile {
@@ -5808,7 +6307,7 @@ export function encodeBotFace(v: BotFace): Record<string, unknown> {
  * A service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:
  * the pages that use them begin with `readFolders` and `readBotSettings`.
  */
-export type Ability = "makeBots" | "existingFolders" | "editBots" | "changeFolder" | "pauseBots" | "removeBots" | "channels" | "spaces" | "asksFirst" | "publishOnItsOwn" | "updates" | AbilityUnknown;
+export type Ability = "makeBots" | "existingFolders" | "editBots" | "changeFolder" | "pauseBots" | "removeBots" | "channels" | "spaces" | "asksFirst" | "publishOnItsOwn" | "updates" | "tasks" | AbilityUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface AbilityUnknown {
   readonly raw: string;
@@ -5827,6 +6326,7 @@ export function decodeAbility(j: unknown, at = "$"): Ability {
     case "asksFirst":
     case "publishOnItsOwn":
     case "updates":
+    case "tasks":
       return s;
     default:
       return { raw: s };
@@ -6317,7 +6817,7 @@ export function encodeRecommendation(v: Recommendation): Record<string, unknown>
  * Why the service did not apply a command. A client treats a reason it does not know as a
  * refusal it must not retry.
  */
-export type CommandRejection = "unknownCommand" | "unsupportedVersion" | "helloFirst" | "notFound" | "notOffered" | "requestEnded" | "notShown" | "idReused" | "invalid" | "spaceFull" | "tooManyDevices" | "nameTaken" | "folderRefused" | "computerUnreachable" | "computerFull" | "botWorking" | "loginMayNotPublish" | "madeInFile" | "tooMany" | "waitingFull" | "noticesFull" | "spaceNotEmpty" | "offerGone" | "updateOpen" | "updateChanging" | "needsComputer" | "busy" | CommandRejectionUnknown;
+export type CommandRejection = "unknownCommand" | "unsupportedVersion" | "helloFirst" | "notFound" | "notOffered" | "requestEnded" | "notShown" | "idReused" | "invalid" | "spaceFull" | "tooManyDevices" | "nameTaken" | "folderRefused" | "computerUnreachable" | "computerFull" | "botWorking" | "loginMayNotPublish" | "madeInFile" | "tooMany" | "waitingFull" | "noticesFull" | "spaceNotEmpty" | "offerGone" | "updateOpen" | "updateChanging" | "needsComputer" | "taskNotFound" | "taskEnded" | "busy" | CommandRejectionUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface CommandRejectionUnknown {
   readonly raw: string;
@@ -6351,6 +6851,8 @@ export function decodeCommandRejection(j: unknown, at = "$"): CommandRejection {
     case "updateOpen":
     case "updateChanging":
     case "needsComputer":
+    case "taskNotFound":
+    case "taskEnded":
     case "busy":
       return s;
     default:

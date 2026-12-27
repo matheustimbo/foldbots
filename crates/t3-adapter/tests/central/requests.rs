@@ -452,7 +452,7 @@ async fn a_request_is_shown_for_what_its_tool_is() {
 async fn what_cannot_be_shown_is_refused_and_the_bot_is_told_why() {
     let lab = Lab::new().await;
     let (server, mut owner) = lab.at_work().await;
-    let secret = "4711";
+    let secret = "cobalt";
     let option = |label: &str| json!({ "label": label, "description": "" });
     let long = format!("{secret}{}", "x".repeat(32_800));
     let again = "Go on without it";
@@ -733,7 +733,10 @@ async fn an_answer_nothing_takes_is_told_when_its_turn_is_over() {
 #[tokio::test]
 async fn a_request_that_takes_no_answer_is_not_shown() {
     for (way, takes_a_no) in [
-        (json!({ "type": "not_resumable", "reason": "4711" }), false),
+        (
+            json!({ "type": "not_resumable", "reason": "cobalt" }),
+            false,
+        ),
         (json!({ "type": "by-pigeon" }), true),
     ] {
         let lab = Lab::new().await;
@@ -752,7 +755,7 @@ async fn a_request_that_takes_no_answer_is_not_shown() {
         assert_eq!(owner.waiting("lia").await, []);
         assert_eq!(owner.ended("lia").await, []);
         let said = clean(server.stop().await);
-        assert!(!said.contains("4711"), "{said}");
+        assert!(!said.contains("cobalt"), "{said}");
     }
 }
 
@@ -1093,7 +1096,7 @@ async fn a_turn_that_would_wait_for_ever_is_stopped() {
                     let item = json!({
                         "type": "error", "threadId": lab.t3.thread(), "runId": "run-1",
                         "id": "turn-item:runtime-request-delivery-failure:r", "status": "failed",
-                        "failure": { "class": "provider_error", "message": "4711" }
+                        "failure": { "class": "provider_error", "message": "cobalt" }
                     });
                     lab.t3.tell("turn-item.updated", item);
                     "T3 Code cannot say whether the bot learned that its request was refused, so \
@@ -1124,7 +1127,7 @@ async fn a_turn_that_would_wait_for_ever_is_stopped() {
             tokio::time::sleep(Duration::from_millis(500)).await;
             lab.stopped("run-1").await;
             let said = clean(server.stop().await);
-            assert!(!said.contains("4711"), "{said}");
+            assert!(!said.contains("cobalt"), "{said}");
         });
     }
     while let Some(case) = cases.join_next().await {
@@ -1816,7 +1819,7 @@ async fn an_answer_that_may_not_have_arrived_stops_the_turn_and_says_so() {
             let lost = json!({
                 "type": "error", "threadId": lab.t3.thread(), "runId": "run-1",
                 "id": "turn-item:runtime-request-delivery-failure:r", "status": "failed",
-                "failure": { "class": "provider_error", "message": "4711" }
+                "failure": { "class": "provider_error", "message": "cobalt" }
             });
             lab.t3.tell("turn-item.updated", lost);
             lab.stopped("run-1").await;
@@ -1826,7 +1829,7 @@ async fn an_answer_that_may_not_have_arrived_stops_the_turn_and_says_so() {
                 ))
                 .await;
             let said = clean(server.stop().await);
-            assert!(!said.contains("4711"), "{case}: {said}");
+            assert!(!said.contains("cobalt"), "{case}: {said}");
         });
     }
     while let Some(case) = cases.join_next().await {

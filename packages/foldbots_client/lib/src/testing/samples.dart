@@ -6,6 +6,7 @@ import '../collections.dart';
 import '../history.dart';
 import '../read.dart';
 import '../state.dart';
+import '../tasks.dart';
 import '../update.dart';
 
 /// The day of every made-up time.
@@ -132,6 +133,53 @@ RequestSummary summaryOf(BotRequest request) => RequestSummary(
 ApprovalToken sampleTokenOf(BotRequestId id) =>
     ApprovalToken('token-${id.value}'.padRight(32, '0'));
 
+/// A task of [bot], with its first [done] steps done.
+Task aTask(
+  String id, {
+  required String bot,
+  required String channel,
+  String title = 'Links of the documents',
+  TaskState state = const TaskStateRunning(),
+  List<String> steps = const ['Read', 'Test', 'Fix', 'Check'],
+  int done = 0,
+  int attempt = 1,
+  Timestamp createdAt = sampleAt,
+  Timestamp? since,
+  Timestamp? resumedAt,
+  TaskOutcome? outcome,
+}) => Task(
+  taskId: TaskId(id),
+  botId: BotId(bot),
+  channelId: ChannelId(channel),
+  messageId: MessageId('message-of-$id'),
+  origin: const TaskOriginMessage(),
+  title: title,
+  state: outcome == null ? state : const TaskStateFinished(),
+  steps: [
+    for (final (at, text) in steps.indexed)
+      TaskStep(text: text, doneAt: at < done ? createdAt : null),
+  ],
+  attempt: attempt,
+  createdAt: createdAt,
+  since: since ?? createdAt,
+  resumedAt: resumedAt,
+  outcome: outcome,
+);
+
+/// [tasks] as a client holds them that read every one. [requests]: the owner's message of some.
+HeldTasks readTasks(
+  List<Task> tasks, {
+  Map<String, String> requests = const {},
+}) {
+  const all = TaskPages(isRead: true, hasOlder: false);
+  return HeldTasks(
+    byId: {for (final task in tasks) task.taskId: task},
+    open: all,
+    ended: {null: all, for (final task in tasks) task.botId: all},
+    requests: requests.map((id, text) => MapEntry(TaskId(id), text)),
+  );
+}
+
 /// The version that runs, and with [offer] a newer one.
 Update anUpdate({
   UpdatePhase phase = UpdatePhaseKnown.idle,
@@ -180,6 +228,7 @@ ClientState aState({
   Set<AbilityKnown>? abilities,
   List<Device>? devices,
   Update? update,
+  List<Task> tasks = const [],
 }) {
   final byChannel = <ChannelId, List<Message>>{
     for (final channel in channels) channel.channelId: [],
@@ -225,5 +274,11 @@ ClientState aState({
     },
     devices: devices,
     update: withUpdate(const HeldUpdate(), update, sampleAt, 0),
+    tasks: readTasks([...tasks]).copyWith(
+      ended: {
+        for (final botId in [null, for (final bot in bots) bot.botId])
+          botId: const TaskPages(isRead: true, hasOlder: false),
+      },
+    ),
   );
 }

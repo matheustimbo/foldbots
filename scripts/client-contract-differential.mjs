@@ -189,7 +189,7 @@ for (let length = 0; length <= 5; length++) {
 
 // ---------- a field left out ----------
 
-// Each frame that version 5 recorded and version 4 did not, or 6 and not 5, with each member of its
+// Each frame that a version from 5 on recorded and the one before did not, with each member of its
 // command, event, or reply left out once. It is refused, but for the members written here, which may be absent.
 const MAY_BE_ABSENT = [
   /^postMessage\.to$/,
@@ -201,7 +201,7 @@ const MAY_BE_ABSENT = [
   /^(botChanged\.bot|stateRead\.bots\[\])\.(job|spaceId|paused|madeInFile|trouble|folderNotice)$/,
   /^(botRemoved\.bot|(removedBotsRead|stateRead)\.removedBots\[\])\.(job|folderNotice)$/,
   /^(removedBotNoticesRead\.notices|stateRead\.removedBotNotices)\[\]\.bot\.job$/,
-  /^(messagesRead|endedRequestsRead)\.removedBots(\[\]\.job)?$/,
+  /^(messagesRead|endedRequestsRead|tasksRead|taskRead)\.removedBots(\[\]\.job)?$/,
   /^endedRequestsRead\.requests\[\]\.request\.(kind|place)$/,
   /^(channelChanged\.channel|stateRead\.channels\[\])\.spaceId$/,
   /^stateRead\.(spaceFull|spaces|removedBots|olderRemovedBots|removedBotNotices|olderRemovedBotNotices|hadBots|computer|abilities|update)$/,
@@ -209,6 +209,8 @@ const MAY_BE_ABSENT = [
   /^commandRejected\.(folderProblem|botId)$/,
   /^foldersRead\.folders\[\]\.botId$/,
   /^(updateChanged|stateRead)\.update\.(run|look|offer|last|left|offer\.needsComputer|last\.problem|left\.by|(run|last\.run|left\.run)\.by)$/,
+  /^readTasks\.(botId|before)$/,
+  /^(taskChanged\.task|taskRead\.task|tasksRead\.tasks\[\])\.(resumedAt|outcome|outcome\.saidWhy|steps\[\]\.doneAt)$/,
 ];
 const golden = path.join(import.meta.dirname, "../crates/client-contract/golden");
 const framesOf = (version) => fs.readdirSync(path.join(golden, version)).filter((f) => /^(cmd|evt|rpl)_/.test(f));
@@ -220,7 +222,7 @@ const membersOf = (value, at, keys = []) =>
         const inside = membersOf(value[key], here, [...keys, key]);
         return Array.isArray(value) ? inside : [{ at: here, keys: [...keys, key] }, ...inside];
       });
-for (const [version, before] of [["v5", "v4"], ["v6", "v5"]]) {
+for (const [version, before] of [["v5", "v4"], ["v6", "v5"], ["v7", "v6"]]) {
   const older = new Set(framesOf(before));
   for (const file of framesOf(version)) {
     // The frames at their bounds have the same members, and an unknown member is kept as it comes.

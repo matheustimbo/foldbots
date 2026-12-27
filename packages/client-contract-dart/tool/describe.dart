@@ -43,6 +43,9 @@ String describeCommand(CommandEnvelope envelope) => switch (envelope.command) {
   StartUpdate() => 'startUpdate',
   LeaveUpdate() => 'leaveUpdate',
   DismissUpdateNotice() => 'dismissUpdateNotice',
+  ReadTasks() => 'readTasks',
+  ReadTask() => 'readTask',
+  CancelTask() => 'cancelTask',
   MakeBot(
     :final look,
     :final folder,
@@ -98,6 +101,7 @@ String describeEvent(EventEnvelope envelope) => switch (envelope.event) {
   ComputerChanged(:final computer) =>
     'computerChanged ${_computer(computer)}',
   UpdateChanged(:final update) => 'updateChanged ${_update(update)}',
+  TaskChanged(:final task) => 'taskChanged ${_task(task)}',
   DeviceLinkEnded(:final ending) => 'deviceLinkEnded ${_ending(ending)}',
   EventUnknown(:final raw) => _unknown(raw, 'type'),
 };
@@ -169,6 +173,16 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
   ].join(' '),
   ChannelMade() => 'channelMade',
   SpaceMade() => 'spaceMade',
+  TasksRead(:final tasks, :final removedBots) => [
+    'tasksRead',
+    ...tasks.map(_task),
+    ...?removedBots?.map((b) => 'by ${_look(b.look)}'),
+  ].join(' '),
+  TaskRead(:final task, :final removedBots) => [
+    'taskRead',
+    _task(task),
+    ...?removedBots?.map((b) => 'by ${_look(b.look)}'),
+  ].join(' '),
   ReplyUnknown(:final raw) => _unknown(raw, 'type'),
 };
 
@@ -316,6 +330,7 @@ String _ability(Ability value) => switch (value) {
   AbilityKnown.asksFirst => 'asksFirst',
   AbilityKnown.publishOnItsOwn => 'publishOnItsOwn',
   AbilityKnown.updates => 'updates',
+  AbilityKnown.tasks => 'tasks',
   AbilityUnknown(:final raw) => '?$raw',
 };
 
@@ -568,6 +583,8 @@ String _rejection(CommandRejection reason) => switch (reason) {
   CommandRejectionKnown.updateOpen => 'updateOpen',
   CommandRejectionKnown.updateChanging => 'updateChanging',
   CommandRejectionKnown.needsComputer => 'needsComputer',
+  CommandRejectionKnown.taskNotFound => 'taskNotFound',
+  CommandRejectionKnown.taskEnded => 'taskEnded',
   CommandRejectionUnknown(:final raw) => '?$raw',
 };
 
@@ -575,6 +592,29 @@ String _author(Author author) => switch (author) {
   PersonAuthor() => 'person',
   BotAuthor() => 'bot',
   AuthorUnknown(:final raw) => _unknown(raw, 'kind'),
+};
+
+/// What it came from, its state, and how it ended when it did.
+String _task(Task task) => [
+  'task',
+  switch (task.origin) {
+    TaskOriginMessage() => 'message',
+    TaskOriginUnknown(:final raw) => _unknown(raw, 'kind'),
+  },
+  _taskState(task.state),
+  ...switch (task.outcome) {
+    null => const <String>[],
+    TaskOutcomeDone() => ['done'],
+    FailedTask(:final why) => ['failed ${_taskFailure(why)}'],
+    TaskOutcomeCancelled() => ['cancelled'],
+    TaskOutcomeUnknown(:final raw) => [_unknown(raw, 'how')],
+  },
+].join(' ');
+
+String _taskFailure(TaskFailure why) => switch (why) {
+  TaskFailureKnown.botFailed => 'botFailed',
+  TaskFailureKnown.interrupted => 'interrupted',
+  TaskFailureUnknown(:final raw) => '?$raw',
 };
 
 String _taskState(TaskState state) => switch (state) {
@@ -595,6 +635,8 @@ String _reason(SuspendReason reason) => switch (reason) {
   SuspendReasonKnown.awaitingAuthorization => 'awaitingAuthorization',
   SuspendReasonKnown.rateLimited => 'rateLimited',
   SuspendReasonKnown.serverOffline => 'serverOffline',
+  SuspendReasonKnown.botPaused => 'botPaused',
+  SuspendReasonKnown.stepsLeft => 'stepsLeft',
   SuspendReasonUnknown(:final raw) => '?$raw',
 };
 

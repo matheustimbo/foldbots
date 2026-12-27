@@ -439,7 +439,10 @@ Map<String, Object?> replay(List<Object?> steps) {
             made[commandId.value] = channelId.value;
           case SpaceMade(:final spaceId):
             made[commandId.value] = spaceId.value;
-          case FoldersRead() || BotSettingsRead():
+          case FoldersRead() ||
+              BotSettingsRead() ||
+              TasksRead() ||
+              TaskRead():
             break; // nothing the state holds
           case EndedRequestsRead(
             :final channelId,

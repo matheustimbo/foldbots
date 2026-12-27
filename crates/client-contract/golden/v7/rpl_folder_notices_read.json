@@ -1,0 +1,26 @@
+{
+  "commandId": "cmd_read_folder_notices-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "folderNoticesRead",
+    "botId": "bot_pipa",
+    "notices": [
+      {
+        "noticeId": "notice_1",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T09:30:00Z",
+        "waiting": 1
+      },
+      {
+        "noticeId": "notice_4",
+        "clientId": "cl_web",
+        "deviceName": "Chrome on Linux",
+        "folderName": "contas",
+        "at": "2026-12-23T09:35:00Z",
+        "waiting": 0
+      }
+    ]
+  }
+}

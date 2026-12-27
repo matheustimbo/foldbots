@@ -1,0 +1,40 @@
+{
+  "seq": "170",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "taskChanged",
+    "task": {
+      "taskId": "task_1",
+      "botId": "bot_pipa",
+      "channelId": "ch_pipa",
+      "messageId": "m_40",
+      "origin": {
+        "kind": "message"
+      },
+      "title": "Links dos documentos",
+      "state": {
+        "state": "suspended",
+        "reason": "rateLimited"
+      },
+      "steps": [
+        {
+          "text": "Ler os documentos",
+          "doneAt": "2026-12-28T10:02:00Z"
+        },
+        {
+          "text": "Testar os links",
+          "doneAt": "2026-12-28T10:09:00Z"
+        },
+        {
+          "text": "Trocar os quebrados"
+        },
+        {
+          "text": "Conferir de novo"
+        }
+      ],
+      "attempt": 1,
+      "createdAt": "2026-12-28T10:00:00Z",
+      "since": "2026-12-28T10:12:00Z"
+    }
+  }
+}

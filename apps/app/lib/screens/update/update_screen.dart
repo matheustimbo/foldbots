@@ -1,6 +1,8 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
+import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
 import '../../store/channels.dart';
@@ -15,10 +17,12 @@ import '../../ui/avatar.dart';
 import '../../ui/card.dart';
 import '../../ui/icon.dart';
 import '../../ui/page_frame.dart';
+import '../../ui/peek.dart';
 import '../../ui/press.dart';
 import '../../ui/said.dart';
 import '../../ui/still.dart';
 import '../../ui/toast.dart';
+import '../../words/tasks_pt_br.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
 
@@ -695,6 +699,7 @@ class _OfferCardState extends State<_OfferCard> {
           if (moreChanges > 0) _Change(isFirst: changes.isEmpty, child: Text(words.more(moreChanges))),
         ],
         const _AtWork(),
+        const _TasksStop(),
         _Aside(words.then, over: 13),
         if (widget.page.lookFailed) _Aside(words.old),
         if (_refusal case final refusal?) Padding(padding: const EdgeInsets.only(top: 9), child: Trouble(refusal)),
@@ -803,12 +808,27 @@ class _AtWork extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Select(
-    (state) => state.bots,
-    builder: (context, bots, _) {
+    // Of a bot that the update cuts in a task the page says that it goes on: that is another box.
+    (state) {
+      final cut = {for (final task in _TasksStopState.cut(state)) task.botId};
+      return (
+        bots: cut.isEmpty
+            ? state.bots
+            : [
+                for (final bot in state.bots)
+                  if (!cut.contains(bot.botId)) bot,
+              ],
+        hasTasks: cut.isNotEmpty,
+      );
+    },
+    same: (a, b) => a.hasTasks == b.hasTasks && listEquals(a.bots, b.bots),
+    builder: (context, view, _) {
+      final (:bots, :hasTasks) = view;
       final words = t.update.offer;
       final talk = context.talk;
       final (:working, :waiting) = botsAtWork(bots);
       final all = [...working, ...waiting];
+      if (all.isEmpty && hasTasks) return const SizedBox(height: 6);
       final says = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -875,5 +895,74 @@ class _AtWork extends StatelessWidget {
         ),
       );
     },
+  );
+}
+
+/// The tasks that the update would cut, which go on by themselves after it.
+class _TasksStop extends StatefulWidget {
+  const _TasksStop();
+
+  @override
+  State<_TasksStop> createState() => _TasksStopState();
+}
+
+class _TasksStopState extends State<_TasksStop> {
+  Cancel? _release;
+
+  @override
+  void initState() {
+    super.initState();
+    onceHere(() => _release = ClientScope.of(context).client.showOpenTasks());
+  }
+
+  @override
+  void dispose() {
+    _release?.call();
+    super.dispose();
+  }
+
+  /// Those that a bot is at. One that waits already goes on waiting.
+  static Iterable<Task> cut(ClientState state) =>
+      !hasTasks(state) ? const [] : state.tasks.openList.tasks.where((task) => task.state is TaskStateRunning);
+
+  @override
+  Widget build(BuildContext context) => Select(
+    (state) => cut(state).length,
+    builder: (context, n, _) => n == 0
+        ? const SizedBox.shrink()
+        : Padding(
+            padding: const EdgeInsets.only(top: 9),
+            child: DecoratedBox(
+              decoration: BoxDecoration(color: context.talk.background, borderRadius: ActFace.radius),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 11, 14, 2),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(taskWords.stop(n), style: TextStyles.strong),
+                    const SizedBox(height: 3),
+                    Text(taskWords.goOnAfter(n), style: TextStyles.hint),
+                    Press(
+                      onPress: () => RouterScope.of(context).go(const TasksRoute(), beside: context.shellWidth.beside),
+                      radius: const BorderRadius.all(Radius.circular(8)),
+                      focusOutside: true,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: Sizes.touch),
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          widthFactor: 1,
+                          heightFactor: 1,
+                          child: Text(
+                            taskWords.seeAll,
+                            style: TextStyles.choice.copyWith(color: context.fold.color.brand),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
   );
 }
