@@ -4,7 +4,7 @@ use crate::bounded::fits;
 use crate::bounds::{
     APPROVAL_TOKEN_MAX, APPROVAL_TOKEN_MIN, COMMAND_LINE_MAX, DEVICE_LINK_CODE_LENGTH,
     DEVICE_TOKEN_LENGTH, FOLDER_NAME_MAX, FOLDER_PATH_MAX, ID_MAX, NAME_MAX, NEW_FOLDER_NAME_MAX,
-    PATH_MAX, REASON_MAX, SUMMARY_MAX, TIMESTAMP_MAX,
+    PATH_MAX, REASON_MAX, SUMMARY_MAX, TIMESTAMP_MAX, ZONE_NAME_MAX,
 };
 use crate::connection::{CLIENT_KEY_MAX, CLIENT_KEY_MIN};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
@@ -148,6 +148,16 @@ branded_strings!(
     MessageId: ID_MAX,
     /// A [Task](crate#glossary).
     TaskId: ID_MAX,
+    /// A [Routine](crate#glossary).
+    RoutineId: ID_MAX,
+    /// One [run](crate::RoutineRun) of a routine.
+    RoutineRunId: ID_MAX,
+    /// One [notice of a routine](crate::RoutineNotice). The service gives each its own, and never the same
+    /// twice.
+    RoutineNoticeId: ID_MAX,
+    /// A time zone by its name in the IANA database, as in `America/Sao_Paulo`. The service refuses one it does
+    /// not know with `unknownZone`. A client that does not know one shows the name.
+    ZoneName: ZONE_NAME_MAX,
     /// Stored content that a message refers to instead of carrying it.
     AttachmentId: ID_MAX,
     /// An instant in RFC 3339 form, in UTC, with one shape: `YYYY-MM-DDTHH:MM:SS`, an optional

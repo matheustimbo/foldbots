@@ -153,6 +153,8 @@ class _BotWatchState extends State<BotWatch> {
     for (final MapEntry(key: botId, value: saving) in state.savings.entries) {
       final isHere = _isAt(botId);
       final name = _nameOf(state, botId);
+      final leaving = isHere && (_pages.leaving.value?.isSaving ?? false) ? _pages.leaving.value : null;
+      if (leaving != null && _goes(leaving, state, botId, saving)) continue;
       switch (saving.status) {
         case Accepted():
           // What was set aside while the bot works is still on the page.
@@ -174,6 +176,27 @@ class _BotWatchState extends State<BotWatch> {
         case _:
       }
     }
+  }
+
+  /// The owner leaves the page once it is saved. What waits for the work of the bot is not kept. What was not saved is on
+  /// the page, which says why.
+  bool _goes(Leaving leaving, ClientState state, BotId botId, Saving saving) {
+    if (saving.status is Sending) return false;
+    _pages.leaving.value = null;
+    if (saving.status is! Accepted) {
+      _router.go(leaving.here.at(EditPart.all), beside: true);
+      return false;
+    }
+    final edit = _client.state.edit;
+    final left = edit?.botId == botId ? changesOf(state, edit!) : const BotChanges();
+    _toaster.say(
+      leaving.savedBut ??
+          (saving.command.folder == null ? t.editBot.saved : t.editBot.startsOver(_nameOf(state, botId))),
+    );
+    _client.heardSaving(botId);
+    if (!left.isEmpty) _client.dropEdit();
+    leaving.go();
+    return true;
   }
 
   void _paused(ClientState state) {

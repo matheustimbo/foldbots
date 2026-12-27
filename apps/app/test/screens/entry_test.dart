@@ -513,12 +513,12 @@ void main() {
       await showApp(tester, client: client);
       await tester.tap(button(t.places.label));
       await tester.pumpAndSettle();
-      await tester.tap(button(t.places.tasks));
+      await tester.tap(button(t.places.routines));
       await tester.pump();
-      expect(find.text(t.places.notYet(t.places.tasks)), findsOneWidget);
+      expect(find.text(t.places.notYet(t.places.routines)), findsOneWidget);
       client.put(_at(_barred(EntryRefusalKnown.deviceRemoved)));
       await tester.pumpAndSettle();
-      expect(find.text(t.places.notYet(t.places.tasks)), findsNothing);
+      expect(find.text(t.places.notYet(t.places.routines)), findsNothing);
     });
 
     testWidgets('says that a text that was not sent was lost', (tester) async {

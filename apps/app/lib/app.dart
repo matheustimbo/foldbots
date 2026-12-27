@@ -1,7 +1,7 @@
-import 'dart:ui' show AppExitResponse;
+import 'dart:async';
+import 'dart:ui' show AppExitResponse, AppExitType, ViewFocusEvent, ViewFocusState;
 
-import 'dart:ui' show ViewFocusEvent, ViewFocusState;
-
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
@@ -62,10 +62,12 @@ class _FoldBotsAppState extends State<FoldBotsApp> with WidgetsBindingObserver {
     if (event.state == ViewFocusState.focused && now is! FocusScopeNode) now?.requestFocus();
   }
 
-  /// Closing the window of a computer waits for what was just kept.
+  /// Closing the window of a computer waits for what was just kept, and for the owner when a page would lose something.
   @override
   Future<AppExitResponse> didRequestAppExit() async {
     await widget.device.written;
+    final closes = ServicesBinding.instance.exitApplication;
+    if (_router.holds(null, () => unawaited(closes(AppExitType.required)))) return AppExitResponse.cancel;
     return AppExitResponse.exit;
   }
 

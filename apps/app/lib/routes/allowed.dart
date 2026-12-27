@@ -13,6 +13,7 @@ AppRoute allowed(ClientState state, AppRoute asked) => switch (asked) {
   EditChannelRoute(:final channelId) when editable(state, channelId) == null => FixedRoute.home,
   TalkRoute(:final channelId) when talkIn(state, channelId) == null => FixedRoute.home,
   EditBotRoute() => _allowedEdit(state, asked),
+  TasksRoute() || TaskRoute() when !hasTasks(state) => FixedRoute.home,
   _ => asked,
 };
 

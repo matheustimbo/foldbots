@@ -14,6 +14,7 @@ import 'notices.dart';
 import 'read.dart';
 import 'state.dart';
 import 'status.dart';
+import 'tasks.dart';
 import 'text.dart';
 import 'update.dart';
 
@@ -25,6 +26,7 @@ const endedHeld = 30;
 
 const _busy = Rejected(CommandRejectionKnown.busy);
 const _notFound = Rejected(CommandRejectionKnown.notFound);
+const _noTask = Rejected(CommandRejectionKnown.taskNotFound);
 
 // Commands
 
@@ -38,12 +40,13 @@ ClientState sent(
   final CommandEnvelope(:commandId, :command) = envelope;
   final next = state.copyWith(pending: state.pending.plus(commandId, command));
   switch (command) {
-    case PostMessage(:final channelId, :final text):
+    case PostMessage(:final channelId, :final text, :final to):
       final echo = Outgoing(
         commandId: commandId,
         textId: textId ?? commandId,
         channelId: channelId,
         text: text,
+        to: to,
         status: const Sending(),
       );
       final again = state.outgoing.any((o) => o.commandId == commandId);
@@ -146,6 +149,18 @@ ClientState sent(
         status: const Sending(),
       );
       return next.copyWith(update: state.update.copyWith(asked: (asked,)));
+    case final ReadTasks read:
+      return next.copyWith(tasks: withPageRefusal(state.tasks, read, null));
+    case ReadTask(:final taskId):
+      return next.copyWith(
+        tasks: state.tasks.copyWith(
+          refusals: state.tasks.refusals.minus(taskId),
+        ),
+      );
+    case CancelTask(:final taskId):
+      return next.copyWith(
+        tasks: withCancelOf(state.tasks, taskId, const Sending()),
+      );
     case Hello() ||
         DismissUpdateNotice() ||
         CommandPing() ||
@@ -163,9 +178,15 @@ ClientState sent(
         MakeSpace() ||
         RenameSpace() ||
         RemoveSpace() ||
-        ReadTasks() ||
-        ReadTask() ||
-        CancelTask() ||
+        ReadRoutines() ||
+        ReadRoutineRuns() ||
+        CreateRoutine() ||
+        ChangeRoutine() ||
+        PauseRoutine() ||
+        ResumeRoutine() ||
+        RunRoutine() ||
+        RemoveRoutine() ||
+        DismissRoutineNotice() ||
         CommandUnknown():
       return next;
   }
@@ -201,7 +222,9 @@ bool isRead(Command command) => switch (command) {
   ReadFolderNotices() ||
   ReadRemovedBotNotices() ||
   ReadTasks() ||
-  ReadTask() => true,
+  ReadTask() ||
+  ReadRoutines() ||
+  ReadRoutineRuns() => true,
   _ => false,
 };
 
@@ -219,7 +242,8 @@ bool _isNowOrNever(Command command) => switch (command) {
   EditBot() ||
   PauseBot() ||
   ResumeBot() ||
-  RemoveBot() => true,
+  RemoveBot() ||
+  CancelTask() => true,
   _ => false,
 };
 
@@ -260,6 +284,11 @@ ClientState disconnected(
     ),
     savings: state.savings.map(
       (id, s) => MapEntry(id, s.now(unsure(s.status, lost))),
+    ),
+    tasks: state.tasks.copyWith(
+      cancels: state.tasks.cancels.map(
+        (id, s) => MapEntry(id, unsure(s, lost)),
+      ),
     ),
     link: state.link is LinkMaking
         ? (const LinkFailed(Unheard.noAnswer),)
@@ -439,6 +468,22 @@ ClientState refused(ClientState state, CommandId commandId, Failed failed) {
       return next.copyWith(
         update: withUpdateRefused(state.update, commandId, failed),
       );
+    case final ReadTasks read:
+      return next.copyWith(tasks: withPageRefusal(state.tasks, read, reason));
+    case ReadTask(:final taskId):
+      final held = reason == _noTask
+          ? withoutTask(state.tasks, taskId)
+          : state.tasks;
+      return next.copyWith(
+        tasks: held.copyWith(refusals: held.refusals.plus(taskId, reason)),
+      );
+    case CancelTask(:final taskId):
+      final held = reason == _noTask
+          ? withoutTask(state.tasks, taskId)
+          : state.tasks;
+      return held.cancels.containsKey(taskId)
+          ? next.copyWith(tasks: withCancelOf(held, taskId, failed))
+          : next;
     case DismissUpdateNotice() ||
         CommandPing() ||
         CommandReadState() ||
@@ -451,9 +496,15 @@ ClientState refused(ClientState state, CommandId commandId, Failed failed) {
         MakeSpace() ||
         RenameSpace() ||
         RemoveSpace() ||
-        ReadTasks() ||
-        ReadTask() ||
-        CancelTask() ||
+        ReadRoutines() ||
+        ReadRoutineRuns() ||
+        CreateRoutine() ||
+        ChangeRoutine() ||
+        PauseRoutine() ||
+        ResumeRoutine() ||
+        RunRoutine() ||
+        RemoveRoutine() ||
+        DismissRoutineNotice() ||
         CommandUnknown():
       return next;
   }
@@ -583,7 +634,10 @@ ClientState _applied(ClientState state, CommandId commandId, Command command) {
         ReadRemovedBots() ||
         ReadRemovedBotNotices() ||
         ReadTasks() ||
-        ReadTask():
+        ReadTask() ||
+        ReadRoutines() ||
+        ReadRoutineRuns() ||
+        CreateRoutine():
       return refused(state, commandId, const Failed(Unheard.unknownReply));
     case EditBot(:final botId):
       final saving = state.savings[botId];
@@ -644,6 +698,12 @@ ClientState _applied(ClientState state, CommandId commandId, Command command) {
           (asked) => asked.now(const Accepted()),
         ),
       );
+    case CancelTask(:final taskId):
+      return state.tasks.cancels.containsKey(taskId)
+          ? next.copyWith(
+              tasks: withCancelOf(state.tasks, taskId, const Accepted()),
+            )
+          : next;
     case Hello() ||
         DismissUpdateNotice() ||
         CommandPing() ||
@@ -660,7 +720,12 @@ ClientState _applied(ClientState state, CommandId commandId, Command command) {
         MakeSpace() ||
         RenameSpace() ||
         RemoveSpace() ||
-        CancelTask() ||
+        ChangeRoutine() ||
+        PauseRoutine() ||
+        ResumeRoutine() ||
+        RunRoutine() ||
+        RemoveRoutine() ||
+        DismissRoutineNotice() ||
         CommandUnknown():
       return next;
   }
@@ -909,8 +974,24 @@ ClientState _withReply(
                 hasOlder ? notices.firstOrNull?.bot.botId : null,
               ),
             );
-    // This build asks for no task, so it holds none.
-    case (ReadTasks(), TasksRead()) || (ReadTask(), TaskRead()):
+    case (final ReadTasks command, final TasksRead read):
+      return _withFaces(
+        answered(),
+        read.removedBots,
+      ).copyWith(tasks: withTasksRead(state.tasks, command, read));
+    case (
+      ReadTask(:final taskId),
+      TaskRead(:final task, :final request, :final removedBots),
+    ):
+      if (task.taskId != taskId) return unknown();
+      final held = withTask(state.tasks, task);
+      return _withFaces(answered(), removedBots).copyWith(
+        tasks: held.copyWith(requests: held.requests.plus(taskId, request)),
+      );
+    // This build asks for no routine, so it holds none.
+    case (ReadRoutines(), RoutinesRead()) ||
+        (ReadRoutineRuns(), RoutineRunsRead()) ||
+        (CreateRoutine(), RoutineCreated()):
       return answered();
     default: // answered, and not rejected
       return _applied(state, commandId, command);
@@ -1006,7 +1087,10 @@ ClientState _withRemovedBots(
 /// [clock]: the client's, now.
 ClientState settled(ClientState state, int clock) {
   if (state.status != ConnectionStatus.live) return state;
-  var next = state;
+  final cancels = settledCancels(state.tasks, clock);
+  var next = identical(cancels, state.tasks)
+      ? state
+      : state.copyWith(tasks: cancels);
   for (final MapEntry(key: botId, value: saving) in state.savings.entries) {
     if (saving.status case Unsure(:final until)) {
       final isDone = isAsAsked(next, saving.command);
@@ -1091,6 +1175,7 @@ int? nextLostAt(ClientState state, int clock) {
     see(pause.status);
   }
   state.botRemovals.values.forEach(see);
+  state.tasks.cancels.values.forEach(see);
   return next;
 }
 
@@ -1224,6 +1309,11 @@ ClientState _withStateRead(ClientState state, StateRead read) {
     edit: bots.containsKey(state.edit?.botId) ? null : (null,),
     settings: state.settings.map((id, read) => MapEntry(id, read.wanted)),
     waitingFull: {...state.waitingFull.where(isHeldBack)},
+    // A page of tasks that was asked for before this state is dropped as it comes.
+    pending: base.pending.only((_, c) => c is! ReadTasks && c is! ReadTask),
+    tasks: read.abilities?.contains(AbilityKnown.tasks) == true
+        ? fadedTasks(state.tasks)
+        : const HeldTasks(),
     channelActs: state.channelActs.map(
       (of, act) => MapEntry(of, _foundOut(state, channels, act)),
     ),
@@ -1251,16 +1341,20 @@ ChannelAct _foundOut(
       : act.now(const Accepted(), command.channelId);
 }
 
+/// What a page says of the bots that were removed: their words and their tasks keep a name and a face.
+ClientState _withFaces(ClientState state, List<BotFace>? removedBots) =>
+    removedBots == null || removedBots.isEmpty
+    ? state
+    : state.copyWith(
+        faces: {
+          ...state.faces,
+          for (final face in removedBots) face.botId: face,
+        },
+      );
+
 ClientState _withPage(ClientState was, MessagesRead read, MessageId? before) {
   final MessagesRead(:channelId, :messages, :hasOlder, :removedBots) = read;
-  final state = removedBots == null || removedBots.isEmpty
-      ? was
-      : was.copyWith(
-          faces: {
-            ...was.faces,
-            for (final face in removedBots) face.botId: face,
-          },
-        );
+  final state = _withFaces(was, removedBots);
   // The conversation of a removed bot is left to read, and is no channel of the space.
   if (channelById(state, channelId) == null &&
       removedIn(state, channelId) == null) {
@@ -1596,6 +1690,7 @@ ClientState _withEvent(ClientState state, Event event, Timestamp at) {
         faded: state.faded.minus(channelId),
         endedPages: state.endedPages.minus(channelId),
         pageRefusals: state.pageRefusals.minus(channelId),
+        tasks: withoutTasksOf(state.tasks, channelId),
         outgoing: [
           for (final o in state.outgoing)
             if (o.channelId != channelId) o,
@@ -1611,10 +1706,16 @@ ClientState _withEvent(ClientState state, Event event, Timestamp at) {
         computerAway: isAway,
         waitingFull: isAway ? null : const {},
       );
-    // An update, which `_receivedFrame` takes. A task, of which this build shows none. Version 1 kinds, which a service from version 2 on does not send, and kinds this build does
-    // not know.
+    case TaskChanged(:final task):
+      return hasTasks(state)
+          ? state.copyWith(tasks: withTask(state.tasks, task))
+          : state;
+    // An update, which `_receivedFrame` takes. A routine, of which this build shows none. Version 1 kinds, which a
+    // service from version 2 on does not send, and kinds this build does not know.
     case UpdateChanged() ||
-        TaskChanged() ||
+        RoutineChanged() ||
+        RoutineRemoved() ||
+        RoutineRunChanged() ||
         MessageAdded() ||
         MessageDelta() ||
         TaskStateChanged() ||

@@ -83,6 +83,7 @@ extension _Queue on FoldClient {
         ..addAll(_endedWanted(commands))
         ..addAll(_requestsWanted(commands))
         ..addAll(_botsWanted(commands))
+        ..addAll(_tasksWanted(commands))
         ..addAll(_updatesWanted());
     }
     for (final MapEntry(key: channelId, value: upTo)
@@ -204,6 +205,43 @@ extension _Queue on FoldClient {
         path: path == homeFolder ? null : path,
         after: list?.folders.lastOrNull?.name,
       );
+    }
+  }
+
+  /// Every task that did not end, the pages of ended ones that the screen shows, and each task that is
+  /// open by itself.
+  Iterable<Command> _tasksWanted(List<Command> commands) sync* {
+    if (!hasTasks(_state)) return;
+    final HeldTasks(:byId, :open, :requests, :refusals) = _state.tasks;
+    bool isReading({required bool ended, BotId? botId}) => commands.any(
+      (c) => c is ReadTasks && c.ended == ended && c.botId == botId,
+    );
+    if ((_shownTasks.isNotEmpty || _shownChannels.isNotEmpty) &&
+        open.hasOlder &&
+        open.refusal == null &&
+        !isReading(ended: false)) {
+      yield ReadTasks(ended: false, before: open.first);
+    }
+    final ended = <BotId?, TaskId?>{
+      for (final channelId in _shownChannels.keys)
+        if (endedTasksWanted(_state, channelId) case (:final before))
+          taskReaderOf(_state, channelId): before,
+      for (final botId in _shownEnded.keys)
+        if (_state.tasks.ended[botId] case final pages
+            when pages == null || !pages.isRead && pages.refusal == null)
+          botId: null,
+    };
+    for (final MapEntry(key: botId, value: before) in ended.entries) {
+      if (isReading(ended: true, botId: botId)) continue;
+      yield ReadTasks(botId: botId, ended: true, before: before);
+    }
+    for (final taskId in _shownTask.keys) {
+      if (byId.containsKey(taskId) && requests.containsKey(taskId) ||
+          refusals.containsKey(taskId) ||
+          commands.any((c) => c is ReadTask && c.taskId == taskId)) {
+        continue;
+      }
+      yield ReadTask(taskId: taskId);
     }
   }
 

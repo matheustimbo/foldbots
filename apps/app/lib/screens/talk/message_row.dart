@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
 import '../../shell/layout.dart';
+import '../../store/answerers.dart';
 import '../../store/select.dart';
 import '../../text/marks.dart';
 import '../../text/names.dart';
@@ -19,14 +20,18 @@ import '../../words/words.dart';
 import 'boxes.dart';
 import 'facts.dart';
 import 'talk_motion.dart';
+import 'who_answers.dart';
 
 /// The letters of a conversation, a little larger where it has more room.
 TextStyle talkText(BuildContext context) => context.shellWidth.placesAside ? TextStyles.talkWide : TextStyles.talk;
 
 /// A text of the owner's, in their own balloon.
 class OwnBalloon extends StatelessWidget {
-  const OwnBalloon(this.text, {this.id, this.isFailed = false, this.under = const [], super.key});
+  const OwnBalloon(this.text, {this.id, this.to, this.isFailed = false, this.under = const [], super.key});
   final String text;
+
+  /// The bots it is for. Null: all of them, or nobody knows.
+  final List<BotId>? to;
 
   /// Of its message, or of the request it answers, for as long as it may move. Null: it never does.
   final Object? id;
@@ -52,6 +57,7 @@ class OwnBalloon extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.end,
         spacing: 4,
         children: [
+          if (to case final to?) SentTo(to),
           PartOfWidth(
             part: 0.86,
             max: Sizes.ownMax,
@@ -100,12 +106,13 @@ class OutgoingMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final OutgoingText(:id, :text, :status) = outgoing;
+    final OutgoingText(:id, :text, :to, :status) = outgoing;
     final client = ClientScope.of(context).client;
     final note = TextStyles.note.copyWith(color: context.fold.color.text);
     return OwnBalloon(
       text,
       id: id,
+      to: to,
       isFailed: status is Failed,
       under: switch (status) {
         Sending() => [
@@ -129,7 +136,7 @@ class OutgoingMessage extends StatelessWidget {
                       container: true,
                       liveRegion: true,
                       child: Text(
-                        t.conversation.notSent(whyNot(reason)),
+                        notSentText(reason),
                         textAlign: TextAlign.right,
                         style: note.copyWith(color: context.fold.color.stoppedTalk),
                       ),
@@ -202,6 +209,7 @@ class MessageView extends StatelessWidget {
       return OwnBalloon(
         message.text,
         id: message.messageId,
+        to: Answerers.of(context).sentTo(message.commandId),
         under: [if (attached != null) Text(attached, style: TextStyles.note.copyWith(color: talk.dates))],
       );
     }

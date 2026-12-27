@@ -414,6 +414,7 @@ impl<'a> Tx<'a> {
                 "complete" => MessageState::Complete,
                 _ => MessageState::Failed,
             },
+            routine: None,
             failure: r
                 .get::<_, Option<String>>("failure")?
                 .map(|reason| named(&reason))

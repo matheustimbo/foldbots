@@ -248,6 +248,9 @@ impl Held {
             | Reply::SpaceMade(_)
             | Reply::TasksRead(_)
             | Reply::TaskRead(_)
+            | Reply::RoutinesRead(_)
+            | Reply::RoutineRunsRead(_)
+            | Reply::RoutineCreated(_)
             | Reply::Unknown(_) => "answered".into(),
         };
         self.commands.insert(id.to_owned(), outcome);

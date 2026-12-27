@@ -2,7 +2,7 @@
 // Do not edit. Run `mise run client-contract-gen`.
 
 /** The version of the contract this code was generated from. */
-export const CONTRACT_VERSION = 7;
+export const CONTRACT_VERSION = 8;
 /** The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it. */
 export const FRAME_BYTES_MAX = 2097152;
 /** The most levels of objects and arrays one frame nests, the envelope included. */
@@ -283,7 +283,7 @@ const tagOf = (o: Readonly<Record<string, unknown>>, key: string, at: string): s
  * - The client picks the command id (see [`CommandId`]). Sending the same envelope again, after
  *   a lost connection or a timeout, has the effect of sending it once: the service recognizes
  *   the id and answers `commandAccepted` with `alreadyApplied`, or the read again. `makeBot`,
- *   `makeChannel`, and `makeSpace` are answered whole again, with the id of what they made: without
+ *   `makeChannel`, `makeSpace`, and `createRoutine` are answered whole again, with the id of what they made: without
  *   it, a client that lost the answer could not open it.
  * - Some commands ask the [Computer](crate#glossary): `readFolders`, `makeBot`, `removeBot`, and an
  *   `editBot` with `folder` or `publishes`. The service answers each within 20 seconds, and other
@@ -339,7 +339,7 @@ export function encodeCommandEnvelope(v: CommandEnvelope): Record<string, unknow
 export type CommandId = string & { readonly __brand: "CommandId" };
 export const CommandId = (value: string): CommandId => value as CommandId;
 
-export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | RemoveDevice | NoticeDevice | CommandMakeDeviceLink | EndDeviceLink | ReadFolders | MakeBot | ReadBotSettings | EditBot | NoticeBots | ReadFolderNotices | PauseBot | ResumeBot | RemoveBot | ReadRemovedBots | ReadRemovedBotNotices | MakeChannel | EditChannel | RemoveChannel | MakeSpace | RenameSpace | RemoveSpace | CommandLookForUpdate | StartUpdate | LeaveUpdate | DismissUpdateNotice | ReadTasks | ReadTask | CancelTask | CommandUnknown;
+export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | RemoveDevice | NoticeDevice | CommandMakeDeviceLink | EndDeviceLink | ReadFolders | MakeBot | ReadBotSettings | EditBot | NoticeBots | ReadFolderNotices | PauseBot | ResumeBot | RemoveBot | ReadRemovedBots | ReadRemovedBotNotices | MakeChannel | EditChannel | RemoveChannel | MakeSpace | RenameSpace | RemoveSpace | CommandLookForUpdate | StartUpdate | LeaveUpdate | DismissUpdateNotice | ReadTasks | ReadTask | CancelTask | ReadRoutines | ReadRoutineRuns | CreateRoutine | ChangeRoutine | PauseRoutine | ResumeRoutine | RunRoutine | RemoveRoutine | DismissRoutineNotice | CommandUnknown;
 /** A kind this build does not know, sent by a newer client. Keeps every field that arrived. */
 export interface CommandUnknown {
   readonly type: "$unknown";
@@ -428,6 +428,24 @@ export function decodeCommand(j: unknown, at = "$"): Command {
       return decodeReadTask(o, at);
     case "cancelTask":
       return decodeCancelTask(o, at);
+    case "readRoutines":
+      return decodeReadRoutines(o, at);
+    case "readRoutineRuns":
+      return decodeReadRoutineRuns(o, at);
+    case "createRoutine":
+      return decodeCreateRoutine(o, at);
+    case "changeRoutine":
+      return decodeChangeRoutine(o, at);
+    case "pauseRoutine":
+      return decodePauseRoutine(o, at);
+    case "resumeRoutine":
+      return decodeResumeRoutine(o, at);
+    case "runRoutine":
+      return decodeRunRoutine(o, at);
+    case "removeRoutine":
+      return decodeRemoveRoutine(o, at);
+    case "dismissRoutineNotice":
+      return decodeDismissRoutineNotice(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -514,6 +532,24 @@ export function encodeCommand(v: Command): Record<string, unknown> {
       return encodeReadTask(v);
     case "cancelTask":
       return encodeCancelTask(v);
+    case "readRoutines":
+      return encodeReadRoutines(v);
+    case "readRoutineRuns":
+      return encodeReadRoutineRuns(v);
+    case "createRoutine":
+      return encodeCreateRoutine(v);
+    case "changeRoutine":
+      return encodeChangeRoutine(v);
+    case "pauseRoutine":
+      return encodePauseRoutine(v);
+    case "resumeRoutine":
+      return encodeResumeRoutine(v);
+    case "runRoutine":
+      return encodeRunRoutine(v);
+    case "removeRoutine":
+      return encodeRemoveRoutine(v);
+    case "dismissRoutineNotice":
+      return encodeDismissRoutineNotice(v);
     case "$unknown":
       return v.raw;
   }
@@ -1259,7 +1295,8 @@ export function encodeResumeBot(v: ResumeBot): Record<string, unknown> {
 /**
  * Remove a bot, for good. What it was doing stops now, what waited for it is dropped, and it leaves
  * its channels. Its conversation and its files stay: see [`RemovedBot`](crate::RemovedBot). The
- * service sends `botRemoved`. One already removed gets `commandAccepted` with `alreadyApplied`, one
+ * service sends `botRemoved`. Its [routines](crate::Routine) go too, each with a `routineRemoved` before that
+ * and with its run that waits to begin. One already removed gets `commandAccepted` with `alreadyApplied`, one
  * written by hand `madeInFile`.
  */
 export interface RemoveBot {
@@ -1383,6 +1420,9 @@ export function encodeMakeChannel(v: MakeChannel): Record<string, unknown> {
  * What a bot that leaves was doing there stops now, and what waited for it there is dropped. Before the
  * `channelChanged`, a `botRequestResolved` with `taskCancelled` ends each request it had open there, and
  * a `messageFailed` with `stopped` each message it was writing there. The bots that stay go on.
+ *
+ * A [routine](crate::Routine) of that bot there is paused with `botLeftChannel`, and its run that waits to
+ * begin ends as `didNotRun` with the same reason, both before the `channelChanged`.
  */
 export interface EditChannel {
   readonly type: "editChannel";
@@ -1416,6 +1456,9 @@ export function encodeEditChannel(v: EditChannel): Record<string, unknown> {
  * for them there is dropped. The service ends each request open there and each message being written
  * there, and then sends [`ChannelRemoved`](crate::ChannelRemoved). A bot's own conversation gets
  * `invalid`: it goes with the bot. One that is not there gets `notFound`.
+ *
+ * A [routine](crate::Routine) that runs there is paused with `channelRemoved`, and its run that waits to begin
+ * ends as `didNotRun` with the same reason, both before the `channelRemoved`.
  */
 export interface RemoveChannel {
   readonly type: "removeChannel";
@@ -1706,6 +1749,273 @@ export function encodeCancelTask(v: CancelTask): Record<string, unknown> {
   return {
     type: "cancelTask",
     taskId: v.taskId,
+  };
+}
+/**
+ * Read a page of the [routines](crate::Routine). The service answers with `routinesRead`, at most
+ * [`ROUTINES_PAGE_MAX`](crate::bounds::ROUTINES_PAGE_MAX) of them.
+ *
+ * They come in the order they were created. Without `before`, it is the newest page. With `before`, it holds the
+ * ones created just before that routine, which is the first of the page the client read last. One that was
+ * removed gets `routineNotFound`, and the client reads the newest page again. A bot that never was gets
+ * `notFound`. There are at most [`ROUTINES_MAX`](crate::bounds::ROUTINES_MAX), so a client that shows them reads
+ * every page.
+ *
+ * A client holds each once, by its `routineId`, and the events apply on top of the pages. It drops them all at
+ * a `stateRead`, reads them again, and drops a page it asked for before that state.
+ */
+export interface ReadRoutines {
+  readonly type: "readRoutines";
+  /** Only the routines of this bot. Absent for those of all. */
+  readonly botId?: BotId;
+  /** Absent for the newest page. */
+  readonly before?: RoutineId;
+}
+export function decodeReadRoutines(j: unknown, at = "$"): ReadRoutines {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "readRoutines") fail(`${at}.type`, "expected readRoutines");
+  const $botId = own(o, "botId");
+  const $before = own(o, "before");
+  return {
+    type: "readRoutines",
+    ...($botId === undefined || $botId === null ? {} : { botId: (text($botId, `${at}.botId`, 64) as BotId) }),
+    ...($before === undefined || $before === null ? {} : { before: (text($before, `${at}.before`, 64) as RoutineId) }),
+  };
+}
+export function encodeReadRoutines(v: ReadRoutines): Record<string, unknown> {
+  return {
+    type: "readRoutines",
+    ...(v.botId === undefined ? {} : { botId: v.botId }),
+    ...(v.before === undefined ? {} : { before: v.before }),
+  };
+}
+/**
+ * Read a page of the [runs](crate::RoutineRun) of a routine, those that did not happen among them. The
+ * service answers with `routineRunsRead`, at most
+ * [`ROUTINE_RUNS_PAGE_MAX`](crate::bounds::ROUTINE_RUNS_PAGE_MAX) of them, or `routineNotFound`.
+ *
+ * They come in the order of their `dueAt`. Without `before`, it is the newest page. With `before`, it holds the
+ * ones just before that run. The service keeps the last
+ * [`ROUTINE_RUNS_MAX`](crate::bounds::ROUTINE_RUNS_MAX): a `before` that it dropped since gets an empty page.
+ */
+export interface ReadRoutineRuns {
+  readonly type: "readRoutineRuns";
+  readonly routineId: RoutineId;
+  /** Absent for the newest page. */
+  readonly before?: RoutineRunId;
+}
+export function decodeReadRoutineRuns(j: unknown, at = "$"): ReadRoutineRuns {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "readRoutineRuns") fail(`${at}.type`, "expected readRoutineRuns");
+  const $before = own(o, "before");
+  return {
+    type: "readRoutineRuns",
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+    ...($before === undefined || $before === null ? {} : { before: (text($before, `${at}.before`, 64) as RoutineRunId) }),
+  };
+}
+export function encodeReadRoutineRuns(v: ReadRoutineRuns): Record<string, unknown> {
+  return {
+    type: "readRoutineRuns",
+    routineId: v.routineId,
+    ...(v.before === undefined ? {} : { before: v.before }),
+  };
+}
+/**
+ * Create a routine, `active` from the start. The service sends `routineChanged`, and answers with
+ * [`RoutineCreated`](crate::RoutineCreated), whole again to a resend.
+ *
+ * It refuses with `tooManyRoutines`, with `notFound` a bot or a channel that is not there, with
+ * `botNotInChannel`, with `noDays`, with `unknownZone`, and with `invalid` a [blank](crate::is_blank) name or
+ * text, a day that comes twice, or a time that no clock shows. A schedule of a kind the service does not know
+ * gets `unknownCommand`.
+ */
+export interface CreateRoutine {
+  readonly type: "createRoutine";
+  readonly plan: RoutinePlan;
+}
+export function decodeCreateRoutine(j: unknown, at = "$"): CreateRoutine {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "createRoutine") fail(`${at}.type`, "expected createRoutine");
+  return {
+    type: "createRoutine",
+    plan: decodeRoutinePlan(need(o, "plan", at), `${at}.plan`),
+  };
+}
+export function encodeCreateRoutine(v: CreateRoutine): Record<string, unknown> {
+  return {
+    type: "createRoutine",
+    plan: encodeRoutinePlan(v.plan),
+  };
+}
+/**
+ * Put another plan in the place of the one a routine has. It holds from the next time on: a run that began
+ * keeps the text it began with. The service sends `routineChanged`, with the next `revision`.
+ *
+ * A run that waits to begin ends as `didNotRun` with `planChanged` when the plan has another bot or
+ * another channel, or, for a run of the schedule, another schedule. Else it waits on, and begins with the new
+ * name and text. A routine that began by its schedule today does not again,
+ * whatever the new time: see [`Routine`](crate::Routine).
+ *
+ * It gets `routineChangedMeanwhile` when the `revision` is not the one the routine has: the client shows the
+ * newer one and sends nothing by itself. It is refused as [`CreateRoutine`] is too, but for `tooManyRoutines`,
+ * with `routineNotFound`, and with `noticesFull` when as many devices wrote the routine as it holds
+ * [notices](crate::RoutineNotice) of.
+ *
+ * A routine that was paused for its place, `botLeftChannel` or `channelRemoved`, is `active` again. One the
+ * owner or its failures paused stays so.
+ */
+export interface ChangeRoutine {
+  readonly type: "changeRoutine";
+  readonly routineId: RoutineId;
+  /** The one of the routine the owner saw. */
+  readonly revision: number;
+  readonly plan: RoutinePlan;
+}
+export function decodeChangeRoutine(j: unknown, at = "$"): ChangeRoutine {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "changeRoutine") fail(`${at}.type`, "expected changeRoutine");
+  return {
+    type: "changeRoutine",
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+    revision: int(need(o, "revision", at), `${at}.revision`, 0, 4294967295),
+    plan: decodeRoutinePlan(need(o, "plan", at), `${at}.plan`),
+  };
+}
+export function encodeChangeRoutine(v: ChangeRoutine): Record<string, unknown> {
+  return {
+    type: "changeRoutine",
+    routineId: v.routineId,
+    revision: v.revision,
+    plan: encodeRoutinePlan(v.plan),
+  };
+}
+/**
+ * Pause a routine. A run that began goes on. One that waits to begin, the owner's own too, ends as `didNotRun`
+ * with `routinePaused`: its `routineRunChanged` comes before the `routineChanged`. A routine that is paused
+ * already, for whatever reason, gets `commandAccepted` with `alreadyApplied`, keeps its reason, and a run the
+ * owner asked for since waits on.
+ */
+export interface PauseRoutine {
+  readonly type: "pauseRoutine";
+  readonly routineId: RoutineId;
+}
+export function decodePauseRoutine(j: unknown, at = "$"): PauseRoutine {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "pauseRoutine") fail(`${at}.type`, "expected pauseRoutine");
+  return {
+    type: "pauseRoutine",
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+  };
+}
+export function encodePauseRoutine(v: PauseRoutine): Record<string, unknown> {
+  return {
+    type: "pauseRoutine",
+    routineId: v.routineId,
+  };
+}
+/**
+ * Have a paused routine run by itself again, from its next time on. Its failures count from zero. One that is
+ * active gets `commandAccepted` with `alreadyApplied`. One paused for its place gets `botNotInChannel`, and
+ * takes a [`ChangeRoutine`].
+ */
+export interface ResumeRoutine {
+  readonly type: "resumeRoutine";
+  readonly routineId: RoutineId;
+}
+export function decodeResumeRoutine(j: unknown, at = "$"): ResumeRoutine {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "resumeRoutine") fail(`${at}.type`, "expected resumeRoutine");
+  return {
+    type: "resumeRoutine",
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+  };
+}
+export function encodeResumeRoutine(v: ResumeRoutine): Record<string, unknown> {
+  return {
+    type: "resumeRoutine",
+    routineId: v.routineId,
+  };
+}
+/**
+ * Run a routine once, now, whether it is active or paused. The service writes a run whose `cause` is `owner`,
+ * sends `routineRunChanged`, and answers `commandAccepted`.
+ *
+ * The run moves neither the `nextAt` nor the state, and counts neither as the one run of its day nor among the
+ * failures that pause a routine. What keeps a run from beginning keeps this one too, and the run then says so:
+ * it waits, or it did not run.
+ *
+ * While a run of the routine is open, waiting or begun, it gets `routineRunOpen`. A routine that lost its place
+ * gets `botNotInChannel`, and a full space `spaceFull`.
+ */
+export interface RunRoutine {
+  readonly type: "runRoutine";
+  readonly routineId: RoutineId;
+}
+export function decodeRunRoutine(j: unknown, at = "$"): RunRoutine {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "runRoutine") fail(`${at}.type`, "expected runRoutine");
+  return {
+    type: "runRoutine",
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+  };
+}
+export function encodeRunRoutine(v: RunRoutine): Record<string, unknown> {
+  return {
+    type: "runRoutine",
+    routineId: v.routineId,
+  };
+}
+/**
+ * Remove a routine, with its history, for good. The service sends [`RoutineRemoved`](crate::RoutineRemoved). A
+ * run that waits to begin does not run, and goes with the history, with no event of its own. One already removed gets `commandAccepted` with `alreadyApplied`, one
+ * that never was `routineNotFound`.
+ */
+export interface RemoveRoutine {
+  readonly type: "removeRoutine";
+  readonly routineId: RoutineId;
+}
+export function decodeRemoveRoutine(j: unknown, at = "$"): RemoveRoutine {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "removeRoutine") fail(`${at}.type`, "expected removeRoutine");
+  return {
+    type: "removeRoutine",
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+  };
+}
+export function encodeRemoveRoutine(v: RemoveRoutine): Record<string, unknown> {
+  return {
+    type: "removeRoutine",
+    routineId: v.routineId,
+  };
+}
+/**
+ * The owner saw this [notice](crate::RoutineNotice) of a routine. The service dismisses it for every client, and
+ * sends `routineChanged` without it.
+ *
+ * The device that left it gets `invalid`: a device cannot dismiss its own notice. One the routine does not have
+ * gets `commandAccepted` with `alreadyApplied`, so one sent again late never dismisses what the owner did not
+ * see. So does one of a routine that was removed.
+ */
+export interface DismissRoutineNotice {
+  readonly type: "dismissRoutineNotice";
+  readonly routineId: RoutineId;
+  readonly noticeId: RoutineNoticeId;
+}
+export function decodeDismissRoutineNotice(j: unknown, at = "$"): DismissRoutineNotice {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "dismissRoutineNotice") fail(`${at}.type`, "expected dismissRoutineNotice");
+  return {
+    type: "dismissRoutineNotice",
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+    noticeId: (text(need(o, "noticeId", at), `${at}.noticeId`, 64) as RoutineNoticeId),
+  };
+}
+export function encodeDismissRoutineNotice(v: DismissRoutineNotice): Record<string, unknown> {
+  return {
+    type: "dismissRoutineNotice",
+    routineId: v.routineId,
+    noticeId: v.noticeId,
   };
 }
 
@@ -2468,6 +2778,150 @@ export const UpdateNoticeId = (value: string): UpdateNoticeId => value as Update
 export type TaskId = string & { readonly __brand: "TaskId" };
 export const TaskId = (value: string): TaskId => value as TaskId;
 
+/** A [Routine](crate#glossary). */
+export type RoutineId = string & { readonly __brand: "RoutineId" };
+export const RoutineId = (value: string): RoutineId => value as RoutineId;
+
+/** One [run](crate::RoutineRun) of a routine. */
+export type RoutineRunId = string & { readonly __brand: "RoutineRunId" };
+export const RoutineRunId = (value: string): RoutineRunId => value as RoutineRunId;
+
+/** What the owner writes of a [`Routine`]. It travels whole: a change that gives one part gives them all. */
+export interface RoutinePlan {
+  /** Not [blank](crate::is_blank), which the service sees to. Two routines can have the same. */
+  readonly name: string;
+  /** What to do, as the bot gets it. Not [blank](crate::is_blank). */
+  readonly text: string;
+  readonly botId: BotId;
+  /** Where it runs and tells the result: the bot's own conversation, or a channel the bot is in. */
+  readonly channelId: ChannelId;
+  readonly schedule: RoutineSchedule;
+}
+export function decodeRoutinePlan(j: unknown, at = "$"): RoutinePlan {
+  const o = obj(j, at);
+  return {
+    name: text(need(o, "name", at), `${at}.name`, 40),
+    text: text(need(o, "text", at), `${at}.text`, 4000),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    schedule: decodeRoutineSchedule(need(o, "schedule", at), `${at}.schedule`),
+  };
+}
+export function encodeRoutinePlan(v: RoutinePlan): Record<string, unknown> {
+  return {
+    name: v.name,
+    text: v.text,
+    botId: v.botId,
+    channelId: v.channelId,
+    schedule: encodeRoutineSchedule(v.schedule),
+  };
+}
+
+/**
+ * When a [`Routine`] runs. A client shows one it does not know as a routine that runs at times this version
+ * cannot tell, and does not offer to edit it.
+ */
+export type RoutineSchedule = WeeklySchedule | RoutineScheduleUnknown;
+/** A schedule this build does not know. Keeps every field that arrived. */
+export interface RoutineScheduleUnknown {
+  readonly kind: "$unknown";
+  readonly raw: Readonly<Record<string, unknown>>;
+}
+export function decodeRoutineSchedule(j: unknown, at = "$"): RoutineSchedule {
+  const o = obj(j, at);
+  switch (tagOf(o, "kind", at)) {
+    case "weekly":
+      return decodeWeeklySchedule(o, at);
+    default:
+      return { kind: "$unknown", raw: unknownMember(o, at, 4, 512) };
+  }
+}
+export function encodeRoutineSchedule(v: RoutineSchedule): Record<string, unknown> {
+  switch (v.kind) {
+    case "weekly":
+      return encodeWeeklySchedule(v);
+    case "$unknown":
+      return v.raw;
+  }
+}
+/**
+ * On some days of the week, at one time of the day. A [`Routine`] begins by it at most once per day of the
+ * `zone`, also when the owner changes the time, the days or the zone after it began: then the day counts as
+ * used in the new zone, and `nextAt` is on a later one.
+ *
+ * The time is that of a clock on a wall in the `zone`. Where the clock goes forward over it, the routine
+ * runs at the first moment after. Where it happens twice, at the first.
+ */
+export interface WeeklySchedule {
+  readonly kind: "weekly";
+  /** Each at most once. Their order says nothing. The service refuses an empty list with `noDays`. */
+  readonly days: readonly Weekday[];
+  /** 0 to 23. The service refuses another with `invalid`. */
+  readonly hour: number;
+  /** 0 to 59. The service refuses another with `invalid`. */
+  readonly minute: number;
+  /** It stays with the routine when the owner travels. */
+  readonly zone: ZoneName;
+}
+export function decodeWeeklySchedule(j: unknown, at = "$"): WeeklySchedule {
+  const o = obj(j, at);
+  if (tagOf(o, "kind", at) !== "weekly") fail(`${at}.kind`, "expected weekly");
+  return {
+    kind: "weekly",
+    days: arr(need(o, "days", at), `${at}.days`, 7).map((x0, i0) => decodeWeekday(x0, `${at}.days[${i0}]`)),
+    hour: int(need(o, "hour", at), `${at}.hour`, 0, 255),
+    minute: int(need(o, "minute", at), `${at}.minute`, 0, 255),
+    zone: (text(need(o, "zone", at), `${at}.zone`, 64) as ZoneName),
+  };
+}
+export function encodeWeeklySchedule(v: WeeklySchedule): Record<string, unknown> {
+  return {
+    kind: "weekly",
+    days: v.days.map((x0) => encodeWeekday(x0)),
+    hour: v.hour,
+    minute: v.minute,
+    zone: v.zone,
+  };
+}
+
+export type Weekday = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday" | WeekdayUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface WeekdayUnknown {
+  readonly raw: string;
+}
+export function decodeWeekday(j: unknown, at = "$"): Weekday {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "monday":
+    case "tuesday":
+    case "wednesday":
+    case "thursday":
+    case "friday":
+    case "saturday":
+    case "sunday":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeWeekday(v: Weekday): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/**
+ * A time zone by its name in the IANA database, as in `America/Sao_Paulo`. The service refuses one it does
+ * not know with `unknownZone`. A client that does not know one shows the name.
+ */
+export type ZoneName = string & { readonly __brand: "ZoneName" };
+export const ZoneName = (value: string): ZoneName => value as ZoneName;
+
+/**
+ * One [notice of a routine](crate::RoutineNotice). The service gives each its own, and never the same
+ * twice.
+ */
+export type RoutineNoticeId = string & { readonly __brand: "RoutineNoticeId" };
+export const RoutineNoticeId = (value: string): RoutineNoticeId => value as RoutineNoticeId;
+
 /**
  * One frame from the service: an event of the space's history, which has a `seq`, or the reply
  * to a command, which has a `commandId`. A frame with both or neither is refused.
@@ -2540,7 +2994,7 @@ export function encodeEventEnvelope(v: EventEnvelope): Record<string, unknown> {
   };
 }
 
-export type Event = MessageAdded | MessageDelta | TaskStateChanged | AuthorizationPending | MessageCreated | MessageAppended | MessageFinished | MessageFailed | ChannelPreviewChanged | UnreadChanged | BotChanged | BotActivityChanged | BotRequestOpened | BotRequestResolved | AwayDismissed | SpaceFullChanged | DevicesChanged | DeviceLinkEnded | ChannelChanged | ChannelRemoved | BotRemoved | SpacesChanged | ComputerChanged | UpdateChanged | TaskChanged | EventUnknown;
+export type Event = MessageAdded | MessageDelta | TaskStateChanged | AuthorizationPending | MessageCreated | MessageAppended | MessageFinished | MessageFailed | ChannelPreviewChanged | UnreadChanged | BotChanged | BotActivityChanged | BotRequestOpened | BotRequestResolved | AwayDismissed | SpaceFullChanged | DevicesChanged | DeviceLinkEnded | ChannelChanged | ChannelRemoved | BotRemoved | SpacesChanged | ComputerChanged | UpdateChanged | TaskChanged | RoutineChanged | RoutineRemoved | RoutineRunChanged | EventUnknown;
 /**
  * A kind this build does not know, sent by a newer service. Keeps every field that arrived.
  * The client ignores it.
@@ -2602,6 +3056,12 @@ export function decodeEvent(j: unknown, at = "$"): Event {
       return decodeUpdateChanged(o, at);
     case "taskChanged":
       return decodeTaskChanged(o, at);
+    case "routineChanged":
+      return decodeRoutineChanged(o, at);
+    case "routineRemoved":
+      return decodeRoutineRemoved(o, at);
+    case "routineRunChanged":
+      return decodeRoutineRunChanged(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -2658,6 +3118,12 @@ export function encodeEvent(v: Event): Record<string, unknown> {
       return encodeUpdateChanged(v);
     case "taskChanged":
       return encodeTaskChanged(v);
+    case "routineChanged":
+      return encodeRoutineChanged(v);
+    case "routineRemoved":
+      return encodeRoutineRemoved(v);
+    case "routineRunChanged":
+      return encodeRoutineRunChanged(v);
     case "$unknown":
       return v.raw;
   }
@@ -3352,9 +3818,77 @@ export function encodeTaskChanged(v: TaskChanged): Record<string, unknown> {
     task: encodeTask(v.task),
   };
 }
+/**
+ * A routine was created, or anything it holds changed but its `lastRun` and `openRun` alone. Holds the whole routine, and
+ * replaces the one the client has with that `routineId`. One the client does not hold is new, or of a page
+ * it did not read: never an event it lost.
+ */
+export interface RoutineChanged {
+  readonly type: "routineChanged";
+  readonly routine: Routine;
+}
+export function decodeRoutineChanged(j: unknown, at = "$"): RoutineChanged {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "routineChanged") fail(`${at}.type`, "expected routineChanged");
+  return {
+    type: "routineChanged",
+    routine: decodeRoutine(need(o, "routine", at), `${at}.routine`),
+  };
+}
+export function encodeRoutineChanged(v: RoutineChanged): Record<string, unknown> {
+  return {
+    type: "routineChanged",
+    routine: encodeRoutine(v.routine),
+  };
+}
+/**
+ * A routine was removed, with its history: by the owner, or because its bot was, before the `botRemoved`. The
+ * messages it wrote and their tasks stay, and one that did not end goes on.
+ */
+export interface RoutineRemoved {
+  readonly type: "routineRemoved";
+  readonly routineId: RoutineId;
+}
+export function decodeRoutineRemoved(j: unknown, at = "$"): RoutineRemoved {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "routineRemoved") fail(`${at}.type`, "expected routineRemoved");
+  return {
+    type: "routineRemoved",
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+  };
+}
+export function encodeRoutineRemoved(v: RoutineRemoved): Record<string, unknown> {
+  return {
+    type: "routineRemoved",
+    routineId: v.routineId,
+  };
+}
+/**
+ * A run came due, went on, or ended, or it did not happen. Holds the whole run, and replaces the one the
+ * client has with that `runId`. A client that holds the routine also keeps its `lastRun` and its `openRun` from
+ * here, by the rule on [`Routine`](crate::Routine). One of a routine the client does not hold it ignores.
+ */
+export interface RoutineRunChanged {
+  readonly type: "routineRunChanged";
+  readonly run: RoutineRun;
+}
+export function decodeRoutineRunChanged(j: unknown, at = "$"): RoutineRunChanged {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "routineRunChanged") fail(`${at}.type`, "expected routineRunChanged");
+  return {
+    type: "routineRunChanged",
+    run: decodeRoutineRun(need(o, "run", at), `${at}.run`),
+  };
+}
+export function encodeRoutineRunChanged(v: RoutineRunChanged): Record<string, unknown> {
+  return {
+    type: "routineRunChanged",
+    run: encodeRoutineRun(v.run),
+  };
+}
 
 /** Who wrote a message. */
-export type Author = PersonAuthor | BotAuthor | AuthorUnknown;
+export type Author = PersonAuthor | BotAuthor | RoutineAuthor | AuthorUnknown;
 /** A kind of author this build does not know. Keeps every field that arrived. */
 export interface AuthorUnknown {
   readonly kind: "$unknown";
@@ -3367,6 +3901,8 @@ export function decodeAuthor(j: unknown, at = "$"): Author {
       return decodePersonAuthor(o, at);
     case "bot":
       return decodeBotAuthor(o, at);
+    case "routine":
+      return decodeRoutineAuthor(o, at);
     default:
       return { kind: "$unknown", raw: unknownMember(o, at, 4, 128) };
   }
@@ -3377,6 +3913,8 @@ export function encodeAuthor(v: Author): Record<string, unknown> {
       return encodePersonAuthor(v);
     case "bot":
       return encodeBotAuthor(v);
+    case "routine":
+      return encodeRoutineAuthor(v);
     case "$unknown":
       return v.raw;
   }
@@ -3415,6 +3953,29 @@ export function encodeBotAuthor(v: BotAuthor): Record<string, unknown> {
   return {
     kind: "bot",
     botId: v.botId,
+  };
+}
+/**
+ * A routine, when its time came: the text is what the owner wrote there. The `routine` of the message has
+ * what to show of it. From version 8.
+ */
+export interface RoutineAuthor {
+  readonly kind: "routine";
+  /** It may have been removed since. */
+  readonly routineId: RoutineId;
+}
+export function decodeRoutineAuthor(j: unknown, at = "$"): RoutineAuthor {
+  const o = obj(j, at);
+  if (tagOf(o, "kind", at) !== "routine") fail(`${at}.kind`, "expected routine");
+  return {
+    kind: "routine",
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+  };
+}
+export function encodeRoutineAuthor(v: RoutineAuthor): Record<string, unknown> {
+  return {
+    kind: "routine",
+    routineId: v.routineId,
   };
 }
 
@@ -3597,12 +4158,18 @@ export interface Message {
    * older than version 3, and in a message that failed under one.
    */
   readonly failure?: FailureReason;
+  /**
+   * What to show of the routine that wrote it. There when the author is a
+   * [`Routine`](crate::Author::Routine), and absent otherwise.
+   */
+  readonly routine?: RoutineMark;
 }
 export function decodeMessage(j: unknown, at = "$"): Message {
   const o = obj(j, at);
   const $replyTo = own(o, "replyTo");
   const $commandId = own(o, "commandId");
   const $failure = own(o, "failure");
+  const $routine = own(o, "routine");
   return {
     messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
     channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
@@ -3614,6 +4181,7 @@ export function decodeMessage(j: unknown, at = "$"): Message {
     ...($commandId === undefined || $commandId === null ? {} : { commandId: (text($commandId, `${at}.commandId`, 64) as CommandId) }),
     state: decodeMessageState(need(o, "state", at), `${at}.state`),
     ...($failure === undefined || $failure === null ? {} : { failure: decodeFailureReason($failure, `${at}.failure`) }),
+    ...($routine === undefined || $routine === null ? {} : { routine: decodeRoutineMark($routine, `${at}.routine`) }),
   };
 }
 export function encodeMessage(v: Message): Record<string, unknown> {
@@ -3628,6 +4196,7 @@ export function encodeMessage(v: Message): Record<string, unknown> {
     ...(v.commandId === undefined ? {} : { commandId: v.commandId }),
     state: encodeMessageState(v.state),
     ...(v.failure === undefined ? {} : { failure: encodeFailureReason(v.failure) }),
+    ...(v.routine === undefined ? {} : { routine: encodeRoutineMark(v.routine) }),
   };
 }
 
@@ -3676,6 +4245,69 @@ export function decodeFailureReason(j: unknown, at = "$"): FailureReason {
   }
 }
 export function encodeFailureReason(v: FailureReason): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/**
+ * What a message written by a routine shows of it. It is as it was then, and stays when the routine is
+ * changed or removed.
+ */
+export interface RoutineMark {
+  readonly name: string;
+  /** The `dueAt` of the run. */
+  readonly dueAt: Timestamp;
+  /** As in [`RunWork`]. */
+  readonly lateWhy?: RunObstacle;
+}
+export function decodeRoutineMark(j: unknown, at = "$"): RoutineMark {
+  const o = obj(j, at);
+  const $lateWhy = own(o, "lateWhy");
+  return {
+    name: text(need(o, "name", at), `${at}.name`, 40),
+    dueAt: (shaped(need(o, "dueAt", at), `${at}.dueAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+    ...($lateWhy === undefined || $lateWhy === null ? {} : { lateWhy: decodeRunObstacle($lateWhy, `${at}.lateWhy`) }),
+  };
+}
+export function encodeRoutineMark(v: RoutineMark): Record<string, unknown> {
+  return {
+    name: v.name,
+    dueAt: v.dueAt,
+    ...(v.lateWhy === undefined ? {} : { lateWhy: encodeRunObstacle(v.lateWhy) }),
+  };
+}
+
+/**
+ * What kept a run from its time: it began late, or did not run. A client says of one it does not know
+ * only that, and gives no reason.
+ *
+ * The last four end a run that waited, and are never why one began late.
+ */
+export type RunObstacle = "computerOff" | "botPaused" | "botBusy" | "lastRunAwaitsOwner" | "lastRunOpen" | "othersRunning" | "usageLimit" | "spaceFull" | "routinePaused" | "botLeftChannel" | "channelRemoved" | "planChanged" | RunObstacleUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface RunObstacleUnknown {
+  readonly raw: string;
+}
+export function decodeRunObstacle(j: unknown, at = "$"): RunObstacle {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "computerOff":
+    case "botPaused":
+    case "botBusy":
+    case "lastRunAwaitsOwner":
+    case "lastRunOpen":
+    case "othersRunning":
+    case "usageLimit":
+    case "spaceFull":
+    case "routinePaused":
+    case "botLeftChannel":
+    case "channelRemoved":
+    case "planChanged":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeRunObstacle(v: RunObstacle): string {
   return typeof v === "string" ? v : v.raw;
 }
 
@@ -5083,7 +5715,7 @@ export function encodeTask(v: Task): Record<string, unknown> {
 }
 
 /** What a [`Task`] came from. A client shows one it does not know as a task, and says nothing of where it came from. */
-export type TaskOrigin = TaskOriginMessage | TaskOriginUnknown;
+export type TaskOrigin = TaskOriginMessage | RoutineOrigin | TaskOriginUnknown;
 /** An origin this build does not know. Keeps every field that arrived. */
 export interface TaskOriginUnknown {
   readonly kind: "$unknown";
@@ -5094,6 +5726,8 @@ export function decodeTaskOrigin(j: unknown, at = "$"): TaskOrigin {
   switch (tagOf(o, "kind", at)) {
     case "message":
       return decodeTaskOriginMessage(o, at);
+    case "routine":
+      return decodeRoutineOrigin(o, at);
     default:
       return { kind: "$unknown", raw: unknownMember(o, at, 4, 256) };
   }
@@ -5102,6 +5736,8 @@ export function encodeTaskOrigin(v: TaskOrigin): Record<string, unknown> {
   switch (v.kind) {
     case "message":
       return encodeTaskOriginMessage(v);
+    case "routine":
+      return encodeRoutineOrigin(v);
     case "$unknown":
       return v.raw;
   }
@@ -5120,6 +5756,33 @@ export function decodeTaskOriginMessage(j: unknown, at = "$"): TaskOriginMessage
 export function encodeTaskOriginMessage(_v: TaskOriginMessage): Record<string, unknown> {
   return {
     kind: "message",
+  };
+}
+/**
+ * A run of a routine, from version 8. It is a task from its start, with or without steps, and its title is the
+ * name of the routine until the bot gives one. It is never `suspended` with `stepsLeft`: the bot that stops
+ * with steps undone ends it as `done`, because nobody may be there to answer.
+ */
+export interface RoutineOrigin {
+  readonly kind: "routine";
+  /** The routine may have been removed since. */
+  readonly routineId: RoutineId;
+  readonly runId: RoutineRunId;
+}
+export function decodeRoutineOrigin(j: unknown, at = "$"): RoutineOrigin {
+  const o = obj(j, at);
+  if (tagOf(o, "kind", at) !== "routine") fail(`${at}.kind`, "expected routine");
+  return {
+    kind: "routine",
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+    runId: (text(need(o, "runId", at), `${at}.runId`, 64) as RoutineRunId),
+  };
+}
+export function encodeRoutineOrigin(v: RoutineOrigin): Record<string, unknown> {
+  return {
+    kind: "routine",
+    routineId: v.routineId,
+    runId: v.runId,
   };
 }
 
@@ -5246,7 +5909,7 @@ export function encodeTaskOutcomeCancelled(_v: TaskOutcomeCancelled): Record<str
  * What ended the last try of a [`Task`] that failed. A client says of one it does not know only that
  * the task failed.
  */
-export type TaskFailure = "botFailed" | "interrupted" | TaskFailureUnknown;
+export type TaskFailure = "botFailed" | "interrupted" | "tookTooLong" | TaskFailureUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface TaskFailureUnknown {
   readonly raw: string;
@@ -5256,12 +5919,475 @@ export function decodeTaskFailure(j: unknown, at = "$"): TaskFailure {
   switch (s) {
     case "botFailed":
     case "interrupted":
+    case "tookTooLong":
       return s;
     default:
       return { raw: s };
   }
 }
 export function encodeTaskFailure(v: TaskFailure): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/**
+ * A [Routine](crate#glossary), as it is now.
+ *
+ * It begins by its schedule at most once per day, whatever the owner changes that day, and never beside
+ * itself. The day is that of the zone its schedule has now, at the moment the run begins. One that did not
+ * run does not use up the day, and neither does a `runRoutine`, which does not count.
+ *
+ * A time that passed while the computer was off runs when it is back, once and for the latest of them,
+ * however many days went by. The ones before are runs that [did not happen](RunProgress::DidNotRun). One
+ * that begins so uses up the day it begins on, though it was due on another.
+ */
+export interface Routine {
+  readonly routineId: RoutineId;
+  /**
+   * Which writing of the `plan` this is, from 1. `changeRoutine` names the one the owner saw. A pause, a
+   * run, or a notice does not move it.
+   */
+  readonly revision: number;
+  readonly plan: RoutinePlan;
+  readonly state: RoutineState;
+  /**
+   * When it runs next by its schedule: the first of its times still ahead that is on a day it did not begin
+   * on. Moved from 8:00 to 9:00 at 8:30, one that began at 8:00 runs next on its next day, and one that did
+   * not begin runs at 9:00. There while it is `active` and its schedule has a next time, and absent
+   * otherwise. A `runRoutine` does not move it.
+   */
+  readonly nextAt?: Timestamp;
+  /**
+   * The run with the latest `dueAt`. Absent when it never had one. `routineRunChanged` alone says that it
+   * changed: a client that holds the routine takes a run from there when it is this one, or due later.
+   */
+  readonly lastRun?: RoutineRun;
+  /**
+   * The run that waits to begin, or that began and did not end, when it is not the `lastRun`: the times
+   * that passed meanwhile are runs due later, which did not happen. A routine has at most one open run, and
+   * it is here or it is the `lastRun`, never both. So this is absent when the `lastRun` is open, and when no run is.
+   * Its bot is never a removed one.
+   *
+   * `routineRunChanged` alone says that it changed. A client that holds the routine puts the run in the
+   * place of the one it has here or as the `lastRun` with the same `runId`, and drops from here one that
+   * ended. A run due later than the `lastRun` takes its place, and the one before, when it is open, comes
+   * here. Any other run changes nothing of the routine. Of a [`RunProgress`] it does not know, a client takes
+   * the run for open.
+   */
+  readonly openRun?: RoutineRun;
+  /** Which devices wrote it, of those whose notice was not dismissed. The oldest comes first. Often empty. */
+  readonly notices: readonly RoutineNotice[];
+}
+export function decodeRoutine(j: unknown, at = "$"): Routine {
+  const o = obj(j, at);
+  const $nextAt = own(o, "nextAt");
+  const $lastRun = own(o, "lastRun");
+  const $openRun = own(o, "openRun");
+  return {
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+    revision: int(need(o, "revision", at), `${at}.revision`, 0, 4294967295),
+    plan: decodeRoutinePlan(need(o, "plan", at), `${at}.plan`),
+    state: decodeRoutineState(need(o, "state", at), `${at}.state`),
+    ...($nextAt === undefined || $nextAt === null ? {} : { nextAt: (shaped($nextAt, `${at}.nextAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp) }),
+    ...($lastRun === undefined || $lastRun === null ? {} : { lastRun: decodeRoutineRun($lastRun, `${at}.lastRun`) }),
+    ...($openRun === undefined || $openRun === null ? {} : { openRun: decodeRoutineRun($openRun, `${at}.openRun`) }),
+    notices: arr(need(o, "notices", at), `${at}.notices`, 4).map((x0, i0) => decodeRoutineNotice(x0, `${at}.notices[${i0}]`)),
+  };
+}
+export function encodeRoutine(v: Routine): Record<string, unknown> {
+  return {
+    routineId: v.routineId,
+    revision: v.revision,
+    plan: encodeRoutinePlan(v.plan),
+    state: encodeRoutineState(v.state),
+    ...(v.nextAt === undefined ? {} : { nextAt: v.nextAt }),
+    ...(v.lastRun === undefined ? {} : { lastRun: encodeRoutineRun(v.lastRun) }),
+    ...(v.openRun === undefined ? {} : { openRun: encodeRoutineRun(v.openRun) }),
+    notices: v.notices.map((x0) => encodeRoutineNotice(x0)),
+  };
+}
+
+/**
+ * Whether a [`Routine`] runs by itself. A client says of a state it does not know nothing but the rest of the
+ * routine, and not that it is active.
+ */
+export type RoutineState = RoutineStateActive | RoutinePause | RoutineStateUnknown;
+/** A state this build does not know. Keeps every field that arrived. */
+export interface RoutineStateUnknown {
+  readonly state: "$unknown";
+  readonly raw: Readonly<Record<string, unknown>>;
+}
+export function decodeRoutineState(j: unknown, at = "$"): RoutineState {
+  const o = obj(j, at);
+  switch (tagOf(o, "state", at)) {
+    case "active":
+      return decodeRoutineStateActive(o, at);
+    case "paused":
+      return decodeRoutinePause(o, at);
+    default:
+      return { state: "$unknown", raw: unknownMember(o, at, 4, 256) };
+  }
+}
+export function encodeRoutineState(v: RoutineState): Record<string, unknown> {
+  switch (v.state) {
+    case "active":
+      return encodeRoutineStateActive(v);
+    case "paused":
+      return encodeRoutinePause(v);
+    case "$unknown":
+      return v.raw;
+  }
+}
+export interface RoutineStateActive {
+  readonly state: "active";
+}
+export function decodeRoutineStateActive(j: unknown, at = "$"): RoutineStateActive {
+  const o = obj(j, at);
+  if (tagOf(o, "state", at) !== "active") fail(`${at}.state`, "expected active");
+  return {
+    state: "active",
+  };
+}
+export function encodeRoutineStateActive(_v: RoutineStateActive): Record<string, unknown> {
+  return {
+    state: "active",
+  };
+}
+/**
+ * It does not run by itself until it is active again. The times that pass meanwhile are no runs, and
+ * are not in its history.
+ */
+export interface RoutinePause {
+  readonly state: "paused";
+  readonly why: PauseReason;
+}
+export function decodeRoutinePause(j: unknown, at = "$"): RoutinePause {
+  const o = obj(j, at);
+  if (tagOf(o, "state", at) !== "paused") fail(`${at}.state`, "expected paused");
+  return {
+    state: "paused",
+    why: decodePauseReason(need(o, "why", at), `${at}.why`),
+  };
+}
+export function encodeRoutinePause(v: RoutinePause): Record<string, unknown> {
+  return {
+    state: "paused",
+    why: encodePauseReason(v.why),
+  };
+}
+
+/**
+ * Why a [`Routine`] is paused. All but `owner` ask something of the owner. A client says of one it does not
+ * know only that the routine is paused, and offers to resume it.
+ */
+export type PauseReason = "owner" | "failures" | "botLeftChannel" | "channelRemoved" | PauseReasonUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface PauseReasonUnknown {
+  readonly raw: string;
+}
+export function decodePauseReason(j: unknown, at = "$"): PauseReason {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "owner":
+    case "failures":
+    case "botLeftChannel":
+    case "channelRemoved":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodePauseReason(v: PauseReason): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/** One time a [`Routine`] ran, or should have. */
+export interface RoutineRun {
+  readonly runId: RoutineRunId;
+  readonly routineId: RoutineId;
+  /** The bot it was for, which need not be the one the routine has now, and may have been removed since. */
+  readonly botId: BotId;
+  /**
+   * The time it was for: the planned one, or when the owner asked. It never changes, and orders the runs: no
+   * two of a routine have the same.
+   */
+  readonly dueAt: Timestamp;
+  readonly cause: RunCause;
+  readonly progress: RunProgress;
+}
+export function decodeRoutineRun(j: unknown, at = "$"): RoutineRun {
+  const o = obj(j, at);
+  return {
+    runId: (text(need(o, "runId", at), `${at}.runId`, 64) as RoutineRunId),
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
+    dueAt: (shaped(need(o, "dueAt", at), `${at}.dueAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+    cause: decodeRunCause(need(o, "cause", at), `${at}.cause`),
+    progress: decodeRunProgress(need(o, "progress", at), `${at}.progress`),
+  };
+}
+export function encodeRoutineRun(v: RoutineRun): Record<string, unknown> {
+  return {
+    runId: v.runId,
+    routineId: v.routineId,
+    botId: v.botId,
+    dueAt: v.dueAt,
+    cause: encodeRunCause(v.cause),
+    progress: encodeRunProgress(v.progress),
+  };
+}
+
+/** What made a [`RoutineRun`]. A client says nothing of one it does not know. */
+export type RunCause = "schedule" | "owner" | RunCauseUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface RunCauseUnknown {
+  readonly raw: string;
+}
+export function decodeRunCause(j: unknown, at = "$"): RunCause {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "schedule":
+    case "owner":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeRunCause(v: RunCause): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/** How far a [`RoutineRun`] came. A client shows one it does not know by its time alone. */
+export type RunProgress = RunProgressWaiting | RunWork | MissedRun | RunProgressUnknown;
+/** A progress this build does not know. Keeps every field that arrived. */
+export interface RunProgressUnknown {
+  readonly kind: "$unknown";
+  readonly raw: Readonly<Record<string, unknown>>;
+}
+export function decodeRunProgress(j: unknown, at = "$"): RunProgress {
+  const o = obj(j, at);
+  switch (tagOf(o, "kind", at)) {
+    case "waiting":
+      return decodeRunProgressWaiting(o, at);
+    case "began":
+      return decodeRunWork(o, at);
+    case "didNotRun":
+      return decodeMissedRun(o, at);
+    default:
+      return { kind: "$unknown", raw: unknownMember(o, at, 4, 1024) };
+  }
+}
+export function encodeRunProgress(v: RunProgress): Record<string, unknown> {
+  switch (v.kind) {
+    case "waiting":
+      return encodeRunProgressWaiting(v);
+    case "began":
+      return encodeRunWork(v);
+    case "didNotRun":
+      return encodeMissedRun(v);
+    case "$unknown":
+      return v.raw;
+  }
+}
+/**
+ * Its time came and it did not begin yet: the bot is at work elsewhere, or as many routines run as the
+ * service lets at once. It has no message and no task, and begins with the name and the text the routine
+ * has then.
+ *
+ * It ends as `didNotRun` when the day ends in the zone of the routine, with what kept it, or before, with
+ * `routinePaused`, `botLeftChannel`, `channelRemoved` or `planChanged`. When the routine is removed it goes
+ * with it, and has no end of its own.
+ */
+export interface RunProgressWaiting {
+  readonly kind: "waiting";
+}
+export function decodeRunProgressWaiting(j: unknown, at = "$"): RunProgressWaiting {
+  const o = obj(j, at);
+  if (tagOf(o, "kind", at) !== "waiting") fail(`${at}.kind`, "expected waiting");
+  return {
+    kind: "waiting",
+  };
+}
+export function encodeRunProgressWaiting(_v: RunProgressWaiting): Record<string, unknown> {
+  return {
+    kind: "waiting",
+  };
+}
+/**
+ * The work of a run: a message in the conversation, by [`Author::Routine`](crate::Author::Routine), and the
+ * [`Task`](crate::Task) it began.
+ *
+ * It says of the task what the history shows, so a client reads no task for it. It is over when the
+ * `state` is `finished`, and then never changes again.
+ */
+export interface RunWork {
+  readonly kind: "began";
+  readonly taskId: TaskId;
+  /** Where it ran, which need not be where the routine runs now. */
+  readonly channelId: ChannelId;
+  /** The message it wrote there. */
+  readonly messageId: MessageId;
+  /** When it wrote it. */
+  readonly startedAt: Timestamp;
+  /** What kept it from beginning at its `dueAt`. Absent when it began on time. */
+  readonly lateWhy?: RunObstacle;
+  /** That of its task. */
+  readonly state: TaskState;
+  /** That of its task. There when the `state` is `finished`, and absent otherwise. */
+  readonly outcome?: TaskOutcome;
+  /** There when the `state` is `finished`, and absent otherwise. */
+  readonly endedAt?: Timestamp;
+  /**
+   * How long the bot worked, without the waits for the owner. There when the `state` is `finished`, and
+   * absent otherwise.
+   */
+  readonly workedSeconds?: number;
+  /** Absent when the bot gave none. With an `outcome` of `done` some can be left, and a client says so. */
+  readonly steps?: RunSteps;
+  /**
+   * One line of the bot's own words on how it went, or on what went wrong. A client shows it as text, and
+   * as the bot's. Absent when there is none.
+   */
+  readonly result?: string;
+}
+export function decodeRunWork(j: unknown, at = "$"): RunWork {
+  const o = obj(j, at);
+  if (tagOf(o, "kind", at) !== "began") fail(`${at}.kind`, "expected began");
+  const $lateWhy = own(o, "lateWhy");
+  const $outcome = own(o, "outcome");
+  const $endedAt = own(o, "endedAt");
+  const $workedSeconds = own(o, "workedSeconds");
+  const $steps = own(o, "steps");
+  const $result = own(o, "result");
+  return {
+    kind: "began",
+    taskId: (text(need(o, "taskId", at), `${at}.taskId`, 64) as TaskId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
+    startedAt: (shaped(need(o, "startedAt", at), `${at}.startedAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+    ...($lateWhy === undefined || $lateWhy === null ? {} : { lateWhy: decodeRunObstacle($lateWhy, `${at}.lateWhy`) }),
+    state: decodeTaskState(need(o, "state", at), `${at}.state`),
+    ...($outcome === undefined || $outcome === null ? {} : { outcome: decodeTaskOutcome($outcome, `${at}.outcome`) }),
+    ...($endedAt === undefined || $endedAt === null ? {} : { endedAt: (shaped($endedAt, `${at}.endedAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp) }),
+    ...($workedSeconds === undefined || $workedSeconds === null ? {} : { workedSeconds: int($workedSeconds, `${at}.workedSeconds`, 0, 4294967295) }),
+    ...($steps === undefined || $steps === null ? {} : { steps: decodeRunSteps($steps, `${at}.steps`) }),
+    ...($result === undefined || $result === null ? {} : { result: text($result, `${at}.result`, 120) }),
+  };
+}
+export function encodeRunWork(v: RunWork): Record<string, unknown> {
+  return {
+    kind: "began",
+    taskId: v.taskId,
+    channelId: v.channelId,
+    messageId: v.messageId,
+    startedAt: v.startedAt,
+    ...(v.lateWhy === undefined ? {} : { lateWhy: encodeRunObstacle(v.lateWhy) }),
+    state: encodeTaskState(v.state),
+    ...(v.outcome === undefined ? {} : { outcome: encodeTaskOutcome(v.outcome) }),
+    ...(v.endedAt === undefined ? {} : { endedAt: v.endedAt }),
+    ...(v.workedSeconds === undefined ? {} : { workedSeconds: v.workedSeconds }),
+    ...(v.steps === undefined ? {} : { steps: encodeRunSteps(v.steps) }),
+    ...(v.result === undefined ? {} : { result: v.result }),
+  };
+}
+/** It will not run. It never becomes anything else. */
+export interface MissedRun {
+  readonly kind: "didNotRun";
+  readonly why: RunObstacle;
+}
+export function decodeMissedRun(j: unknown, at = "$"): MissedRun {
+  const o = obj(j, at);
+  if (tagOf(o, "kind", at) !== "didNotRun") fail(`${at}.kind`, "expected didNotRun");
+  return {
+    kind: "didNotRun",
+    why: decodeRunObstacle(need(o, "why", at), `${at}.why`),
+  };
+}
+export function encodeMissedRun(v: MissedRun): Record<string, unknown> {
+  return {
+    kind: "didNotRun",
+    why: encodeRunObstacle(v.why),
+  };
+}
+
+/** How many steps the bot gave, and how many of them it said were done. */
+export interface RunSteps {
+  readonly done: number;
+  readonly total: number;
+}
+export function decodeRunSteps(j: unknown, at = "$"): RunSteps {
+  const o = obj(j, at);
+  return {
+    done: int(need(o, "done", at), `${at}.done`, 0, 4294967295),
+    total: int(need(o, "total", at), `${at}.total`, 0, 4294967295),
+  };
+}
+export function encodeRunSteps(v: RunSteps): Record<string, unknown> {
+  return {
+    done: v.done,
+    total: v.total,
+  };
+}
+
+/**
+ * A device created a [`Routine`], or changed its plan. A routine goes on after its device is taken out, so
+ * every other device shows the notice until one of them dismisses it with
+ * [`DismissRoutineNotice`](crate::DismissRoutineNotice). It goes with the routine when that is removed.
+ *
+ * No notice takes the place of another device's. The device that left one does not show it, and cannot
+ * dismiss it. A device that writes the routine again while its notice is there has that one still, with a
+ * new `noticeId`: a dismissal of what the owner saw before does not reach what they did not.
+ */
+export interface RoutineNotice {
+  /** What `dismissRoutineNotice` names it by. */
+  readonly noticeId: RoutineNoticeId;
+  readonly clientId: ClientId;
+  /**
+   * What that device called itself then. It may have left the list of devices since. A claim, as
+   * in [`Device`](crate::Device).
+   */
+  readonly deviceName: string;
+  /** The first of what the device did since its last notice was dismissed. */
+  readonly what: RoutineWriting;
+  /** When it did that. */
+  readonly at: Timestamp;
+}
+export function decodeRoutineNotice(j: unknown, at = "$"): RoutineNotice {
+  const o = obj(j, at);
+  return {
+    noticeId: (text(need(o, "noticeId", at), `${at}.noticeId`, 64) as RoutineNoticeId),
+    clientId: (text(need(o, "clientId", at), `${at}.clientId`, 64) as ClientId),
+    deviceName: text(need(o, "deviceName", at), `${at}.deviceName`, 40),
+    what: decodeRoutineWriting(need(o, "what", at), `${at}.what`),
+    at: (shaped(need(o, "at", at), `${at}.at`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+  };
+}
+export function encodeRoutineNotice(v: RoutineNotice): Record<string, unknown> {
+  return {
+    noticeId: v.noticeId,
+    clientId: v.clientId,
+    deviceName: v.deviceName,
+    what: encodeRoutineWriting(v.what),
+    at: v.at,
+  };
+}
+
+/** What a device did to a [`Routine`]. A client says of one it does not know that the routine was changed. */
+export type RoutineWriting = "created" | "changed" | RoutineWritingUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface RoutineWritingUnknown {
+  readonly raw: string;
+}
+export function decodeRoutineWriting(j: unknown, at = "$"): RoutineWriting {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "created":
+    case "changed":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeRoutineWriting(v: RoutineWriting): string {
   return typeof v === "string" ? v : v.raw;
 }
 
@@ -5297,7 +6423,7 @@ export function encodeReplyEnvelope(v: ReplyEnvelope): Record<string, unknown> {
   };
 }
 
-export type Reply = Welcome | StateRead | MessagesRead | RequestRead | CommandAccepted | CommandRejected | EndedRequestsRead | DevicesRemoved | DeviceLinkMade | FoldersRead | BotMade | BotSettingsRead | FolderNoticesRead | RemovedBotsRead | RemovedBotNoticesRead | ChannelMade | SpaceMade | TasksRead | TaskRead | ReplyUnknown;
+export type Reply = Welcome | StateRead | MessagesRead | RequestRead | CommandAccepted | CommandRejected | EndedRequestsRead | DevicesRemoved | DeviceLinkMade | FoldersRead | BotMade | BotSettingsRead | FolderNoticesRead | RemovedBotsRead | RemovedBotNoticesRead | ChannelMade | SpaceMade | TasksRead | TaskRead | RoutinesRead | RoutineRunsRead | RoutineCreated | ReplyUnknown;
 /**
  * A kind this build does not know, sent by a newer service. Keeps every field that arrived.
  * The command it answers is answered, and was not rejected.
@@ -5347,6 +6473,12 @@ export function decodeReply(j: unknown, at = "$"): Reply {
       return decodeTasksRead(o, at);
     case "taskRead":
       return decodeTaskRead(o, at);
+    case "routinesRead":
+      return decodeRoutinesRead(o, at);
+    case "routineRunsRead":
+      return decodeRoutineRunsRead(o, at);
+    case "routineCreated":
+      return decodeRoutineCreated(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -5391,6 +6523,12 @@ export function encodeReply(v: Reply): Record<string, unknown> {
       return encodeTasksRead(v);
     case "taskRead":
       return encodeTaskRead(v);
+    case "routinesRead":
+      return encodeRoutinesRead(v);
+    case "routineRunsRead":
+      return encodeRoutineRunsRead(v);
+    case "routineCreated":
+      return encodeRoutineCreated(v);
     case "$unknown":
       return v.raw;
   }
@@ -6160,6 +7298,111 @@ export function encodeTaskRead(v: TaskRead): Record<string, unknown> {
     ...(v.removedBots === undefined ? {} : { removedBots: v.removedBots.map((x0) => encodeBotFace(x0)) }),
   };
 }
+/**
+ * A page of routines, in answer to `readRoutines`. It holds them as they are at `position`, and the events of
+ * routines apply on top. A client takes them in place of those it holds with the same ids.
+ */
+export interface RoutinesRead {
+  readonly type: "routinesRead";
+  /** As in [`MessagesRead`]: it does not set the last `seq` applied. */
+  readonly position: bigint;
+  /** The one created first comes first. */
+  readonly routines: readonly Routine[];
+  /** There are more before the first one here. A page that says so is not empty. */
+  readonly hasOlder: boolean;
+  /** The time zone of the computer that runs FoldBots, which a client offers first for a new routine. */
+  readonly zone: ZoneName;
+  /**
+   * Each removed bot that a `lastRun` of this page was for, once, as in [`TasksRead`]. Neither a routine nor its
+   * `openRun` ever has a removed bot: the one goes with it, and the other ends. Absent when there is none.
+   */
+  readonly removedBots?: readonly BotFace[];
+}
+export function decodeRoutinesRead(j: unknown, at = "$"): RoutinesRead {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "routinesRead") fail(`${at}.type`, "expected routinesRead");
+  const $removedBots = own(o, "removedBots");
+  return {
+    type: "routinesRead",
+    position: u64(need(o, "position", at), `${at}.position`),
+    routines: arr(need(o, "routines", at), `${at}.routines`, 4).map((x0, i0) => decodeRoutine(x0, `${at}.routines[${i0}]`)),
+    hasOlder: bool(need(o, "hasOlder", at), `${at}.hasOlder`),
+    zone: (text(need(o, "zone", at), `${at}.zone`, 64) as ZoneName),
+    ...($removedBots === undefined || $removedBots === null ? {} : { removedBots: arr($removedBots, `${at}.removedBots`, 4).map((x0, i0) => decodeBotFace(x0, `${at}.removedBots[${i0}]`)) }),
+  };
+}
+export function encodeRoutinesRead(v: RoutinesRead): Record<string, unknown> {
+  return {
+    type: "routinesRead",
+    position: v.position.toString(),
+    routines: v.routines.map((x0) => encodeRoutine(x0)),
+    hasOlder: v.hasOlder,
+    zone: v.zone,
+    ...(v.removedBots === undefined ? {} : { removedBots: v.removedBots.map((x0) => encodeBotFace(x0)) }),
+  };
+}
+/**
+ * A page of the runs of a routine, in answer to `readRoutineRuns`. It holds them as they are at `position`,
+ * and `routineRunChanged` applies on top.
+ */
+export interface RoutineRunsRead {
+  readonly type: "routineRunsRead";
+  /** As in [`MessagesRead`]: it does not set the last `seq` applied. */
+  readonly position: bigint;
+  readonly routineId: RoutineId;
+  /** The one due first comes first. */
+  readonly runs: readonly RoutineRun[];
+  /** There are more before the first one here. A page that says so is not empty. */
+  readonly hasOlder: boolean;
+  /**
+   * Each removed bot that a run of this page was for, once, as in [`TasksRead`]: the owner can have given
+   * the routine to another one. The service ends a page sooner that would have more of them than this
+   * holds. Absent when there is none.
+   */
+  readonly removedBots?: readonly BotFace[];
+}
+export function decodeRoutineRunsRead(j: unknown, at = "$"): RoutineRunsRead {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "routineRunsRead") fail(`${at}.type`, "expected routineRunsRead");
+  const $removedBots = own(o, "removedBots");
+  return {
+    type: "routineRunsRead",
+    position: u64(need(o, "position", at), `${at}.position`),
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+    runs: arr(need(o, "runs", at), `${at}.runs`, 20).map((x0, i0) => decodeRoutineRun(x0, `${at}.runs[${i0}]`)),
+    hasOlder: bool(need(o, "hasOlder", at), `${at}.hasOlder`),
+    ...($removedBots === undefined || $removedBots === null ? {} : { removedBots: arr($removedBots, `${at}.removedBots`, 4).map((x0, i0) => decodeBotFace(x0, `${at}.removedBots[${i0}]`)) }),
+  };
+}
+export function encodeRoutineRunsRead(v: RoutineRunsRead): Record<string, unknown> {
+  return {
+    type: "routineRunsRead",
+    position: v.position.toString(),
+    routineId: v.routineId,
+    runs: v.runs.map((x0) => encodeRoutineRun(x0)),
+    hasOlder: v.hasOlder,
+    ...(v.removedBots === undefined ? {} : { removedBots: v.removedBots.map((x0) => encodeBotFace(x0)) }),
+  };
+}
+/** The routine that `createRoutine` created. Its `routineChanged` came before. A resend gets this again. */
+export interface RoutineCreated {
+  readonly type: "routineCreated";
+  readonly routineId: RoutineId;
+}
+export function decodeRoutineCreated(j: unknown, at = "$"): RoutineCreated {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "routineCreated") fail(`${at}.type`, "expected routineCreated");
+  return {
+    type: "routineCreated",
+    routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
+  };
+}
+export function encodeRoutineCreated(v: RoutineCreated): Record<string, unknown> {
+  return {
+    type: "routineCreated",
+    routineId: v.routineId,
+  };
+}
 
 /** The [Space](crate#glossary) as its owner sees it. */
 export interface SpaceProfile {
@@ -6307,7 +7550,7 @@ export function encodeBotFace(v: BotFace): Record<string, unknown> {
  * A service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:
  * the pages that use them begin with `readFolders` and `readBotSettings`.
  */
-export type Ability = "makeBots" | "existingFolders" | "editBots" | "changeFolder" | "pauseBots" | "removeBots" | "channels" | "spaces" | "asksFirst" | "publishOnItsOwn" | "updates" | "tasks" | AbilityUnknown;
+export type Ability = "makeBots" | "existingFolders" | "editBots" | "changeFolder" | "pauseBots" | "removeBots" | "channels" | "spaces" | "asksFirst" | "publishOnItsOwn" | "updates" | "tasks" | "routines" | AbilityUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface AbilityUnknown {
   readonly raw: string;
@@ -6327,6 +7570,7 @@ export function decodeAbility(j: unknown, at = "$"): Ability {
     case "publishOnItsOwn":
     case "updates":
     case "tasks":
+    case "routines":
       return s;
     default:
       return { raw: s };
@@ -6817,7 +8061,7 @@ export function encodeRecommendation(v: Recommendation): Record<string, unknown>
  * Why the service did not apply a command. A client treats a reason it does not know as a
  * refusal it must not retry.
  */
-export type CommandRejection = "unknownCommand" | "unsupportedVersion" | "helloFirst" | "notFound" | "notOffered" | "requestEnded" | "notShown" | "idReused" | "invalid" | "spaceFull" | "tooManyDevices" | "nameTaken" | "folderRefused" | "computerUnreachable" | "computerFull" | "botWorking" | "loginMayNotPublish" | "madeInFile" | "tooMany" | "waitingFull" | "noticesFull" | "spaceNotEmpty" | "offerGone" | "updateOpen" | "updateChanging" | "needsComputer" | "taskNotFound" | "taskEnded" | "busy" | CommandRejectionUnknown;
+export type CommandRejection = "unknownCommand" | "unsupportedVersion" | "helloFirst" | "notFound" | "notOffered" | "requestEnded" | "notShown" | "idReused" | "invalid" | "spaceFull" | "tooManyDevices" | "nameTaken" | "folderRefused" | "computerUnreachable" | "computerFull" | "botWorking" | "loginMayNotPublish" | "madeInFile" | "tooMany" | "waitingFull" | "noticesFull" | "spaceNotEmpty" | "offerGone" | "updateOpen" | "updateChanging" | "needsComputer" | "taskNotFound" | "taskEnded" | "routineNotFound" | "routineChangedMeanwhile" | "routineRunOpen" | "tooManyRoutines" | "unknownZone" | "noDays" | "botNotInChannel" | "busy" | CommandRejectionUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface CommandRejectionUnknown {
   readonly raw: string;
@@ -6853,6 +8097,13 @@ export function decodeCommandRejection(j: unknown, at = "$"): CommandRejection {
     case "needsComputer":
     case "taskNotFound":
     case "taskEnded":
+    case "routineNotFound":
+    case "routineChangedMeanwhile":
+    case "routineRunOpen":
+    case "tooManyRoutines":
+    case "unknownZone":
+    case "noDays":
+    case "botNotInChannel":
     case "busy":
       return s;
     default:

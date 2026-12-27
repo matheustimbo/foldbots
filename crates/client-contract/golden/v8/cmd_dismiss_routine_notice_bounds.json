@@ -1,0 +1,8 @@
+{
+  "commandId": "cmd_dismiss_routine_notice_bounds-0f3a9c2e7b5d",
+  "command": {
+    "type": "dismissRoutineNotice",
+    "routineId": "routine_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "noticeId": "notice_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+}

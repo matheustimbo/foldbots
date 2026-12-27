@@ -1,0 +1,22 @@
+{
+  "seq": "1",
+  "at": "2026-12-28T11:00:00Z",
+  "event": {
+    "type": "messageCreated",
+    "message": {
+      "messageId": "m_28",
+      "channelId": "ch_pipa",
+      "author": {
+        "kind": "routine",
+        "routineId": "routine_1"
+      },
+      "sentAt": "2026-12-28T11:00:00Z",
+      "text": "Resuma o que mudou.",
+      "attachments": [],
+      "state": "complete",
+      "routine": {
+        "dueAt": "2026-12-28T11:00:00Z"
+      }
+    }
+  }
+}
