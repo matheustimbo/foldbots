@@ -92,6 +92,10 @@ final class _Page {
   /// The connection was cut on purpose, and the browser says so.
   bool mayFail = false;
 
+  /// The device is being removed. A page that was still opening its socket is then refused there too: it shows
+  /// what it kept before it is connected.
+  bool isRemoved = false;
+
   /// What went wrong, but for what the browser says of an answer that lets nobody in.
   List<String> get errors => [..._errors, ..._tab.errors];
 
@@ -102,7 +106,10 @@ final class _Page {
         final entry = params['entry']! as Map<String, Object?>;
         final path = Uri.tryParse('${entry['url']}')?.path;
         final refused =
-            '${entry['text']}'.contains(' 401 ') && path == '/session';
+            '${entry['text']}'.contains(' 401 ') && path == '/session' ||
+            isRemoved &&
+                '${entry['text']}'.startsWith('WebSocket connection to ') &&
+                '${entry['text']}'.contains("/service' failed: HTTP Auth");
         final cut = mayFail && '${entry['source']}' == 'network';
         if (entry['level'] == 'error' && !refused && !cut) {
           _errors.add('${entry['text']} (${entry['url']})');
@@ -394,6 +401,7 @@ void main() {
     page.isClean();
 
     // Another device removes it.
+    page.isRemoved = true;
     other.client.removeDevice(device);
     await page.says('Este aparelho foi removido.');
     await page.load();
