@@ -1354,7 +1354,6 @@ ${app:+$app
 }  "engine": {
     "endpoint": "http://127.0.0.1:$engine_port",
     "session": $(json "$folder/keys/engine-node"),
-    "cli": $(json "$here/bin/t3"),
     "base_dir": $(json "$here/engine"),
     "model": $(json "$model")
   }
@@ -1380,8 +1379,7 @@ END
     "look": { "shape": "cat", "color": "mint", "eyes": "round", "mouth": "smile", "cheek": "freckles", "temperament": "curious" }
   }],
   "engine": {
-    "node": $(json "$here/node.json"),
-    "session": $(json "$folder/keys/engine-central")
+    "node": $(json "$here/node.json")
   }
 }
 END
@@ -1730,8 +1728,29 @@ session() {
   for right in "$@"; do rights+=(--scope "$right"); done
   "$here/bin/t3" auth session issue --token-only --ttl 30d "${rights[@]}" --base-dir "$here/engine" \
     2>"$folder/logs/session.log" </dev/null | sed -n 1p >"$file.new" && [ -s "$file.new" ] ||
-    did_not_start engine "It gave no session to the other two. Why is in $folder/logs/session.log"
+    did_not_start engine "It gave no session to the node service. Why is in $folder/logs/session.log"
   mv -fT -- "$file.new" "$file"
+}
+
+# The page's service of an older version had a session of its own, and each start made one more. This one speaks to
+# T3 Code by the node service, so they are taken back here, all that this script ever made with those rights,
+# in the data that this version has. The file says that it is to do, and goes once it is done.
+take_back_sessions() {
+  local key="$folder/keys/engine-central" all one left=0
+  [ -e "$key" ] || return 0
+  of_engine() { "$here/bin/t3" auth session "$@" --base-dir "$here/engine" 2>>"$folder/logs/session.log" </dev/null; }
+  # One line for each: its id, its rights and whose it is. The node service's is always among them.
+  all="$(of_engine list --json | tr -d '[:space:]' | sed 's/{"sessionId"/\n&/g' |
+    sed -nE 's/^\{"sessionId":"([0-9a-z-]+)".*"scopes":\[([^]]*)\],"subject":"([^"]*)".*/\1 \2 \3/p')" || all=
+  [ -n "$all" ] || left=1
+  while read -r one; do
+    [ -z "$one" ] || of_engine revoke "$one" >/dev/null || left=1
+  done < <(sed -n 's/ "orchestration:read","orchestration:operate" cli-issued-session$//p' <<<"$all")
+  if [ "$left" = 0 ]; then
+    rm -f -- "$key"
+    return
+  fi
+  say "An old key of the page's service could not be taken back from T3 Code. The bots work as before, and the next start tries again."
 }
 
 # The page's service lists itself below its home while it runs, and `pair` looks there. So both have one
@@ -1797,7 +1816,7 @@ start_pieces() {
   say "Starting T3 Code..."
   start_engine
   session engine-node orchestration:read orchestration:operate settings:write providers:manage
-  session engine-central orchestration:read orchestration:operate
+  take_back_sessions
   say "Starting the node service..."
   # Every way a version comes to run goes through here, `back` and the way back after an update too.
   use_never || fail "$folder/never could not be read again. Is the disk full? The node service was not started, since the app could then give a bot a folder that you closed."

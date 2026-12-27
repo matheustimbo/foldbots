@@ -114,17 +114,17 @@ run status
 
 {
   echo "$token"
-  cat "$LAB/test/keys/engine-node" "$LAB/test/keys/engine-central"
+  cat "$LAB/test/keys/engine-node"
   echo "${first_link#*#}"
   cat "$LAB/browser/second-code"
 } >"$LAB/secrets"
-[ "$(grep -cE '^.{20,}$' "$LAB/secrets")" -eq 5 ] || fail "the search does not have the five secrets it looks for"
+[ "$(grep -cE '^.{20,}$' "$LAB/secrets")" -eq 4 ] || fail "the search does not have the four secrets it looks for"
 grep -qF -f "$LAB/secrets" "$LAB/test/keys/engine-node" || fail "the search does not find a session where one is"
 search() {
   # shellcheck disable=SC2062 # The paths are files to read, not the pattern.
   { grep -rlaF -f "$LAB/secrets" "$LAB" || true; } |
     grep -vxF -e "$LAB/secrets" -e "$LAB/token" -e "$LAB/home/.claude/.credentials.json" -e "$LAB/browser/second-code" \
-      -e "$LAB/test/keys/engine-node" -e "$LAB/test/keys/engine-central" || true
+      -e "$LAB/test/keys/engine-node" || true
 }
 # The words go on standard input, or the grep would find itself.
 on_command_lines() {
