@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
@@ -366,18 +367,25 @@ class _OwnWordsState extends State<OwnWords> {
         child: child,
       );
     },
-    child: ConstrainedBox(
-      constraints: BoxConstraints(minHeight: 48, maxHeight: MediaQuery.heightOf(context) * 0.3),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: WordsField(
-          text: widget.text,
-          label: widget.label,
-          placeholder: widget.placeholder,
-          minLines: widget.minLines,
-          max: noteMax,
-          onChanged: widget.onChanged,
-          focusNode: _focus,
+    // Else the conversation, whose text can be selected, takes the tap on its edge, and the focus with it.
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      supportedDevices: const {PointerDeviceKind.touch},
+      onTap: _focus.requestFocus,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: 48, maxHeight: MediaQuery.heightOf(context) * 0.3),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: WordsField(
+            text: widget.text,
+            label: widget.label,
+            placeholder: widget.placeholder,
+            minLines: widget.minLines,
+            max: noteMax,
+            onChanged: widget.onChanged,
+            focusNode: _focus,
+          ),
         ),
       ),
     ),

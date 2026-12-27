@@ -1252,7 +1252,7 @@ class WorkWords {
   const WorkWords();
   String get title => 'Como trabalha';
 
-  /// "Mais forte, age direto, pergunta só para enviar".
+  /// "Opus 5.6, age direto, pergunta só para enviar".
   String all(String strength, String acts, String publishes) =>
       '$strength, ${acts.toLowerCase()}, ${publishes.toLowerCase()}';
   WorkStrengthWords get strength => const WorkStrengthWords();
@@ -1264,13 +1264,13 @@ class WorkStrengthWords {
   const WorkStrengthWords();
   String get name => 'Modelo';
   ({String name, String says}) choices(StrengthKnown of) => switch (of) {
-    .strongest => (name: 'Mais forte', says: 'Opus 5.6. Acerta mais em tarefas longas ou difíceis, e demora mais.'),
-    .fastest => (name: 'Mais rápido', says: 'Sonnet 5.6. Responde antes e gasta menos do seu plano.'),
+    .strongest => (name: 'Opus 5.6', says: 'Acerta mais em tarefas longas ou difíceis, e demora mais.'),
+    .fastest => (name: 'Sonnet 5.6', says: 'Responde antes e gasta menos do seu plano.'),
   };
   String get note => 'Usa o Claude Code que já está neste computador, com a sua conta. Não há nada para digitar.';
   ({String name, String says}) phrases(StrengthKnown of) => switch (of) {
-    .strongest => (name: 'Usa o modelo mais forte', says: 'Acerta mais em tarefas difíceis, e demora mais.'),
-    .fastest => (name: 'Usa o modelo mais rápido', says: 'Responde antes, e gasta menos do seu plano.'),
+    .strongest => (name: 'Usa o Opus 5.6', says: 'Acerta mais em tarefas difíceis, e demora mais.'),
+    .fastest => (name: 'Usa o Sonnet 5.6', says: 'Responde antes, e gasta menos do seu plano.'),
   };
 }
 

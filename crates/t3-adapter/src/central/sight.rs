@@ -4,7 +4,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
-use crate::ids::{ProviderInstanceId, ThreadId};
+use super::link::CUT;
+use crate::ids::{ProviderInstanceId, RunId, ThreadId};
 use crate::model::ThreadSummary;
 use crate::rpc::StreamRpc;
 use crate::turn::{Run, RunStatus, TurnStreamItem};
@@ -116,6 +117,17 @@ pub(super) struct Sight {
     /// The records that were read, of an event.
     pub read: Option<Record>,
     pub unread: Vec<Unread>,
+    /// The turns somebody had T3 Code end, each with whether it was this program, for the turn's mode.
+    pub stopped: Vec<(RunId, bool)>,
+}
+
+/// The turn this item says somebody ended, and whether that was this program for its mode.
+fn stopped(item: &Value) -> Option<(RunId, bool)> {
+    if item["type"] != "run_interrupt_request" {
+        return None;
+    }
+    let ours = item["message"] == CUT;
+    Some((RunId::new(item["runId"].as_str()?), ours))
 }
 
 const LISTS: [(&str, Kind); 4] = [
@@ -207,6 +219,18 @@ impl<'de> Deserialize<'de> for Sight {
             });
         }
         let kind = Kind::of_event(event);
+        let items = if snapshot {
+            value["projection"]["turnItems"]
+                .as_array()
+                .map(Vec::as_slice)
+        } else {
+            (kind == Some(Kind::Item)).then_some(std::slice::from_ref(payload))
+        };
+        let stopped = items
+            .unwrap_or_default()
+            .iter()
+            .filter_map(stopped)
+            .collect();
         let mut read = None;
         let mut told = turns(&value);
         if told.is_some() {
@@ -231,6 +255,7 @@ impl<'de> Deserialize<'de> for Sight {
             thread,
             read,
             unread: hidden,
+            stopped,
         })
     }
 }

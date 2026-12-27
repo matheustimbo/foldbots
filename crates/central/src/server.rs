@@ -5,7 +5,9 @@ use crate::bots::Bots;
 use crate::called::Called;
 use crate::computer::{Computer, OutOfReach};
 use crate::control;
-use crate::core::{Around, Conn, Core, Job, Lane, OnStep, Shared, Step, not_now, reply_frame};
+use crate::core::{
+    Around, Conn, Core, Job, Lane, News, OnStep, Shared, Step, not_now, reply_frame,
+};
 use crate::courier::{Reports, carry};
 use crate::devices::Asks;
 use crate::engine::Engine;
@@ -24,8 +26,8 @@ use crate::updater::Updater;
 use crate::web::Web;
 use client_contract::bounds::FRAME_BYTES_MAX;
 use client_contract::{
-    Ability, CLIENT_KEY_PREFIX, ClientId, CloseReason, Command, CommandEnvelope, EntryRefusal,
-    PairAnswer, PairRequest, SUBPROTOCOL, SessionRequest, is_blank,
+    Ability, BotId, CLIENT_KEY_PREFIX, ClientId, CloseReason, Command, CommandEnvelope,
+    EntryRefusal, PairAnswer, PairRequest, SUBPROTOCOL, SessionRequest, is_blank,
 };
 use futures_util::future::FusedFuture;
 use futures_util::stream::{SplitSink, SplitStream};
@@ -124,6 +126,8 @@ pub struct Central {
     around: JoinSet<()>,
     core: std::thread::JoinHandle<()>,
     core_ended: oneshot::Receiver<()>,
+    /// What tells the engine of the bots and hands it their deliveries ended.
+    carrying_ended: oneshot::Receiver<()>,
 }
 
 /// Starts the service over an open store that holds a space, with the engine `engine` makes from
@@ -138,8 +142,8 @@ pub async fn serve<E: Engine>(
 }
 
 /// The parts of contract version 5 that work with this computer. The service does its part of these alone,
-/// and each takes the first. Spaces are the service's own, and come with the bots that the owner can put in
-/// them.
+/// and each takes the first. Channels and spaces are the service's own, and come with the bots that the owner
+/// can put in them.
 fn abilities(computer: &dyn Computer) -> Vec<Ability> {
     let can = computer.abilities();
     if !can.contains(&Ability::MakeBots) {
@@ -148,10 +152,30 @@ fn abilities(computer: &dyn Computer) -> Vec<Ability> {
     let does = [
         Ability::MakeBots,
         Ability::ExistingFolders,
+        Ability::EditBots,
+        Ability::PauseBots,
+        Ability::RemoveBots,
         Ability::AsksFirst,
     ];
     let works = does.into_iter().filter(|ability| can.contains(ability));
-    works.chain([Ability::Spaces]).collect()
+    works.chain([Ability::Channels, Ability::Spaces]).collect()
+}
+
+/// Tells the engine, and gives the bot when it is a new one, whose deliveries begin after this.
+fn tell<E: Engine>(engine: &E, news: News) -> Option<BotId> {
+    match news {
+        News::Joins(bot) => {
+            let id = bot.bot.clone();
+            engine.runs(bot);
+            return Some(id);
+        }
+        News::Runs(bot) => engine.runs(bot),
+        News::Pauses(bot, paused) => engine.pauses(bot, paused),
+        News::Leaves(bot) => engine.leaves(bot),
+        // The core keeps this one.
+        News::Moves(..) => {}
+    }
+    None
 }
 
 /// As [`serve`], with the control socket already had: a program takes it before it opens the store.
@@ -178,14 +202,14 @@ pub(crate) async fn serve_on<E: Engine>(
     let clock = store.clock.clone();
     let has_updater = updater.is_some();
     let (errands, asked) = mpsc::unbounded_channel();
-    let (joined, mut joins) = mpsc::unbounded_channel();
+    let (news, mut heard) = mpsc::unbounded_channel();
     let core = Core::start(
         store,
         bots.as_ref(),
         (abilities(&*computer), updater),
         address,
         (limits, timing),
-        Around { errands, joined },
+        Around { errands, news },
         on_step as Option<OnStep>,
     )?;
     let shared = core.shared.clone();
@@ -205,9 +229,9 @@ pub(crate) async fn serve_on<E: Engine>(
 
     let reports = Reports::new(shared.clone());
     let engine = Arc::new(engine(reports.clone()));
-    // Those the core found in the store as it started, before anything is delivered to them.
-    while let Ok(bot) = joins.try_recv() {
-        engine.runs(bot);
+    // Of those the core found in the store as it started, before anything is delivered to them.
+    while let Ok((news, _)) = heard.try_recv() {
+        tell(&*engine, news);
     }
     let mut around = JoinSet::new();
     let mut carrying = JoinSet::new();
@@ -216,14 +240,21 @@ pub(crate) async fn serve_on<E: Engine>(
     }
     let (stop, stopped) = watch::channel(false);
     let (carried, mut stops) = (shared.clone(), stopped.clone());
+    let (carries, carrying_ended) = oneshot::channel();
     let carrying = tokio::spawn(async move {
+        let _carries: oneshot::Sender<()> = carries;
         loop {
             tokio::select! {
-                Some(joined) = joins.recv() => {
-                    let bot = joined.bot.clone();
-                    engine.runs(joined);
-                    carrying.spawn(carry(carried.clone(), engine.clone(), bot));
+                Some((news, waits)) = heard.recv() => {
+                    let joined = tell(&*engine, news);
+                    if let Some(waits) = waits {
+                        waits.send(()).ok();
+                    }
+                    if let Some(bot) = joined {
+                        carrying.spawn(carry(carried.clone(), engine.clone(), bot));
+                    }
                 }
+                Some(_) = carrying.join_next() => {}
                 _ = stops.wait_for(|stop| *stop) => break,
             }
         }
@@ -283,6 +314,7 @@ pub(crate) async fn serve_on<E: Engine>(
         around,
         core,
         core_ended,
+        carrying_ended,
     })
 }
 
@@ -311,9 +343,13 @@ impl Central {
         self.shared.queue.size()
     }
 
-    /// Resolves when the core's thread ended on its own, which only a bug makes it do.
+    /// Resolves when the core's thread ended on its own, or what hands things to the engine did. Only a bug
+    /// makes them do so, here or in the engine, and no bot gets anything after it.
     pub async fn failed(&mut self) {
-        (&mut self.core_ended).await.ok();
+        tokio::select! {
+            _ = &mut self.core_ended => {}
+            _ = &mut self.carrying_ended => {}
+        }
     }
 
     /// Closes every connection, and then the store. The core finishes the job it is at and the

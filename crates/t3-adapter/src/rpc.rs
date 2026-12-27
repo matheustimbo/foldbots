@@ -12,7 +12,7 @@ use crate::model::{
 use crate::requests::{
     Answer, ApprovalDecision, FreeText, PendingRequest, PendingRequests, RequestStreamItem,
 };
-use crate::turn::TurnStreamItem;
+use crate::turn::{ThreadWork, TurnStreamItem};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -163,6 +163,28 @@ impl GetThreadSummary {
 impl Rpc for GetThreadSummary {
     const TAG: &'static str = "orchestration.getThreadProjection";
     type Response = ThreadOnly;
+}
+
+/// How the turns of a thread stand, and the sessions its provider has open for it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetThreadWork {
+    thread_id: ThreadId,
+    fields: [&'static str; 2],
+}
+
+impl GetThreadWork {
+    pub fn new(thread_id: ThreadId) -> Self {
+        Self {
+            thread_id,
+            fields: ["runs", "providerSessions"],
+        }
+    }
+}
+
+impl Rpc for GetThreadWork {
+    const TAG: &'static str = "orchestration.getThreadProjection";
+    type Response = ThreadWork;
 }
 
 /// The requests a thread waits on, each with what it asks.

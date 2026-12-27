@@ -62,9 +62,11 @@ impl Engine for Lab {
                 Body::Message { channel, text, .. } => {
                     self.message(bot, channel, delivery.id, text).await
                 }
-                Body::Answer { request, answer } => {
-                    self.answered(bot, delivery.id, request, answer).await
-                }
+                Body::Answer {
+                    request, answer, ..
+                } => self.answered(bot, delivery.id, request, answer).await,
+                // It holds nothing back, and does nothing that lasts.
+                Body::Resumed | Body::Left { .. } => Ok(()),
             }
         };
         match run.await {

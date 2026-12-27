@@ -108,10 +108,31 @@ impl Lab {
         self.config(json!({ "engine": section }));
     }
 
-    fn raise_command(&self, id: &str, line: &str) {
+    pub fn raise_command(&self, id: &str, line: &str) {
         let ran = tool(id, "command_execution", json!({ "input": line }));
         let asked = approval(id, "command", line);
         self.raise(Some(ran), record(id, "command"), asked);
+    }
+
+    /// The same in one thread of several, by this turn.
+    pub fn raise_command_in(&self, thread: &str, run: &str, id: &str, line: &str) {
+        let of = json!({ "threadId": thread, "runId": run });
+        let ran = tool(id, "command_execution", json!({ "input": line }));
+        let asked = approval(id, "command", line);
+        for (kind, record) in [
+            ("turn-item.updated", over(ran, of.clone())),
+            (
+                "runtime-request.updated",
+                over(record(id, "command"), json!({ "threadId": thread })),
+            ),
+            ("turn-item.updated", over(asked, of)),
+        ] {
+            self.t3.tell_in(thread, kind, record);
+        }
+    }
+
+    pub fn raise_question(&self, id: &str) {
+        self.raise(None, record(id, "user_input"), asks(id, json!([color()])));
     }
 
     /// What this program told T3 Code of requests, once it is `n` commands.
@@ -1409,31 +1430,41 @@ async fn a_request_that_ends_in_t3_code_leaves_the_app() {
     clean(server.stop().await);
 }
 
-/// The owner answers, and T3 Code ended the request just before. Nothing comes of the answer, the
-/// terminal says so, and what the owner writes next goes on.
+/// The owner answers, and T3 Code ended the request just before. The terminal says that nothing came of an
+/// approval, the words of a note go to the bot as a message, and what the owner writes next goes on.
 #[tokio::test]
 async fn an_answer_that_comes_too_late_blocks_nothing() {
-    let lab = Lab::new().await;
-    let (server, mut owner) = lab.at_work().await;
-    lab.raise_command("r", "ls");
-    let asked = owner.asked("lia").await;
-    // The program does not hear of the end before the answer.
-    let status = json!("expired");
-    let thread = lab.t3.thread();
-    lab.t3
-        .state()
-        .threads
-        .get_mut(&thread)
-        .expect("it")
-        .requests[0]["status"] = status;
-    owner.approves(&asked).await;
-    server
-        .says("bot lia: your answer came after its request was over in T3 Code")
-        .await;
-    owner.write("lia", "more").await;
-    assert_eq!(lab.t3.until_asked(2).await, ["go", "more"]);
-    assert_eq!(lab.t3.done(RESPOND).len(), 0);
-    clean(server.stop().await);
+    for words in [None, Some("Ask Lola first")] {
+        let lab = Lab::new().await;
+        let (server, mut owner) = lab.at_work().await;
+        lab.raise_command("r", "ls");
+        let asked = owner.asked("lia").await;
+        // The program does not hear of the end before the answer.
+        let status = json!("expired");
+        let thread = lab.t3.thread();
+        lab.t3
+            .state()
+            .threads
+            .get_mut(&thread)
+            .expect("it")
+            .requests[0]["status"] = status;
+        let late = "bot lia: your answer came after its request was over in T3 Code";
+        if let Some(words) = words {
+            owner.answers(&asked, note(words)).await;
+            let sent = lab.t3.until_asked(2).await;
+            assert!(sent[1].contains(words), "{sent:?}");
+            assert!(sent[1].contains("Nothing was allowed"), "{sent:?}");
+        } else {
+            owner.approves(&asked).await;
+            server.says(late).await;
+        }
+        owner.write("lia", "more").await;
+        let n = if words.is_some() { 3 } else { 2 };
+        assert_eq!(lab.t3.until_asked(n).await[n - 1], "more");
+        assert_eq!(lab.t3.done(RESPOND).len(), 0);
+        let said = clean(server.stop().await);
+        assert_eq!(said.contains(late), words.is_none(), "{said}");
+    }
 }
 
 // ---------- either side starts again ----------
@@ -2041,8 +2072,8 @@ async fn a_turn_that_would_not_ask_is_stopped_and_told() {
                      you, though your file has it ask first. This program stopped it",
                 )
                 .await;
-            lab.stopped("run-1").await;
-            owner.until_it("lia", BotActivity::Idle).await;
+            // It had begun, so the owner is told that it was cut.
+            owner.until_it("lia", BotActivity::Error).await;
             // What it does next asks first, and goes on.
             owner.write("lia", "more").await;
             lab.t3.until_asked(2).await;
@@ -2050,7 +2081,8 @@ async fn a_turn_that_would_not_ask_is_stopped_and_told() {
         }
         owner.until_it("lia", BotActivity::Working).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(super::interrupts(&lab).len(), usize::from(asks));
+        assert_eq!(super::interrupts(&lab), Vec::<Value>::new());
+        assert_eq!(lab.t3.done("thread.stop").len(), usize::from(asks));
         let said = clean(server.stop().await);
         assert_eq!(said.contains("without asking you"), asks, "{said}");
     }

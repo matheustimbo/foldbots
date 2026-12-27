@@ -12,6 +12,7 @@ import 'screens/entry/entry_screen.dart';
 import 'shell/shell.dart';
 import 'store/select.dart';
 import 'theme/theme.dart';
+import 'ui/keyboard.dart';
 import 'ui/ring.dart';
 import 'ui/toast.dart';
 import 'words/words.dart';
@@ -100,11 +101,13 @@ class _FoldBotsAppState extends State<FoldBotsApp> with WidgetsBindingObserver {
                 toaster: _toaster,
                 child: ScrollConfiguration(
                   behavior: const AppScrolls(),
-                  child: Overlay.wrap(
-                    child: Select(
-                      // What the door still has to say of a link stays until the owner goes on, with the space there too.
-                      (state) => state.space != null && (state.entry == null || state.entry is EntryPaired),
-                      builder: (context, isIn, _) => isIn ? const Shell() : const EntryScreen(),
+                  child: TapClosesKeyboard(
+                    child: Overlay.wrap(
+                      child: Select(
+                        // What the door still has to say of a link stays until the owner goes on, with the space there too.
+                        (state) => state.space != null && (state.entry == null || state.entry is EntryPaired),
+                        builder: (context, isIn, _) => isIn ? const Shell() : const EntryScreen(),
+                      ),
                     ),
                   ),
                 ),
