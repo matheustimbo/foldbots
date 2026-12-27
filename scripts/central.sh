@@ -16,6 +16,10 @@ fail() {
   exit 1
 }
 
+# It reads /proc and uses GNU find: on another system it would build for minutes and then fail.
+[ "$(uname -s)" = Linux ] || [ -n "${FOLDBOTS_NOT_LINUX:-}" ] ||
+  fail "central runs whole on Linux alone. Run it there or leave it to CI, or see how far it gets here: FOLDBOTS_NOT_LINUX=1 mise run central"
+
 command -v node >/dev/null || fail "the central service's tests need Node. Run them with: mise run central"
 
 # The suite must not pass by running nothing: it lists at least this many tests.
