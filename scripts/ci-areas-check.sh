@@ -17,6 +17,7 @@ expect "web app" apps/web/src/i18n/pt.json
 expect "web app" design/tokens.json
 expect "web app" packages/foldies/data/geometry.json
 expect "client app" packages/foldbots_client/lib/foldbots_client.dart
+expect "client app" apps/app/tool/chrome.dart
 expect "app" packages/foldies_flutter/lib/foldies_flutter.dart
 expect "app" apps/app/lib/main.dart docs/flutter-app.md
 expect "" README.md AGENTS.md
