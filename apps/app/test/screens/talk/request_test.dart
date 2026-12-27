@@ -85,6 +85,27 @@ void main() {
       expect(detail.canRequestFocus && !detail.skipTraversal, isTrue);
     });
 
+    testWidgets('a letter that is on screen stays there when a keyboard comes and goes', (tester) async {
+      await openTalk(tester, bento(requests: [push()]));
+      await tester.pump(const Duration(seconds: 1));
+      final field = tester.getRect(find.byType(Composer));
+      // A phone says each step of it.
+      Future<void> keyboard(List<double> steps) async {
+        for (final tall in steps) {
+          tester.view.viewInsets = FakeViewPadding(bottom: tall);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pumpAndSettle();
+      }
+
+      final foot = tester.getRect(find.byType(Letter)).bottom;
+      await keyboard([60, 180, 300]);
+      expect(tester.getRect(find.byType(Composer)).bottom, field.bottom - 300);
+      expect(tester.getRect(find.byType(Letter)).bottom, foot - 300);
+      await keyboard([200, 80, 0]);
+      expect(tester.getRect(find.byType(Letter)).bottom, foot);
+    });
+
     testWidgets('gives every answer of an approval the same weight, also when the service recommends one', (
       tester,
     ) async {

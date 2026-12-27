@@ -10,6 +10,7 @@ import { useClient } from "./client-context.ts";
 import { Icon } from "./Icon.tsx";
 import { useSecondsLeft } from "./left.ts";
 import { deviceOrder, keepDeviceOrder, type DeviceOrder } from "./order.ts";
+import { Page } from "./Page.tsx";
 import { useRemoveButton, useRemoving, type Removing } from "./removing.ts";
 import { Plate } from "./Settings.tsx";
 import { useStill } from "./still.ts";
@@ -39,8 +40,6 @@ export interface DevicesProps {
   state: ClientState;
   /** The list of settings is beside it. */
   beside: boolean;
-  /** The button that adds a device is at the top, not at the foot. */
-  side: boolean;
   /** The device that is open. */
   open: ClientId | null;
   onOpen: (clientId: ClientId | null) => void;
@@ -49,12 +48,11 @@ export interface DevicesProps {
   notice: ReactNode;
 }
 
-export function Devices({ state, beside, side, open, onOpen, onBack, onAdd, notice }: DevicesProps) {
+export function Devices({ state, beside, open, onOpen, onBack, onAdd, notice }: DevicesProps) {
   const client = useClient();
   const say = useToast();
   const now = useNow();
   const [order, setOrder] = useState(deviceOrder);
-  const title = useRef<HTMLHeadingElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLElement>(null);
   /** The devices the owner removed here, until they leave the list. */
@@ -68,9 +66,6 @@ export function Devices({ state, beside, side, open, onOpen, onBack, onAdd, noti
     leaving.current.push({ clientId, name, more: after !== null });
   });
 
-  useEffect(() => {
-    title.current?.focus({ preventScroll: true });
-  }, []);
   useEffect(() => {
     const gone = leaving.current.filter(({ clientId }) => !devices.some((d) => d.clientId === clientId));
     const last = gone.at(-1);
@@ -127,94 +122,90 @@ export function Devices({ state, beside, side, open, onOpen, onBack, onAdd, noti
   const add = <AddButton state={state} onAdd={onAdd} />;
 
   return (
-    <section className="page" data-talk="channel" aria-label={t.devices.title} onKeyDown={onKeyDown}>
-      <header className="conversation-header page-header">
-        {!beside && (
-          <button type="button" className="icon-button" onClick={onBack} aria-label={t.devices.back}>
-            <Icon name="arrowLeft" size={23} />
-          </button>
+    <Page
+      title={t.devices.title}
+      under={devices.length > 1 ? t.settings.canOpen(devices.length) : t.devices.onlyThis}
+      back={t.devices.back}
+      onBack={beside ? null : onBack}
+      notice={notice}
+      scroll={scroller}
+      onKeyDown={onKeyDown}
+      foot={add}
+    >
+      <div className="page-column">
+        {after !== null && (
+          <>
+            <After
+              ref={card}
+              after={after}
+              state={state}
+              now={now}
+              removing={removing}
+              onDisarm={disarm}
+              onKeep={() => {
+                removing.disarm();
+                client.keepRest();
+                scroller.current?.focus({ preventScroll: true });
+              }}
+            />
+            <h2 className="others fb-text-group">{t.devices.others}</h2>
+          </>
         )}
-        <span className="conversation-title">
-          <h1 ref={title} tabIndex={-1} className="fb-text-title ellipsis">
-            {t.devices.title}
-          </h1>
-          <span className="page-under fb-text-situation">{devices.length > 1 ? t.settings.canOpen(devices.length) : t.devices.onlyThis}</span>
-        </span>
-        {side && add}
-      </header>
-      <div className="page-scroll" ref={scroller} tabIndex={-1}>
-        <div className="page-column">
-          {notice}
-          {after !== null && (
-            <>
-              <After
-                ref={card}
-                after={after}
+        {after === null && devices.length < 2 && <p className="page-hint fb-text-hint">{t.devices.addAnother}</p>}
+        {devices.length > 1 && (
+          <div className="choice" role="group" aria-label={t.devices.order}>
+            {(["use", "author"] as const).map((each) => (
+              <button key={each} type="button" className="fb-text-choice" aria-pressed={order === each} onClick={() => choose(each)}>
+                {each === "use" ? t.devices.byUse : t.devices.byAuthor}
+              </button>
+            ))}
+          </div>
+        )}
+        <ul className="rows box devices" aria-label={t.devices.list}>
+          {rows.map((row, i) => {
+            const { clientId } = row.device;
+            return (
+              <DeviceRow
+                key={clientId}
+                row={row}
+                tree={order === "author"}
+                branches={(rows[i + 1]?.depth ?? 0) > row.depth}
                 state={state}
                 now={now}
+                fresh={fresh.has(clientId)}
+                open={open === clientId}
+                onToggle={() => toggle(clientId)}
                 removing={removing}
                 onDisarm={disarm}
-                onKeep={() => {
-                  removing.disarm();
-                  client.keepRest();
-                  scroller.current?.focus({ preventScroll: true });
-                }}
               />
-              <h2 className="others fb-text-group">{t.devices.others}</h2>
-            </>
-          )}
-          {after === null && devices.length < 2 && <p className="page-hint fb-text-hint">{t.devices.addAnother}</p>}
-          {devices.length > 1 && (
-            <div className="choice" role="group" aria-label={t.devices.order}>
-              {(["use", "author"] as const).map((each) => (
-                <button key={each} type="button" className="fb-text-choice" aria-pressed={order === each} onClick={() => choose(each)}>
-                  {each === "use" ? t.devices.byUse : t.devices.byAuthor}
-                </button>
-              ))}
-            </div>
-          )}
-          <ul className="rows devices" aria-label={t.devices.list}>
-            {rows.map((row, i) => {
-              const { clientId } = row.device;
-              return (
-                <DeviceRow
-                  key={clientId}
-                  row={row}
-                  tree={order === "author"}
-                  branches={(rows[i + 1]?.depth ?? 0) > row.depth}
-                  state={state}
-                  now={now}
-                  fresh={fresh.has(clientId)}
-                  open={open === clientId}
-                  onToggle={() => toggle(clientId)}
-                  removing={removing}
-                  onDisarm={disarm}
-                />
-              );
-            })}
-          </ul>
-        </div>
+            );
+          })}
+        </ul>
       </div>
-      {!side && <div className="page-foot">{add}</div>}
-    </section>
+    </Page>
   );
 }
 
 const rowOf = (box: HTMLElement | null, clientId: ClientId) => [...(box?.querySelectorAll<HTMLElement>("[data-device]") ?? [])].find((row) => row.dataset.device === clientId);
 
-/** Scrolls `box` until the whole of `el` is in view, or its start when it is taller. */
+/** Scrolls `box` until the whole of `el` is in view clear of floating bars, or its start when it is taller. */
 function reveal(box: HTMLElement | null, el: Element | null | undefined) {
   if (box === null || !el) return;
+  const page = box.closest(".page");
+  const head = page?.querySelector<HTMLElement>(".page-header");
+  const foot = page?.querySelector<HTMLElement>(".page-foot");
   const [around, view] = [el.getBoundingClientRect(), box.getBoundingClientRect()];
-  if (around.bottom > view.bottom) box.scrollTop += Math.min(around.bottom - view.bottom + ROOM, around.top - view.top - ROOM_OVER);
-  else if (around.top < view.top) box.scrollTop += around.top - view.top - ROOM_OVER;
+  const top = head ? Math.max(view.top, head.getBoundingClientRect().bottom) : view.top;
+  const bottom = foot ? Math.min(view.bottom, foot.getBoundingClientRect().top) : view.bottom;
+  if (around.bottom > bottom) box.scrollTop += Math.min(around.bottom - bottom + ROOM, around.top - top - ROOM_OVER);
+  else if (around.top < top) box.scrollTop += around.top - top - ROOM_OVER;
 }
 
 /** Adds a device, or goes back to the link that is open. */
 function AddButton({ state: { link }, onAdd }: { state: ClientState; onAdd: () => void }) {
   const left = useSecondsLeft(link?.step === "open" ? link.endsAt : null);
   return (
-    <button type="button" className="add-device fb-text-strong" onClick={onAdd}>
+    <button type="button" className="add-device cta fb-text-strong" onClick={onAdd}>
       {left === null ? <Icon name="plus" size={21} stroke={2.4} /> : <TimeRing part={left.part} />}
       <span>
         {left === null ? (

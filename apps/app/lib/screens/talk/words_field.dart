@@ -7,7 +7,7 @@ import 'package:flutter/widgets.dart';
 import '../../theme/theme.dart';
 import '../../ui/selectable.dart';
 
-/// Where the owner writes: one line, or as many as it takes. It has no ground of its own.
+/// Where the owner writes, in as many lines as it takes. It has no ground of its own.
 ///
 /// STAND-IN: `LineField` has a ground of its own, one line, and no key that sends and goes on writing.
 class WordsField extends StatefulWidget {
@@ -21,6 +21,7 @@ class WordsField extends StatefulWidget {
     this.onSubmit,
     this.max,
     this.minLines = 1,
+    this.style = TextStyles.body,
     super.key,
   });
 
@@ -34,12 +35,13 @@ class WordsField extends StatefulWidget {
   final ValueChanged<String> onChanged;
   final FocusNode focusNode;
 
-  /// Enter sends it, and it is one line. Null: Enter begins a line.
+  /// Enter sends it, and begins a line only with Shift. Null: Enter begins a line.
   final VoidCallback? onSubmit;
 
   /// The most of it, in UTF-16 units.
   final int? max;
   final int minLines;
+  final TextStyle style;
 
   @override
   State<WordsField> createState() => WordsFieldState();
@@ -86,10 +88,25 @@ class WordsFieldState extends State<WordsField> implements TextSelectionGestureD
     if (handles != _handles) setState(() => _handles = handles);
   }
 
-  void _enter() {
+  /// The send key of a phone's keyboard comes as an action of the field, and Enter of any other as a key. In a browser
+  /// the field stays multiline so pasted line breaks are kept, while its action still labels the phone's key as send.
+  static bool get _hasSendKey => _isPhone && !kIsWeb;
+
+  /// On mobile web, `TextInputAction.send` sets `enterkeyhint="send"` while `_key` handles Enter; keeping an empty
+  /// completion handler stops `EditableText` from dropping focus without sending twice.
+  static void _keepFocus() {}
+
+  KeyEventResult _key(FocusNode _, KeyEvent event) {
+    final isEnter = event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (!isEnter || widget.onSubmit == null || event is KeyUpEvent) return KeyEventResult.ignored;
     // On a computer, an input method's own Enter chooses a word. A phone's keyboard keeps the last word open all the time.
-    if (!_isPhone && _words.value.isComposingRangeValid) return;
-    widget.onSubmit!();
+    if (!_isPhone && _words.value.isComposingRangeValid) return KeyEventResult.ignored;
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      type('\n');
+    } else if (event is KeyDownEvent) {
+      widget.onSubmit!();
+    }
+    return KeyEventResult.handled;
   }
 
   @override
@@ -102,8 +119,8 @@ class WordsFieldState extends State<WordsField> implements TextSelectionGestureD
   Widget build(BuildContext context) {
     final color = context.fold.color.text;
     final focus = context.fold.color.focus;
-    final style = TextStyles.body.copyWith(color: color);
-    final isLine = widget.onSubmit != null;
+    final style = widget.style.copyWith(color: color);
+    final sends = widget.onSubmit != null && _hasSendKey;
     final placeholder = widget.placeholder;
     final field = EditableText(
       key: editableTextKey,
@@ -115,16 +132,20 @@ class WordsFieldState extends State<WordsField> implements TextSelectionGestureD
       cursorColor: color,
       backgroundCursorColor: focus,
       selectionColor: focus.withValues(alpha: 0.35),
-      minLines: isLine ? null : widget.minLines,
-      maxLines: isLine ? 1 : null,
-      keyboardType: isLine ? TextInputType.text : TextInputType.multiline,
-      textInputAction: isLine ? TextInputAction.send : TextInputAction.newline,
+      minLines: widget.minLines,
+      maxLines: null,
+      keyboardType: sends ? TextInputType.text : TextInputType.multiline,
+      textInputAction: widget.onSubmit != null && _isPhone ? TextInputAction.send : TextInputAction.newline,
       textCapitalization: TextCapitalization.sentences,
       rendererIgnoresPointer: true,
       inputFormatters: [if (widget.max case final max?) _AtMost(max)],
       onChanged: widget.onChanged,
       // It goes, and the owner goes on writing.
-      onEditingComplete: isLine ? _enter : null,
+      onEditingComplete: sends
+          ? widget.onSubmit
+          : widget.onSubmit != null && _isPhone
+          ? _keepFocus
+          : null,
       contextMenuBuilder: fieldMenu,
       selectionControls: _isPhone ? SelectionHandles(focus) : emptyTextSelectionControls,
       showSelectionHandles: _isPhone && _handles,
@@ -156,7 +177,7 @@ class WordsFieldState extends State<WordsField> implements TextSelectionGestureD
                           : const SizedBox.shrink(),
                     ),
                   ),
-                field,
+                Focus(canRequestFocus: false, skipTraversal: true, onKeyEvent: _key, child: field),
               ],
             ),
           ),

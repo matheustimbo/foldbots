@@ -28,6 +28,6 @@ void main() {
     await tester.pump();
     tell(ViewFocusState.focused);
     await tester.pump();
-    expect(focused(), 'the search');
+    expect(focused(), 'the places');
   });
 }

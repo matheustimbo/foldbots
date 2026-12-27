@@ -86,33 +86,26 @@ class _AddDeviceScreenState extends State<AddDeviceScreen> {
     title: t.link.title,
     back: t.link.back,
     onBack: _back,
-    child: Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-      child: Select(
-        (state) => state.link,
-        builder: (context, link, _) => switch (link) {
-          null => const SizedBox.shrink(),
-          LinkMaking() => PaperCard(
-            icon: Pic.link,
-            head: t.link.head,
-            says: t.link.making,
-            children: const [
-              SizedBox(height: 8),
-              Align(alignment: AlignmentDirectional.centerStart, child: Dots()),
-            ],
-          ),
-          LinkOpen(:final linkId) => OpenLink(link, key: ValueKey(linkId)),
-          // The page goes back from here at once.
-          LinkEnded(ending: LinkOver.cancelledHere) => PaperCard(icon: Pic.link, head: t.link.head, says: t.link.ended),
-          LinkEnded(ending: LinkUsed(:final clientId, :final again)) => _UsedLink(
-            clientId,
-            again: again,
-            onBack: _back,
-          ),
-          LinkEnded(ending: final LinkOver ending, :final at) => _OverLink(ending, at: at, onBack: _back),
-          LinkFailed(:final reason) => _FailedLink(reason, onBack: _back),
-        },
-      ),
+    child: Select(
+      (state) => state.link,
+      builder: (context, link, _) => switch (link) {
+        null => const SizedBox.shrink(),
+        LinkMaking() => PaperCard(
+          icon: Pic.link,
+          head: t.link.head,
+          says: t.link.making,
+          children: const [
+            SizedBox(height: 8),
+            Align(alignment: AlignmentDirectional.centerStart, child: Dots()),
+          ],
+        ),
+        LinkOpen(:final linkId) => OpenLink(link, key: ValueKey(linkId)),
+        // The page goes back from here at once.
+        LinkEnded(ending: LinkOver.cancelledHere) => PaperCard(icon: Pic.link, head: t.link.head, says: t.link.ended),
+        LinkEnded(ending: LinkUsed(:final clientId, :final again)) => _UsedLink(clientId, again: again, onBack: _back),
+        LinkEnded(ending: final LinkOver ending, :final at) => _OverLink(ending, at: at, onBack: _back),
+        LinkFailed(:final reason) => _FailedLink(reason, onBack: _back),
+      },
     ),
   );
 }

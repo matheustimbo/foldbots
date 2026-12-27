@@ -4,7 +4,7 @@ import 'package:app/screens/channel/channel_arrived.dart';
 import 'package:app/screens/edit_bot/bot_stands.dart';
 import 'package:app/screens/new_bot/first_bot.dart';
 import 'package:app/screens/talk/composer.dart';
-import 'package:app/screens/talk/log.dart';
+import 'package:app/screens/talk/talk_header.dart';
 import 'package:app/screens/talk/talk_watch.dart';
 import 'package:app/ui/press.dart';
 import 'package:flutter/widgets.dart';
@@ -54,11 +54,13 @@ void main() {
     expect(find.byType(Arrived), findsNothing);
     client.change((state) => state.copyWith(histories: read));
     await tester.pumpAndSettle();
-    final room = tester.getRect(find.byType(LogView));
+    // What is not under the header nor under the field.
+    final head = tester.getRect(find.byType(TalkHeader)).bottom;
+    final middle = (head + tester.getRect(find.byType(Composer)).top) / 2;
     // From the top of the face to the foot of the last thing to ask, which have 20 px over and under them.
     final last = find.ancestor(of: find.text(t.newBot.arrived.requests.last), matching: find.byType(Press));
     final top = tester.getRect(find.descendant(of: find.byType(Arrived), matching: find.byType(Foldie))).top;
-    expect((top + tester.getRect(last).bottom) / 2, moreOrLessEquals(room.center.dy, epsilon: 8));
+    expect((top + tester.getRect(last).bottom) / 2, moreOrLessEquals(middle, epsilon: 8));
   });
 
   testWidgets('with something said there is no arrival', (tester) async {

@@ -1762,26 +1762,27 @@ fn sequences() -> Vec<PathBuf> {
 }
 
 /// Plays them side by side: each has a service of its own, and mostly waits for the disk.
-async fn play_all(paths: &[PathBuf], has_updater: impl Fn(&Path) -> bool) {
-    let played = paths.iter().map(|path| play(path, has_updater(path)));
-    futures_util::future::join_all(played).await;
+fn play_all(paths: &[PathBuf], has_updater: impl Fn(&Path) -> bool + Sync) {
+    side_by_side(paths, async |path: &PathBuf| {
+        play(path, has_updater(path)).await;
+    });
 }
 
-#[tokio::test]
-async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
+#[test]
+fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
     let sequences = sequences();
-    play_all(&sequences, |path| is_of_updates(&stem(path))).await;
+    play_all(&sequences, |path| is_of_updates(&stem(path)));
     println!("{} sequences", sequences.len());
     assert_eq!(sequences.len(), 17);
 }
 
 /// What a client of the versions before is told is the same with an updater, but for what it does not know:
 /// the ability, and the member of the state.
-#[tokio::test]
-async fn the_older_sequences_go_the_same_on_a_service_with_an_updater() {
+#[test]
+fn the_older_sequences_go_the_same_on_a_service_with_an_updater() {
     let mut older = sequences();
     older.retain(|path| !is_of_updates(&stem(path)));
-    play_all(&older, |_| true).await;
+    play_all(&older, |_| true);
     assert_eq!(older.len(), 11);
 }
 

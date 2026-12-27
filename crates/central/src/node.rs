@@ -144,6 +144,8 @@ async fn watch_it(link: Arc<Link>, places: Vec<PathBuf>) {
                     }
                     wait = FIRST_WAIT;
                     lock(&link.told).clear();
+                    // A word of before this node was told, which would take it away again.
+                    timeout(Duration::ZERO, link.again.notified()).await.ok();
                     link.near.send_replace(true);
                     tokio::select! {
                         () = line.ended() => {}
@@ -316,6 +318,7 @@ impl Link {
         ) else {
             return Ok(Err(cannot));
         };
+        let back = Question::TakeBack(at.clone());
         let question = Question::Make {
             at,
             folder,
@@ -338,6 +341,14 @@ impl Link {
                 return Err(Away);
             }
             no if is_away(&no) => return Err(Away),
+            // What is left of an earlier try, which was cut or could not be undone at once. The node goes on
+            // with it now, and makes the bot once it is gone.
+            No::InState {
+                state: node_protocol::State::Undoing,
+            } => {
+                self.step(bot, back).await.ok();
+                return Err(Away);
+            }
             No::InState { state: is } => NotMade::IsThere(state(is)),
             // Neither says in which state it is, and one made up would have it stopped, or undone.
             No::OtherSettings | No::OtherGeneration { .. } => {

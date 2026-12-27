@@ -8,11 +8,11 @@ import '../../theme/theme.dart';
 import '../../ui/aloud.dart';
 import '../../ui/avatar.dart';
 import '../../ui/icon.dart';
+import '../../ui/part_name.dart';
 import '../../ui/rows.dart';
 import '../../ui/said.dart';
 import '../../words/words.dart';
 import 'channel_bots.dart';
-import 'part_name.dart';
 
 /// Who can be in the channel [of], by what they do.
 ///
@@ -66,7 +66,7 @@ class ChannelMembers extends StatelessWidget {
               Aloud(n < channelBotsMax ? null : words.full),
               if (n >= channelBotsMax)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(22, 0, 22, 8),
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
                   child: Text(words.full, style: TextStyles.hint.copyWith(color: support)),
                 ),
             ],
@@ -80,7 +80,6 @@ class ChannelMembers extends StatelessWidget {
             (state) => _byJob(state, state.channelDraft?.of),
             same: listEquals<BotId>,
             builder: (context, bots, _) => SheetRows(
-              under: 0,
               children: [
                 for (final botId in bots) _Member(botId, key: ValueKey(botId), isBusy: isBusy, onToggle: onToggle),
               ],
@@ -156,15 +155,21 @@ class _MemberState extends State<_Member> {
           child: child,
         ),
         child: SheetRow(
-          face: Avatar.still(atRest(bot), size: Sizes.rowBot),
+          face: Avatar.still(atRest(bot), size: 36),
+          faceWidth: SheetRow.bot,
           focusNode: _focus,
           onPress: isOff ? null : (isBusy ? () {} : toggle),
-          padding: const EdgeInsets.fromLTRB(10, 6, 12, 6),
           end: Padding(
             padding: const EdgeInsets.only(left: 6),
             child: _Box(isIn: isIn, isOff: isOff),
           ),
-          child: Said.bot(bot, style: isOff ? TextStyles.body.copyWith(color: talk.support) : TextStyles.strong),
+          child: Said.bot(
+            bot,
+            style: TextStyles.body.copyWith(
+              color: isOff ? talk.support : null,
+              fontWeight: isOff ? null : FontWeight.w500,
+            ),
+          ),
         ),
       );
     },

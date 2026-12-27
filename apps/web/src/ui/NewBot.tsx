@@ -13,8 +13,6 @@ export interface NewBotProps {
   state: ClientState;
   /** The page has room for the list at its side. */
   beside: boolean;
-  /** Its buttons are at the top, not at the foot. */
-  side: boolean;
   /** The page of its own that the owner comes back from. */
   from: Extract<Route["at"], "botFace" | "botFolder"> | null;
   onBack: () => void;

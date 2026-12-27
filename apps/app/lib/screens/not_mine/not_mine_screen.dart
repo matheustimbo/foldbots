@@ -12,7 +12,6 @@ import '../../theme/theme.dart';
 import '../../ui/icon.dart';
 import '../../ui/page_buttons.dart';
 import '../../ui/page_frame.dart';
-import '../../ui/plate.dart';
 import '../../ui/rows.dart';
 import '../../ui/still.dart';
 import '../../ui/toast.dart';
@@ -86,21 +85,15 @@ class _NotMineScreenState extends State<NotMineScreen> {
       );
     }
     final says = t.folderNotice.page.solved;
-    return Center(
-      heightFactor: 1,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: context.shellWidth.beside ? 648 : double.infinity),
-        child: isAsked
-            ? MainButton(says, onPress: () {}, busy: true, focusNode: _solved)
-            : StillPress(
-                about: told.about,
-                onPress: () => _solve(told),
-                focusNode: _solved,
-                radius: MainFace.radius,
-                child: MainFace(says),
-              ),
-      ),
-    );
+    return isAsked
+        ? MainButton(says, onPress: () {}, busy: true, focusNode: _solved)
+        : StillPress(
+            about: told.about,
+            onPress: () => _solve(told),
+            focusNode: _solved,
+            radius: MainFace.radius,
+            child: MainFace(says),
+          );
   }
 }
 
@@ -118,7 +111,7 @@ class _NotMinePage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+          padding: const EdgeInsets.only(bottom: 14),
           child: WideCard(
             icon: Pic.stop,
             head: words.head,
@@ -141,11 +134,11 @@ class _NotMinePage extends StatelessWidget {
         ),
         NotMineRows(told),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+          padding: const EdgeInsets.fromLTRB(4, 16, 4, 16),
           child: Text(words.look, style: hint),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(22, 0, 22, 16),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Text(words.stolen, style: hint),
         ),
       ],
@@ -242,8 +235,7 @@ class _Row extends StatelessWidget {
     final isDone = onPress == null;
     final color = context.talk.support;
     final row = SheetRow(
-      face: Padding(padding: const EdgeInsets.only(left: 3), child: Plate(icon)),
-      padding: const EdgeInsets.fromLTRB(10, 7, 12, 7),
+      face: RowPic(icon, color: isDone ? color : null),
       onPress: onPress,
       end: isDone || leads
           ? Padding(

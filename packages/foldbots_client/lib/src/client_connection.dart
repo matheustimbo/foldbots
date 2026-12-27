@@ -244,6 +244,7 @@ extension _Connecting on FoldClient {
       _shownRequests,
       _shownFolders,
       _shownNotices,
+      _shownSettings,
       _shownUpdate,
       _marked,
       _toMark,

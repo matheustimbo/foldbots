@@ -5,7 +5,7 @@ import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
 import '../../store/memory.dart';
-import '../new_bot/work.dart';
+import '../new_bot/work_part.dart';
 
 /// A row of the page that edits a bot, which opens on what it is about.
 enum EditFold {

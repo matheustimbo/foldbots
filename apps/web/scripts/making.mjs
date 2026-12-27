@@ -214,7 +214,7 @@ export const making = [
     "pasta-recusada",
     chosen("Cartazes", "cartazes", async (page) => {
       await refuse(page, "folderRefused", { folderProblem: "othersCanWrite" });
-      await make(page);
+      await pressSeen(page, "Criar bot");
       await says(page, /^Outras pessoas deste computador/);
     }),
   ),
@@ -262,7 +262,7 @@ export const making = [
   }),
   quick("x-cannot-start", chosen("Cartazes", "cartazes", async (page) => {
     await refuse(page, "folderRefused", { folderProblem: "cannotWork" });
-    await make(page);
+    await pressSeen(page, "Criar bot");
     await says(page, /^Um bot não pode começar nesta pasta agora/);
   })),
   quick("x-making", async (page) => {

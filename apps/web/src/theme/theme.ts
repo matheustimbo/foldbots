@@ -13,7 +13,7 @@ export type ThemeChoice = Theme | "device";
 const THEME_KEY = "foldbots.theme";
 const DARK_KEY = "foldbots.dark";
 /** The colour above the page, on a phone: `themes.*.color.top` in design/tokens.json. */
-export const TOP: Readonly<Record<Theme, string>> = { dark: "#F3EFE6", blue: "#161D2B", light: "#EAEBEE" };
+export const TOP: Readonly<Record<Theme, string>> = { dark: "#101012", blue: "#0E1621", light: "#F0F3F7" };
 
 /** What the owner chose and the browser would not keep: it lasts for this visit. */
 const unkept = new Map<string, string>();

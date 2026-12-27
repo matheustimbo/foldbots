@@ -20,15 +20,7 @@ class Pick<T extends Object> {
 
 /// One choice among a few, each with what it means.
 class Picks<T extends Object> extends StatelessWidget {
-  const Picks({
-    required this.label,
-    required this.value,
-    required this.picks,
-    required this.onPick,
-    this.chosenColor,
-    this.plain = false,
-    super.key,
-  });
+  const Picks({required this.label, required this.value, required this.picks, required this.onPick, super.key});
 
   /// What the choice is about, for a screen reader.
   final String label;
@@ -37,12 +29,6 @@ class Picks<T extends Object> extends StatelessWidget {
   final T? value;
   final List<Pick<T>> picks;
   final ValueChanged<T> onPick;
-
-  /// The ground of the one that is chosen. Null: a sheet's.
-  final Color? chosenColor;
-
-  /// The one that is chosen has only its mark, and no ground.
-  final bool plain;
 
   static const _radius = BorderRadius.all(Radius.circular(12));
 
@@ -54,16 +40,19 @@ class Picks<T extends Object> extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
-      spacing: 2,
       children: [
-        for (final pick in picks)
+        for (final (i, pick) in picks.indexed) ...[
+          if (i > 0)
+            ColoredBox(
+              color: context.fold.color.divider,
+              child: const SizedBox(height: Sizes.border),
+            ),
           if (pick.locked == null)
             RadioPress<T>(
               key: ValueKey(pick.value),
               value: pick.value,
               radius: _radius,
-              chosenColor: plain ? null : chosenColor ?? context.fold.color.sheet,
-              builder: (context, {required chosen}) => _Inside(pick: pick, chosen: chosen, ring: chosen && !plain),
+              builder: (context, {required chosen}) => _Inside(pick: pick, chosen: chosen),
             )
           else
             Semantics(
@@ -72,60 +61,50 @@ class Picks<T extends Object> extends StatelessWidget {
               enabled: false,
               inMutuallyExclusiveGroup: true,
               checked: value == pick.value,
-              child: _Inside(pick: pick, chosen: value == pick.value, ring: false),
+              child: _Inside(pick: pick, chosen: value == pick.value),
             ),
+        ],
       ],
     ),
   );
 }
 
 class _Inside extends StatelessWidget {
-  const _Inside({required this.pick, required this.chosen, required this.ring});
+  const _Inside({required this.pick, required this.chosen});
   final Pick<Object> pick;
   final bool chosen;
-  final bool ring;
 
   @override
   Widget build(BuildContext context) {
     final color = context.fold.color;
     final talk = context.talk;
     final locked = pick.locked;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: Picks._radius,
-        border: ring ? Border.all(color: color.line, width: 1.5) : null,
-      ),
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: Sizes.option),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(10, 10, 10, 11),
+        padding: const EdgeInsets.symmetric(vertical: 9),
         child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 12,
           children: [
-            SizedBox(
-              width: 24 + 11,
-              child: Align(
-                alignment: Alignment.topLeft,
-                heightFactor: 1,
-                child: SizedBox.square(
-                  dimension: 22,
-                  child: locked != null
-                      ? Center(child: PicIcon(Pic.lock, size: 19, stroke: 1.9, color: talk.support))
-                      : DecoratedBox(
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: chosen
-                                ? Border.all(color: talk.strong, width: 6.5)
-                                : Border.all(color: color.line, width: 2),
-                          ),
-                        ),
-                ),
-              ),
-            ),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(pick.name, style: TextStyles.strong.copyWith(color: locked == null ? color.text : talk.support)),
-                  Text(pick.says, style: TextStyles.hint.copyWith(color: talk.support)),
+                  Text(
+                    pick.name,
+                    style: TextStyles.choice.copyWith(
+                      color: locked != null
+                          ? talk.support
+                          : chosen
+                          ? color.brand
+                          : color.text,
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(pick.says, style: TextStyles.hint.copyWith(color: talk.support)),
+                  ),
                   if (locked != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 5),
@@ -134,6 +113,10 @@ class _Inside extends StatelessWidget {
                 ],
               ),
             ),
+            if (locked != null)
+              PicIcon(Pic.lock, size: 17, stroke: 1.9, color: talk.support)
+            else if (chosen)
+              PicIcon(Pic.check, size: 17, color: context.tint),
           ],
         ),
       ),

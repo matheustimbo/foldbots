@@ -6,11 +6,12 @@ import '../../ui/icon.dart';
 import '../../ui/picks.dart';
 import '../../words/words.dart';
 import 'controls.dart';
+import 'work_part.dart';
+
+export 'work_part.dart';
 
 /// How a bot works: its strength, how it acts and what it publishes. A value that a newer service sends has no words
 /// here, and shows as none chosen.
-
-enum WorkPart { strength, acts, publishes }
 
 typedef _Told = ({String name, String says});
 
@@ -45,7 +46,6 @@ List<Widget> workFolds({
   required ValueChanged<Work> onChange,
   bool phrased = false,
   Widget? Function(WorkPart part)? lockOn,
-  Color? ground,
 }) {
   final words = t.work;
   Widget fold<T extends Object>(
@@ -64,15 +64,17 @@ List<Widget> workFolds({
     final value = _known<T>(now);
     final phrase = value == null ? null : phrases(value);
     final lock = lockOn?.call(part);
-    final picks = Picks<T>(
-      label: name,
-      value: value,
-      chosenColor: ground,
-      onPick: onPick,
-      picks: [
-        for (final each in of)
-          Pick(value: each, name: choices(each).name, says: choices(each).says, locked: each == locked ? why : null),
-      ],
+    final picks = Padding(
+      padding: const EdgeInsets.only(left: 13),
+      child: Picks<T>(
+        label: name,
+        value: value,
+        onPick: onPick,
+        picks: [
+          for (final each in of)
+            Pick(value: each, name: choices(each).name, says: choices(each).says, locked: each == locked ? why : null),
+        ],
+      ),
     );
     return Fold(
       key: ValueKey(part),

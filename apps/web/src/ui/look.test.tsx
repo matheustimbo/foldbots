@@ -175,4 +175,21 @@ describe("the appearance", () => {
     await user.keyboard("{Escape}");
     expect(window.location.hash).toBe("#/");
   });
+
+  it("returns to the conversation when opened from Profile, and to home when opened from Ações", async () => {
+    const user = await open({ at: "#/c/channel-bot-bento", px: 390 });
+    await user.click(screen.getByRole("button", { name: /^Sobre / }));
+    await user.click(screen.getByRole("button", { name: /^Aparência/ }));
+    expect(window.location.hash).toBe(LOOK);
+    await user.click(screen.getByRole("button", { name: "Voltar" }));
+    await vi.waitFor(() => expect(window.location.hash).toBe("#/c/channel-bot-bento"));
+
+    close();
+    const userHome = await open({ at: "#/", px: 390 });
+    await userHome.click(screen.getByRole("button", { name: "Ações" }));
+    await userHome.click(screen.getByRole("button", { name: "Aparência" }));
+    expect(window.location.hash).toBe(LOOK);
+    await userHome.click(screen.getByRole("button", { name: "Voltar ao início" }));
+    await vi.waitFor(() => expect(window.location.hash).toBe("#/"));
+  });
 });

@@ -4,7 +4,6 @@ import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
 import '../../routes/router.dart';
-import '../../shell/layout.dart';
 import '../../store/display.dart';
 import '../../store/select.dart';
 import '../../text/names.dart';
@@ -179,7 +178,6 @@ class _ChannelFormState extends State<ChannelForm> {
   Widget _page(BuildContext context, _Head head, Widget body) {
     final words = t.channelPage;
     final busy = head.doing != _Doing.nothing;
-    final inHeader = context.shellWidth.placesAside;
     final main = MainButton(
       switch (head.doing) {
         _Doing.saving => _isNew ? words.making : words.saving,
@@ -189,14 +187,13 @@ class _ChannelFormState extends State<ChannelForm> {
       onPress: _save,
       busy: busy,
       faint: head.missing.isNotEmpty,
-      inHeader: inHeader,
     );
-    final reset = _isNew ? null : QuietButton(words.reset, onPress: _reset, off: busy, inHeader: inHeader);
+    final reset = _isNew ? null : QuietButton(words.reset, onPress: _reset, off: busy);
     final missing = head.missing.isEmpty
         ? null
         : Text(
             head.missing,
-            textAlign: inHeader ? TextAlign.end : TextAlign.center,
+            textAlign: TextAlign.center,
             style: TextStyles.hint.copyWith(color: context.talk.support),
           );
     return PageFrame(
@@ -210,22 +207,10 @@ class _ChannelFormState extends State<ChannelForm> {
       onBack: RouterScope.of(context).up,
       focused: !_startsAtName,
       scrollFocus: _ground,
-      aside: !inHeader || !head.hasButtons
-          ? null
-          : Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final part in [?missing, ?reset, main])
-                  Flexible(
-                    child: Padding(padding: const EdgeInsets.only(left: 12), child: part),
-                  ),
-              ],
-            ),
-      foot: inHeader || !head.hasButtons
+      foot: !head.hasButtons
           ? null
           : Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (missing != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: missing),
                 main,
@@ -251,26 +236,31 @@ class _ChannelFormState extends State<ChannelForm> {
           ),
           const _Preview(),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 15, 16, 0),
+            padding: const EdgeInsets.symmetric(vertical: 17),
             child: ValueListenableBuilder(
               valueListenable: _tried,
               builder: (context, tried, _) => Select(
                 (state) =>
                     (name: state.channelDraft?.name ?? '', wrong: _wrong(state, tried: tried), isBusy: _isBusy(state)),
-                builder: (context, now, _) => LineField(
-                  value: now.name,
-                  focusNode: _name,
-                  label: t.channelPage.name,
-                  prefix: '#',
-                  max: channelNameMax,
-                  near: _nameNear,
-                  wrong: now.wrong,
-                  fixed: now.isBusy,
-                  onChanged: _write,
-                  // On a phone the keyboard gives its room to the bots.
-                  onEnter: () {
-                    if (!hasMouse()) _name.unfocus();
-                  },
+                builder: (context, now, _) => Entries(
+                  children: [
+                    LineField(
+                      isEntry: true,
+                      value: now.name,
+                      focusNode: _name,
+                      label: t.channelPage.name,
+                      prefix: '#',
+                      max: channelNameMax,
+                      near: _nameNear,
+                      wrong: now.wrong,
+                      fixed: now.isBusy,
+                      onChanged: _write,
+                      // On a phone the keyboard gives its room to the bots.
+                      onEnter: () {
+                        if (!hasMouse()) _name.unfocus();
+                      },
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -306,14 +296,10 @@ class _StoppedState extends State<_Stopped> {
     final reason = (status as Failed).reason;
     final kept = command is MakeChannel ? failed.notMade : failed.notSaved;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: context.fold.color.sheet,
-          borderRadius: const BorderRadius.all(Radius.circular(14)),
-        ),
+      padding: const EdgeInsets.only(bottom: 10),
+      child: WashBox(
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: SheetRow.side, vertical: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: 4,
@@ -335,8 +321,6 @@ class _StoppedState extends State<_Stopped> {
 class _Preview extends StatelessWidget {
   const _Preview();
 
-  static const _faceStart = 8.0;
-
   @override
   Widget build(BuildContext context) {
     final words = t.channelPage;
@@ -354,8 +338,7 @@ class _Preview extends StatelessWidget {
             builder: (context, bots, _) {
               final names = [for (final bot in bots.take(_named)) isolate(bot.name)];
               return SheetRow(
-                padding: const EdgeInsets.fromLTRB(_faceStart, 6, 12, 6),
-                faceWidth: Sizes.rowTextStart - _faceStart,
+                faceWidth: Sizes.rowFace + 11,
                 face: SizedBox.square(
                   dimension: Sizes.rowFace,
                   child: switch (bots) {
@@ -363,7 +346,7 @@ class _Preview extends StatelessWidget {
                       child: CustomPaint(size: const Size.square(38), painter: _NoFace(color.line)),
                     ),
                     [final only] => Center(child: Avatar.still(atRest(only), size: Sizes.rowBot)),
-                    _ => ChannelFaces([for (final bot in bots) bot.botId], around: color.sheet),
+                    _ => ChannelFaces([for (final bot in bots) bot.botId], around: context.talk.background),
                   },
                 ),
                 child: Column(

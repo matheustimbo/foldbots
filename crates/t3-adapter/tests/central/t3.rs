@@ -58,6 +58,8 @@ pub struct State {
     pub undo: HashMap<String, u32>,
     /// The commands of this type get an answer that does not read, and are not done.
     pub garbled: Option<String>,
+    /// The settings are neither read nor changed: each call for them fails.
+    pub no_settings: bool,
     /// The turn whose tool was cancelled goes on.
     pub goes_on: bool,
     /// A thread that was deleted still reads, with the time of it.
@@ -538,6 +540,9 @@ impl Shared {
         let payload = &frame["payload"];
         let mut state = self.state();
         match frame["tag"].as_str().expect("a tag") {
+            "server.getSettings" | "server.updateSettings" if state.no_settings => {
+                Some(Err(json!({ "_tag": "ServerSettingsError" })))
+            }
             "server.getSettings" => Some(Ok(json!({ "providerInstances": state.instances }))),
             "server.updateSettings" => {
                 let change = &payload["providerInstanceMutation"];

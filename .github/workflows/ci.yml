@@ -14,6 +14,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# What Cargo.toml's dev profile says already. The key of rust-cache holds the variables of Cargo and not the
+# profile, so without this it restores what another profile built, builds it all again, and never saves it.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   # What the rest of the run is for. On main it asks whether a pull request's run passed whole on these very
   # files: then there is nothing left to learn, and the jobs below are skipped. What it cannot find out
@@ -77,6 +82,10 @@ jobs:
         env:
           FOLDBOTS_UNICODE_TABLES_REQUIRED: "1"
       - run: mise run check
+        # Two crates have jobs that run all their tests: central in `central`, the ignored ones too, and
+        # gitferry in `gitferry-git`, on two gits. Clippy still builds their tests here.
+        env:
+          FOLDBOTS_CHECK_TESTS: --exclude central --exclude gitferry
 
   # Runs on every push, and on every pull request that touches the crates, Cargo.lock, the toolchain or
   # the scripts. Fork pull requests run here too: `pull_request` gives them no secret and a read-only
@@ -156,6 +165,8 @@ jobs:
       - run: mise run contract
         env:
           T3_BINS: stable=${{ steps.t3.outputs.bin }}
+          # Each test has its own server, port and home, and mostly waits. One after the other they took 15 minutes.
+          FOLDBOTS_CONTRACT_AT_ONCE: "3"
           CARGO_TERM_COLOR: always
 
   # The jail against a hostile probe. Runs when the adapter's contract does.
@@ -205,6 +216,9 @@ jobs:
         git:
           - version: 2.43.0
             sha256: 5446603e73d911781d259e565750dcd277a42836c8e392cac91cf137aa9b76ec
+            # It looks up every code point on a casefold filesystem and runs no git, so the other git's
+            # job runs it for both.
+            skip: --skip fold::tests::a_casefold_filesystem_opens_no_name_the_fold_reads_otherwise
           - version: 2.56.1
             sha256: f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
     steps:
@@ -215,7 +229,15 @@ jobs:
         with:
           cache_key_prefix: mise-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Keyed on all that makes it: the tarball's SHA-256, the flags (`v1`: raise it with them) and the
+      # runner's image. A pull request cannot write the cache that main and others read.
+      - id: git
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/git
+          key: git-v1-ubuntu-24.04-${{ runner.arch }}-${{ matrix.git.version }}-${{ matrix.git.sha256 }}
       - name: Build git ${{ matrix.git.version }}
+        if: steps.git.outputs.cache-hit != 'true'
         env:
           GIT_VERSION: ${{ matrix.git.version }}
           GIT_SHA256: ${{ matrix.git.sha256 }}
@@ -230,6 +252,9 @@ jobs:
           make -C git-src -j"$(nproc)" prefix="$RUNNER_TEMP/git" CFLAGS="-O2 -std=gnu17" \
             NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_EXPAT=1 NO_CURL=1 NO_OPENSSL=1 \
             INSTALL_SYMLINKS=1 all install >/dev/null
+      # The suite itself fails when this git is not the matrix's.
+      - name: Use git ${{ matrix.git.version }}
+        run: |
           "$RUNNER_TEMP/git/bin/git" version
           echo "FOLDBOTS_GITFERRY_GIT=$RUNNER_TEMP/git/bin/git" >> "$GITHUB_ENV"
       # Two tests mount a folder in a user namespace of their own, which Ubuntu's AppArmor refuses
@@ -256,7 +281,7 @@ jobs:
       # The suite fails, not falls back, when the git it runs is not the matrix's, and the mount
       # tests fail, not skip, where no namespace can be made (on hosted runners, where the step
       # above allows them).
-      - run: mise run gitferry
+      - run: mise exec -- cargo test -p gitferry -- ${{ matrix.git.skip }}
         env:
           CARGO_TERM_COLOR: always
           FOLDBOTS_GITFERRY_GIT_VERSION: ${{ matrix.git.version }}

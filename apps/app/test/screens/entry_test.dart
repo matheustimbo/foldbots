@@ -511,6 +511,8 @@ void main() {
     testWidgets('nor what the app was saying in passing', (tester) async {
       final client = FakeClient(space([bot('Musgo')]));
       await showApp(tester, client: client);
+      await tester.tap(button(t.places.label));
+      await tester.pumpAndSettle();
       await tester.tap(button(t.places.tasks));
       await tester.pump();
       expect(find.text(t.places.notYet(t.places.tasks)), findsOneWidget);

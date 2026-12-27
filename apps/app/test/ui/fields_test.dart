@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:app/screens/home/search_field.dart';
 import 'package:app/ui/line_field.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../app_kit.dart';
@@ -28,7 +29,10 @@ void main() {
   testWidgets('so do the search and the field of a message', (tester) async {
     await openTalk(tester, bento(), size: phone);
     isEnabled(tester, 1);
-    await showWidget(tester, SearchField(label: t.home.search, onChanged: (_) {}));
+    await showWidget(
+      tester,
+      SearchField(label: t.home.search, hint: t.home.openSearch, query: ValueNotifier(''), focusNode: FocusNode()),
+    );
     isEnabled(tester, 1);
   });
 }

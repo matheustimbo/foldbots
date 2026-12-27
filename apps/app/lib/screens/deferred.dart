@@ -69,12 +69,15 @@ final class GoneParts extends ChangeNotifier {
 
 /// What a [Part] builds, once it is in. When it is in already, that is in the same frame.
 class Deferred extends StatefulWidget {
-  const Deferred(this.part, this.child, {this.meanwhile = const _Page(), super.key});
+  const Deferred(this.part, this.child, {this.meanwhile = const _Page(), this.frame, super.key});
   final Part part;
   final Widget Function() child;
 
   /// Until it is there.
   final Widget meanwhile;
+
+  /// Around [meanwhile] and what says why the part has not arrived yet.
+  final Widget Function(BuildContext context, Widget child)? frame;
 
   @override
   State<Deferred> createState() => _DeferredState();
@@ -141,22 +144,27 @@ class _DeferredState extends State<Deferred> {
     setState(() {});
   }
 
+  Widget _waiting(BuildContext context, Widget child) => switch (widget.frame) {
+    null => child,
+    final frame => frame(context, child),
+  };
+
   @override
   Widget build(BuildContext context) {
     if (widget.part.isIn) return widget.child();
-    if (!_failed) return widget.meanwhile;
+    if (!_failed) return _waiting(context, widget.meanwhile);
     final gone = _gone;
-    if (gone == null) return _Says(Text(t.app.reconnecting, textAlign: TextAlign.center));
+    if (gone == null) return _waiting(context, _Says(Text(t.app.reconnecting, textAlign: TextAlign.center)));
     // With a connection it is no lost one: the page is loaded again for it. While the version changes, the band says why.
     return ListenableBuilder(
       listenable: gone,
       builder: (context, _) => Select(
         (state) => (isToTellOfConnection(state), state.status == ConnectionStatus.live),
-        builder: (context, connection, _) => switch (connection) {
+        builder: (context, connection, _) => _waiting(context, switch (connection) {
           (true, _) => _Says(Text(t.app.reconnecting, textAlign: TextAlign.center)),
           (_, true) when gone.stays => const _Says(Outdated()),
           _ => widget.meanwhile,
-        },
+        }),
       ),
     );
   }

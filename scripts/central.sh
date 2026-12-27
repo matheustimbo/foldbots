@@ -10,17 +10,30 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 # shellcheck source=scripts/leftovers.sh
 source scripts/leftovers.sh
+# shellcheck source=scripts/turn.sh
+source scripts/turn.sh
 
 fail() {
   echo "$1" >&2
   exit 1
 }
 
+# It reads /proc and uses GNU find: on another system it would build for minutes and then fail.
+[ "$(uname -s)" = Linux ] || [ -n "${FOLDBOTS_NOT_LINUX:-}" ] ||
+  fail "central runs whole on Linux alone. Run it there or leave it to CI, or see how far it gets here: FOLDBOTS_NOT_LINUX=1 mise run central"
+
 command -v node >/dev/null || fail "the central service's tests need Node. Run them with: mise run central"
 
 # The suite must not pass by running nothing: it lists at least this many tests.
 MIN_TESTS=597
 
+# SQLite counts the memory of its whole process under one lock, which every allocation of every store
+# takes. The program holds one store. The tests hold dozens at once in one process, and on many cores
+# they did little but wait for that lock: 234 s with failures by time, and 65 s without the count.
+export LIBSQLITE3_FLAGS="${LIBSQLITE3_FLAGS:-} -DSQLITE_DEFAULT_MEMSTATUS=0"
+
+# All of it takes a turn among the heavy suites of this computer. Named tests are a quick look, and take none.
+[ "$#" -gt 0 ] || take_turn central
 cargo test -q -p central --no-run
 LAB="$(mktemp -d "${TMPDIR:-/tmp}/foldbots-central.XXXXXX")"
 OUT="$(mktemp "${TMPDIR:-/tmp}/foldbots-central-out.XXXXXX")"

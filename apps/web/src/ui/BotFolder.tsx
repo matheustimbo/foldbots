@@ -1,7 +1,8 @@
 // The folder of a bot that is made or moved: written, or found by going through the owner's folders. The computer
 // says what serves; what it did not say yet is not offered.
-import type { BotId, FolderEntry, FolderPath } from "@foldbots/client-contract";
-import { useEffect, useId, useRef, useState, type ReactNode, type SubmitEvent } from "react";
+import type { BotId, FolderEntry, FolderPath, Look } from "@foldbots/client-contract";
+import { FoldieStill } from "@foldbots/foldies";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type SubmitEvent } from "react";
 import type { FolderPick } from "../core/bots.ts";
 import type { NewPlace } from "../core/edit-bot.ts";
 import { HOME_FOLDER, above, inside, lastName, nameFolder, namesIn, placeOf, readWritten, type FolderTrouble, type Place, type Written } from "../core/folders.ts";
@@ -10,10 +11,12 @@ import { t } from "../i18n/index.ts";
 import { useFolders } from "./BotFields.tsx";
 import { Card, Dots, Wrong } from "./Card.tsx";
 import { useClient } from "./client-context.ts";
+import { colorOf, lookOf } from "./face.ts";
 import { FolderTrail } from "./FolderPath.tsx";
 import { Icon } from "./Icon.tsx";
 import { folderText } from "./making.ts";
 import { useTyped } from "./memory.ts";
+import { motion } from "./motion.ts";
 import { Page } from "./Page.tsx";
 import { Plate } from "./Settings.tsx";
 import { displayName, isolate } from "./text.tsx";
@@ -29,15 +32,16 @@ export interface BotFolderProps {
   state: ClientState;
   /** The folder that was chosen here before. */
   pick: FolderPick | null;
+  /** Optional bot face shown at 32 px in the floating title bar. */
+  face?: Look | undefined;
   /** The bot that leaves its folder for another, and that folder, once it is known. */
   moves?: { readonly botId: BotId; readonly from: FolderPath | null };
-  side: boolean;
   onPick: (pick: NewPlace) => void;
   onBack: () => void;
   notice: ReactNode;
 }
 
-export function BotFolder({ state, pick, moves, side, onPick, onBack, notice }: BotFolderProps) {
+export function BotFolder({ state, pick, face, moves, onPick, onBack, notice }: BotFolderProps) {
   const client = useClient();
   const say = useToast();
   const chosen = pick === null || pick.kind === "fresh" ? null : pick.path;
@@ -52,10 +56,27 @@ export function BotFolder({ state, pick, moves, side, onPick, onBack, notice }: 
   useTyped("folder path", byHand ? text : "");
   useTyped("folders named", named.filter((path) => path !== chosen).join("\n"));
   const scroll = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const navDir = useRef<number>(0);
   const reading = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(reading.current), []);
   const place = placeOf(state, written, named);
   useFolders(place.reads);
+
+  const { open, trouble, noContact } = place;
+  useLayoutEffect(() => {
+    if (navDir.current === 0 || listRef.current === null) return;
+    const dir = navDir.current;
+    navDir.current = 0;
+    motion(
+      listRef.current,
+      [
+        { opacity: 0.25, transform: `translateX(${dir * 15}px)` },
+        { opacity: 1, transform: "none" },
+      ],
+      215,
+    );
+  }, [open]);
 
   const write = (next: string) => {
     setText(next);
@@ -66,8 +87,9 @@ export function BotFolder({ state, pick, moves, side, onPick, onBack, notice }: 
       setNaming(false);
     }, READ_AFTER_MS);
   };
-  const go = (path: FolderKey) => {
+  const go = (path: FolderKey, dir = 1) => {
     clearTimeout(reading.current);
+    navDir.current = dir;
     setText(path);
     setByHand(false);
     setWritten({ is: "path", path });
@@ -77,30 +99,42 @@ export function BotFolder({ state, pick, moves, side, onPick, onBack, notice }: 
   };
   const nameNew = (path: FolderPath) => {
     setNamed([...named, path]);
-    go(path);
+    go(path, 1);
   };
-  const { open, trouble, noContact } = place;
   const isNew = place.state === "new";
   const usable = trouble === null && open !== HOME_FOLDER && (isNew || (place.state === "free" && offers(state, "existingFolders")));
   const use = () => onPick(isNew ? { kind: "make", path: open as FolderPath } : { kind: "use", path: open as FolderPath, git: place.git });
 
   const button = usable && (
-    <button type="button" className="main-button fb-text-strong" onClick={use}>
+    <button type="button" className="main-button cta fb-text-strong" onClick={use}>
       <span className="ellipsis">{t.folders.use(isolate(displayName(lastName(open))))}</span>
     </button>
   );
   const words = t.folders;
+  const headerFace = face !== undefined && (
+    <FoldieStill
+      className="avatar page-face"
+      style={{ "--avatar-size": "32px" } as CSSProperties}
+      look={lookOf(face)}
+      state="idle"
+      name=""
+      size={32}
+      decorative
+    />
+  );
+
   return (
     <Page
       title={words.title}
+      face={headerFace}
       under={words.where}
       back={t.newBot.back}
       onBack={onBack}
       notice={notice}
+      tint={face === undefined ? undefined : `var(--fb-bot-${colorOf(face)})`}
       scroll={scroll}
       className="folder-page"
-      aside={side && !noContact && button}
-      foot={!side && !noContact && (button || <p className="missing fb-text-hint">{thenText(place)}</p>)}
+      foot={!noContact && (button || <p className="missing fb-text-hint">{thenText(place)}</p>)}
     >
       {noContact ? (
         <div className="page-column page-cards">
@@ -120,7 +154,7 @@ export function BotFolder({ state, pick, moves, side, onPick, onBack, notice }: 
               </label>
               <input
                 id="folder-path"
-                className="text-line fb-text-body"
+                className="text-line glass fb-text-body"
                 placeholder={words.example}
                 value={text}
                 aria-invalid={trouble === null ? undefined : true}
@@ -134,7 +168,7 @@ export function BotFolder({ state, pick, moves, side, onPick, onBack, notice }: 
               {trouble !== null && <Wrong id="path-wrong">{troubleText(state, trouble)}</Wrong>}
               {trouble?.why === "missing" && trouble.make !== null && (
                 <div className="small-buttons">
-                  <button type="button" className="fb-text-strong" onClick={() => trouble.make !== null && nameNew(trouble.make)}>
+                  <button type="button" className="pill fb-text-strong" onClick={() => trouble.make !== null && nameNew(trouble.make)}>
                     {words.makeWritten(isolate(displayName(trouble.name)))}
                   </button>
                 </div>
@@ -143,8 +177,8 @@ export function BotFolder({ state, pick, moves, side, onPick, onBack, notice }: 
           </div>
           <div className="folder-open">
             {open !== HOME_FOLDER && (
-              <button type="button" className="icon-button" aria-label={words.up(namesIn(open).length > 1 ? displayName(lastName(above(open))) : null)} onClick={() => go(above(open))}>
-                <Icon name="arrowLeft" size={21} />
+              <button type="button" className="icon-button" aria-label={words.up(namesIn(open).length > 1 ? displayName(lastName(above(open))) : null)} onClick={() => go(above(open), -1)}>
+                <Icon name="chevronLeft" size={21} stroke={1.9} />
               </button>
             )}
             <b className="fb-text-strong">{open === HOME_FOLDER ? words.home : <FolderTrail path={open} />}</b>
@@ -158,10 +192,10 @@ export function BotFolder({ state, pick, moves, side, onPick, onBack, notice }: 
               <p className="fb-text-hint">{words.reading}</p>
             </div>
           ) : (
-            <ul className="rows">
+            <ul ref={listRef} className="rows box">
               {place.list.folders.map((entry) => (
                 <li key={entry.name}>
-                  <FolderRow entry={entry} first={open === HOME_FOLDER} bot={botCalled(state, entry.botId)} own={moves !== undefined && entry.botId === moves.botId} onOpen={() => go(inside(open, entry.name) ?? open)} />
+                  <FolderRow entry={entry} first={open === HOME_FOLDER} bot={botCalled(state, entry.botId)} own={moves !== undefined && entry.botId === moves.botId} onOpen={() => go(inside(open, entry.name) ?? open, 1)} />
                 </li>
               ))}
               {place.list.folders.length === 0 && open !== HOME_FOLDER && <li className="folder-none fb-text-hint">{isNew ? (moves === undefined ? words.isNew : t.editBot.folder.isNew) : words.noneInside}</li>}
@@ -203,16 +237,16 @@ function FolderRow({ entry: { name, state }, first, bot, own, onOpen }: { entry:
   const note = own
     ? t.editBot.folder.now
     : taken
-    ? bot === null
-      ? words.aBotWorksHere
-      : words.worksHere(isolate(bot))
-    : first
-      ? null
-      : state === "holdsBot"
-        ? words.holdsBot
-        : state === "openOnly"
-          ? words.openOnly
-          : null;
+      ? bot === null
+        ? words.aBotWorksHere
+        : words.worksHere(isolate(bot))
+      : first
+        ? null
+        : state === "holdsBot"
+          ? words.holdsBot
+          : state === "openOnly"
+            ? words.openOnly
+            : null;
   return (
     <button
       type="button"
@@ -233,7 +267,7 @@ function FolderRow({ entry: { name, state }, first, bot, own, onOpen }: { entry:
         </span>
         {note !== null && <span className="row-hint fb-text-hint wraps">{note}</span>}
       </span>
-      <Icon name={closed ? "lock" : "chevronRight"} size={closed ? 17 : 18} stroke={closed ? 2 : 2.2} className="setting-arrow" />
+      <Icon name={closed ? "lock" : "chevronRight"} size={closed ? 17 : 18} stroke={closed ? 2 : 2.1} className="setting-arrow" />
     </button>
   );
 }
@@ -249,7 +283,7 @@ function NameFolder({ onName }: { onName: (name: string) => void }) {
   return (
     <form className="name-folder" onSubmit={submit}>
       <input id={id} className="text-line fb-text-body" aria-label={t.folders.makeName} placeholder={t.folders.makeName} value={name} maxLength={80} autoComplete="off" autoCapitalize="none" enterKeyHint="done" autoFocus onChange={(e) => setName(e.target.value)} />
-      <button type="submit" className="fb-text-strong">
+      <button type="submit" className="pill fb-text-strong">
         {t.folders.makeIt}
       </button>
     </form>

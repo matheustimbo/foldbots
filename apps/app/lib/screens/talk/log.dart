@@ -4,6 +4,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
+import 'boxes.dart';
+
 /// What arrived out of sight.
 enum News { request, message }
 
@@ -12,6 +14,10 @@ const _endSlack = 32.0;
 
 /// Scrolling this close to the start of the log reads the page before it, in px.
 const _olderWithin = 200.0;
+
+/// The owner can go back to the end with one press from further than this, in px, where the button is over no letter.
+const _awayFrom = 75.0;
+const _jumpRoom = 60.0;
 
 /// Between a letter that is brought into view and the edges of the log, in px.
 const _room = 14.0;
@@ -35,6 +41,7 @@ typedef _Place<T> = ({T id, _Edge edge, double at});
 final class TalkLog with WidgetsBindingObserver {
   TalkLog({required this.onOlder, required this.onSeen}) {
     WidgetsBinding.instance.addObserver(this);
+    _keyboard = _keyboardNow;
   }
 
   final VoidCallback onOlder;
@@ -43,6 +50,9 @@ final class TalkLog with WidgetsBindingObserver {
   /// Tells of each frame that laid the log out, for what looks where the letters are.
   final laidOut = _Told();
   final news = ValueNotifier<News?>(null);
+
+  /// The end is far, and nothing of a letter is where the button that goes there would be.
+  final isAway = ValueNotifier(false);
   late final ScrollController scroll = _LogController();
 
   final _rows = <_RenderRow>{};
@@ -73,6 +83,10 @@ final class TalkLog with WidgetsBindingObserver {
   bool _wasAnswerable = true;
   double _height = 0;
   Size _window = Size.zero;
+  bool _isTurned = false;
+  double _keyboard = 0;
+  static double get _keyboardNow =>
+      WidgetsBinding.instance.platformDispatcher.views.fold(0, (tall, view) => max(tall, view.viewInsets.bottom));
   double _scrolled = 0;
   bool _heard = false;
   bool _gone = false;
@@ -118,11 +132,22 @@ final class TalkLog with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) => _soon();
 
+  /// A keyboard comes or goes in steps, and what was over it stays over it. The size of the window is the same.
+  @override
+  void didChangeMetrics() {
+    final keyboard = _keyboardNow;
+    if (keyboard == _keyboard) return;
+    _keyboard = keyboard;
+    _isTurned = true;
+    _soon();
+  }
+
   void dispose() {
     _gone = true;
     WidgetsBinding.instance.removeObserver(this);
     scroll.dispose();
     news.dispose();
+    isAway.dispose();
     laidOut.dispose();
   }
 
@@ -133,7 +158,7 @@ final class TalkLog with WidgetsBindingObserver {
       _topOf(box, log) + (edge == _Edge.bottom ? box.size.height : 0);
 
   /// Puts the log where the owner is, after anything in it or around it may have changed its height. False: it is there.
-  bool _settle(RenderBox log, _LogPosition at, Size window) {
+  bool _settle(_RenderLogViewport log, _LogPosition at, Size window) {
     _heedScroll(at);
     final byOwner = at.byOwner - _scrolled;
     double strayed(RenderBox box, _Edge edge, double was) => _edgeOf(box, edge, log) - was - byOwner;
@@ -149,10 +174,10 @@ final class TalkLog with WidgetsBindingObserver {
         still.where((place) => _focused.contains(place.id)).firstOrNull ??
         still.where((place) => place.edge == _Edge.bottom).lastOrNull ??
         still.firstOrNull;
-    final turned = window != _window;
+    final turned = _isTurned || window != _window;
     final wanted = _letters[_opening];
     var by = 0.0;
-    if (kept != null && !(_atEnd && (turned || (_yields && log.size.height < _height)))) {
+    if (kept != null && !(_atEnd && (turned || (_yields && log.end - log.start < _height)))) {
       by = -strayed(_letters[kept.id]!, kept.edge, kept.at);
       if (by.abs() >= _still) at.putBack(by);
       if (turned) _bring(_letters[kept.id]!, log, at, by);
@@ -176,11 +201,11 @@ final class TalkLog with WidgetsBindingObserver {
   static const _still = 0.5;
 
   /// Brings all of a letter into view, or its start when it is taller than the log.
-  double _bring(RenderBox letter, RenderBox log, _LogPosition at, double moved) {
+  double _bring(RenderBox letter, _RenderLogViewport log, _LogPosition at, double moved) {
     final top = _topOf(letter, log) + moved;
     final bottom = top + letter.size.height;
-    if (bottom + _room <= log.size.height) return 0;
-    final up = min(min(bottom + _room - log.size.height, top - _room), max(0.0, at.pixels));
+    if (bottom + _room <= log.end) return 0;
+    final up = min(min(bottom + _room - log.end, top - _room - log.start), max(0.0, at.pixels));
     if (up <= 0) return 0;
     at.go(at.pixels - up);
     return -up;
@@ -205,8 +230,8 @@ final class TalkLog with WidgetsBindingObserver {
   Duration get _now => WidgetsBinding.instance.currentSystemFrameTimeStamp;
 
   /// What is on screen, once the log is where it should be.
-  void _remember(RenderBox log, _LogPosition at, Size window) {
-    final height = log.size.height;
+  void _remember(_RenderLogViewport log, _LogPosition at, Size window) {
+    final (start, end) = (log.start, log.end);
     final now = _now;
     if (_letterPlaces.isNotEmpty || _opening != null || !_atEnd) {
       _atEnd = at.pixels <= _endSlack && (_atEnd || _answerable);
@@ -220,13 +245,13 @@ final class TalkLog with WidgetsBindingObserver {
     for (final MapEntry(key: id, value: letter) in _letters.entries) {
       final top = _topOf(letter, log);
       final bottom = top + letter.size.height;
-      if (letter.size.height == 0 || bottom <= 0 || top >= height) continue;
+      if (letter.size.height == 0 || bottom <= start || top >= end) continue;
       // Its answers are at its foot. With any of them in view, that is what stays, also when its last line is under
       // something.
       final answers = _answers[id];
       final from = answers == null ? null : _topOf(answers, log);
-      final answersInView = from != null && from < height && from + answers!.size.height > 0;
-      final edge = bottom <= height + 1 || answersInView ? _Edge.bottom : _Edge.top;
+      final answersInView = from != null && from < end && from + answers!.size.height > start;
+      final edge = bottom <= end + 1 || answersInView ? _Edge.bottom : _Edge.top;
       places.add((id: id, edge: edge, at: edge == _Edge.bottom ? bottom : top));
     }
     _letterPlaces = places;
@@ -234,11 +259,11 @@ final class TalkLog with WidgetsBindingObserver {
     var firstTop = double.infinity;
     for (final row in _rows) {
       final top = _topOf(row, log);
-      if (top + row.size.height > 0 && top < firstTop) (first, firstTop) = (row, top);
+      if (top + row.size.height > start && top < firstTop) (first, firstTop) = (row, top);
     }
     _rowPlace = first == null ? null : (id: first.messageId, edge: _Edge.top, at: firstTop);
     _wasAnswerable = _answerable;
-    _height = height;
+    _height = end - start;
     _window = window;
     _scrolled = at.byOwner;
     _yields = false;
@@ -254,9 +279,11 @@ final class TalkLog with WidgetsBindingObserver {
     WidgetsBinding.instance
       ..addPostFrameCallback((_) {
         _waits = false;
+        _isTurned = false;
         if (_gone) return;
         _sayNews();
         _see();
+        _sayAway();
         final at = _position;
         final scrolled = _heard;
         _heard = false;
@@ -276,6 +303,17 @@ final class TalkLog with WidgetsBindingObserver {
         : null;
   }
 
+  void _sayAway() {
+    final (log, at) = (_viewport, _position);
+    if (log == null || at == null || !log.attached || !log.hasSize) return;
+    isAway.value =
+        at.pixels > _awayFrom &&
+        _letters.values.every((letter) {
+          final top = _topOf(letter, log);
+          return top >= log.end || top + letter.size.height <= log.end - _jumpRoom;
+        });
+  }
+
   void _see() {
     final state = WidgetsBinding.instance.lifecycleState;
     if (!_hasUnread || (state != null && state != AppLifecycleState.resumed)) return;
@@ -286,12 +324,18 @@ final class TalkLog with WidgetsBindingObserver {
     for (final row in _rows) {
       if (!row.isWhole || !row.hasSize) continue;
       final bottom = _edgeOf(row, _Edge.bottom, log);
-      if (bottom <= log.size.height + 1 && bottom > lowest) (seen, lowest) = (row, bottom);
+      if (bottom <= log.end + 1 && bottom > lowest) (seen, lowest) = (row, bottom);
     }
     if (seen != null) onSeen(seen.messageId);
   }
 
-  RenderBox? _viewport;
+  _RenderLogViewport? _viewport;
+
+  /// How much of the log something else is over.
+  double get covered => switch (_viewport) {
+    null => 0,
+    final log => log.coveredTop + log.coveredFoot,
+  };
 }
 
 final class _Told extends ChangeNotifier {
@@ -360,35 +404,46 @@ class LogView extends CustomScrollView {
   final TalkLog log;
 
   @override
-  Widget buildViewport(
-    BuildContext context,
-    ViewportOffset offset,
-    AxisDirection axisDirection,
-    List<Widget> slivers,
-  ) => _LogViewport(
-    log: log,
-    window: MediaQuery.maybeSizeOf(context) ?? Size.zero,
-    axisDirection: axisDirection,
-    offset: offset,
-    slivers: slivers,
-  );
+  Widget buildViewport(BuildContext context, ViewportOffset offset, AxisDirection axisDirection, List<Widget> slivers) {
+    final room = LogRoom.maybeOf(context);
+    final (top, foot) = (room?.top ?? 0, room?.foot ?? 0);
+    return _LogViewport(
+      log: log,
+      window: MediaQuery.maybeSizeOf(context) ?? Size.zero,
+      top: top,
+      foot: foot,
+      axisDirection: axisDirection,
+      offset: offset,
+      slivers: [
+        SliverToBoxAdapter(child: SizedBox(height: foot)),
+        ...slivers,
+        SliverToBoxAdapter(child: SizedBox(height: top)),
+      ],
+    );
+  }
 }
 
 class _LogViewport extends Viewport {
   _LogViewport({
     required this.log,
     required this.window,
+    required this.top,
+    required this.foot,
     required super.axisDirection,
     required super.offset,
     required super.slivers,
   });
   final TalkLog log;
   final Size window;
+  final double top;
+  final double foot;
 
   @override
   RenderViewport createRenderObject(BuildContext context) => _RenderLogViewport(
     log: log,
     window: window,
+    coveredTop: top,
+    coveredFoot: foot,
     axisDirection: axisDirection,
     crossAxisDirection: Viewport.getDefaultCrossAxisDirection(context, axisDirection),
     offset: offset,
@@ -397,20 +452,46 @@ class _LogViewport extends Viewport {
   @override
   void updateRenderObject(BuildContext context, covariant _RenderLogViewport renderObject) {
     super.updateRenderObject(context, renderObject);
-    renderObject.window = window;
+    if (renderObject.coveredTop != top || renderObject.coveredFoot != foot) renderObject.markNeedsLayout();
+    renderObject
+      ..window = window
+      ..coveredTop = top
+      ..coveredFoot = foot;
   }
 }
 
-class _RenderLogViewport extends RenderViewport {
+class _RenderLogViewport extends RenderViewport implements Covered {
   _RenderLogViewport({
     required this.log,
     required this.window,
+    required this.coveredTop,
+    required this.coveredFoot,
     required super.axisDirection,
     required super.crossAxisDirection,
     required super.offset,
   });
   final TalkLog log;
   Size window;
+  @override
+  double coveredTop;
+  @override
+  double coveredFoot;
+
+  /// Where what is on screen begins and ends.
+  double get start => coveredTop;
+  double get end => size.height - coveredFoot;
+
+  /// What is brought into view, as by the keyboard, is not left behind what floats over the log.
+  @override
+  RevealedOffset getOffsetToReveal(RenderObject target, double alignment, {Rect? rect, Axis? axis}) {
+    final all = rect ?? target.paintBounds;
+    return super.getOffsetToReveal(
+      target,
+      alignment,
+      rect: Rect.fromLTRB(all.left, all.top - coveredTop, all.right, all.bottom + coveredFoot),
+      axis: axis,
+    );
+  }
 
   /// Each puts the log closer to where it stays: what was not built before has no height yet.
   static const _tries = 6;
