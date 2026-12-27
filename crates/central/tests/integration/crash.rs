@@ -473,6 +473,7 @@ impl Owner {
             .collect();
         let failed = TaskOutcome::Failed(FailedTask {
             why: TaskFailure::BotFailed,
+            said_why: Some(false),
         });
         let expected = [
             (1, 4, TaskOutcome::Done),

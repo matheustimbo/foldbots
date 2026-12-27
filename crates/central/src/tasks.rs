@@ -10,6 +10,7 @@ use crate::clock::millis;
 use crate::commands::{accepted, rejected};
 use crate::engine::{Body, GivenStep, GoOn, RawText, Refused, Step, Turn, TurnEnd};
 use crate::limits::Timing;
+use crate::removed::Faces;
 use crate::space::{OF_CHANNEL, Tx, fits, is_one_line, json, named, new_id, parse, signed};
 use client_contract::bounds::{TASK_STEPS_MAX, TASK_TITLE_MAX, TASKS_PAGE_MAX};
 use client_contract::*;
@@ -303,15 +304,17 @@ pub(crate) fn settle(tx: &mut Tx<'_>, bot: &BotId, only: Option<&ChannelId>) -> 
 fn begin(tx: &Tx<'_>, bot: &BotId, open: &Open) -> Sql<()> {
     if !open.began {
         let paused = is_paused(tx, bot)?;
-        let began = "UPDATE turns SET began = TRUE, paused = ?2 WHERE ord = ?1";
+        let began = "UPDATE turns SET began = TRUE, paused = ?2,
+                       since_ord = (SELECT coalesce(max(ord), 0) FROM messages)
+                     WHERE ord = ?1";
         tx.sql.execute(began, params![open.ord, paused])?;
     }
     Ok(())
 }
 
 impl Held {
-    /// The bot is at the turn of this task. When it ended at the usage limit before, the engine went on with it by
-    /// itself, and there is no new try.
+    /// The bot is at the turn of this task. When that waited for the usage limit, the engine went on with it by itself,
+    /// and there is no new try.
     fn goes_on(&mut self, tx: &Tx<'_>, open: &Open) {
         if self.wait == Some(Wait::Limit) || (!open.began && open.turn.attempt > 1) {
             self.task.resumed_at = Some(tx.now.timestamp());
@@ -390,7 +393,10 @@ pub(crate) fn gave_steps(
     let mut held = match found {
         None => make(tx, bot, &open, title.clone())?,
         Some(mut held) if held.turn == Some(open.ord) => {
-            held.goes_on(tx, &open);
+            // An engine that starts gives the steps of a turn that waits for the usage limit once more.
+            if held.wait != Some(Wait::Limit) {
+                held.goes_on(tx, &open);
+            }
             held
         }
         Some(mut held) => {
@@ -467,9 +473,16 @@ pub(crate) fn ended(
     let Some(open) = open(tx, bot, turn)? else {
         return Ok(Err(Refused::Unknown));
     };
+    let waits = matches!(how, TurnEnd::Limit | TurnEnd::LimitHeld);
+    if waits && !open.began {
+        // The bot was at it: an engine that finds it so as it starts says no more than this.
+        if let Err(refused) = began(tx, bot, turn)? {
+            return Ok(Err(refused));
+        }
+    }
     let of_task = held(tx, bot, &open.channel)?.filter(|held| held.turn == Some(open.ord));
     let Some(mut held) = of_task else {
-        if how != TurnEnd::Held {
+        if !matches!(how, TurnEnd::Held | TurnEnd::LimitHeld) {
             close(tx, open.ord)?;
         }
         return Ok(Ok(()));
@@ -486,9 +499,15 @@ pub(crate) fn ended(
             }
             return Ok(Ok(()));
         }
+        TurnEnd::LimitHeld => {
+            // No hour of the service's runs beside the engine's own wait.
+            (held.wait, held.due) = (Some(Wait::Limit), None);
+            save(tx, held)?;
+            return Ok(Ok(()));
+        }
         TurnEnd::Limit => {
             // Once more says nothing new. The turn stays: some engines go on with it by themselves.
-            if held.wait != Some(Wait::Limit) {
+            if held.wait != Some(Wait::Limit) || held.due.is_none() {
                 held.wait = Some(Wait::Limit);
                 held.due = Some(tx.age.saturating_add(millis(timing.task_limit)));
                 save(tx, held)?;
@@ -497,6 +516,7 @@ pub(crate) fn ended(
         }
         TurnEnd::Completed | TurnEnd::Failed | TurnEnd::Cut | TurnEnd::Stopped => {}
     }
+    let said_why = wrote(tx, bot, &open)?;
     close(tx, open.ord)?;
     (held.turn, held.wait, held.due) = (None, None, None);
     let why = match how {
@@ -523,7 +543,7 @@ pub(crate) fn ended(
         // `attempt` counts from 1, and the first wait is the one after the first try.
         let wait = timing.task_tries.get(held.task.attempt as usize - 1);
         let Some(wait) = wait else {
-            finish(tx, held, TaskOutcome::Failed(FailedTask { why }))?;
+            finish(tx, held, TaskOutcome::Failed(FailedTask { why, said_why }))?;
             return Ok(Ok(()));
         };
         held.task.attempt += 1;
@@ -535,6 +555,16 @@ pub(crate) fn ended(
         save(tx, held)?;
     }
     Ok(Ok(()))
+}
+
+/// Whether the bot wrote a message in this turn. `None` when the service did not hear that it began.
+fn wrote(tx: &Tx<'_>, bot: &BotId, open: &Open) -> Sql<Option<bool>> {
+    // It is at one turn at a time in a channel, so what it wrote there since is of this one.
+    let wrote = "SELECT CASE WHEN began THEN EXISTS (
+                   SELECT 1 FROM messages WHERE channel_id = ?2 AND bot_id = ?3 AND ord > since_ord) END
+                 FROM turns WHERE ord = ?1";
+    let of = params![open.ord, open.channel.0, bot.0];
+    tx.sql.query_row(wrote, of, |r| r.get(0))
 }
 
 /// The computer is asked for something of this bot, for which it may stop it.
@@ -755,13 +785,22 @@ pub(crate) fn read_page(tx: &Tx<'_>, read: &ReadTasks) -> Sql<Reply> {
             read_task,
         )?
         .collect::<Sql<Vec<_>>>()?;
-    let has_older = tasks.len() > TASKS_PAGE_MAX;
-    tasks.truncate(TASKS_PAGE_MAX);
+    let mut faces = Faces::default();
+    let mut fit = 0;
+    for task in tasks.iter().take(TASKS_PAGE_MAX) {
+        if !faces.take(tx, Some(&task.bot_id))? {
+            break;
+        }
+        fit += 1;
+    }
+    let has_older = tasks.len() > fit;
+    tasks.truncate(fit);
     tasks.reverse();
     Ok(Reply::TasksRead(TasksRead {
         position: Uint64(tx.position()?.unsigned_abs()),
         tasks: fits(List::new(tasks))?,
         has_older,
+        removed_bots: faces.list()?,
     }))
 }
 
@@ -769,9 +808,12 @@ pub(crate) fn read_one(tx: &Tx<'_>, read: &ReadTask) -> Sql<Reply> {
     let Some(task) = by_id(tx, &read.task_id, read_task)? else {
         return Ok(rejected(CommandRejection::TaskNotFound));
     };
+    let mut faces = Faces::default();
+    faces.take(tx, Some(&task.bot_id))?;
     Ok(Reply::TaskRead(TaskRead {
         position: Uint64(tx.position()?.unsigned_abs()),
         request: fits(Text::new(request(tx, &task.message_id)?))?,
         task,
+        removed_bots: faces.list()?,
     }))
 }

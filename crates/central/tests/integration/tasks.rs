@@ -57,8 +57,8 @@ fn suspended(reason: SuspendReason) -> TaskState {
     TaskState::Suspended(Suspension { reason })
 }
 
-fn failed(why: TaskFailure) -> Option<TaskOutcome> {
-    Some(TaskOutcome::Failed(FailedTask { why }))
+fn failed(why: TaskFailure, said_why: Option<bool>) -> Option<TaskOutcome> {
+    Some(TaskOutcome::Failed(FailedTask { why, said_why }))
 }
 
 fn done(task: &Task) -> usize {
@@ -179,16 +179,20 @@ impl Lab {
         }
     }
 
-    /// A bot that the owner makes from the app.
     async fn pipa(&mut self) -> BotMade {
+        self.makes("Pipa", "convites").await
+    }
+
+    /// A bot that the owner makes from the app.
+    async fn makes(&mut self, name: &str, folder: &str) -> BotMade {
         let spaces = self.client.state().await.spaces.expect("spaces");
         let make = Command::MakeBot(MakeBot {
             space_id: spaces[0].space_id.clone(),
-            name: text("Pipa"),
+            name: text(name),
             job: text("Convites"),
             look: a_bot("b", "b", BotActivity::Idle).look,
             folder: FolderChoice::Fresh(FreshFolder {
-                name: NewFolderName("convites".into()),
+                name: NewFolderName(folder.into()),
             }),
             acts: Acts::Directly,
             publishes: Publishes::AsksToSend,
@@ -199,6 +203,20 @@ impl Lab {
             Reply::BotMade(made) => made,
             other => panic!("no bot: {other:?}"),
         }
+    }
+
+    /// The owner removes a bot, once the computer is done with what it was asked of it before.
+    async fn removes(&mut self, bot: &BotId) {
+        let remove = Command::RemoveBot(RemoveBot {
+            bot_id: bot.clone(),
+        });
+        let reply = loop {
+            let reply = self.client.ask(remove.clone()).await;
+            if reply != rejected(Why::Busy) {
+                break reply;
+            }
+        };
+        assert_eq!(reply, ACCEPTED);
     }
 
     /// What the engine was handed after the first `before`, once there is one more.
@@ -610,7 +628,7 @@ async fn a_task_that_fails_is_tried_three_times_in_all() {
         assert_eq!(lab.open().await, []);
         let over = lab.over_and_done().await;
         assert_eq!((over.len(), over[0].attempt), (1, 3));
-        assert_eq!(over[0].outcome, failed(why));
+        assert_eq!(over[0].outcome, failed(why, Some(false)));
         lab.world.pass(HOUR);
         lab.quiet(handed).await;
     }
@@ -655,6 +673,39 @@ async fn a_try_that_the_engine_holds_is_let_go() {
     lab.quiet(handed + 3).await;
     lab.says(began(&tried)).await;
     assert_eq!(lab.one_open().await.state, TaskState::Running);
+}
+
+/// Whether the bot wrote in the try that failed, and not in one before it.
+#[tokio::test]
+async fn a_failed_task_says_whether_its_last_try_wrote_a_message() {
+    // The try the bot writes in, whether the last one was heard to begin, and what is said.
+    for (writes, begins, said) in [
+        (3, true, Some(true)),
+        (2, true, Some(false)),
+        (3, false, None),
+    ] {
+        let mut lab = Lab::new().await;
+        let (first, _) = lab.task().await;
+        let mut last = first.clone();
+        for number in 1..=3 {
+            if number > 1 {
+                let handed = lab.handed();
+                lab.says(ended(&last, TurnEnd::Failed)).await;
+                lab.world.pass(MINUTE * 5);
+                last = lab.tried(handed).await.turn;
+                if number < 3 || begins {
+                    lab.says(began(&last)).await;
+                }
+            }
+            if number == writes && begins {
+                // One that is cut with the try is one too.
+                lab.world.wrote("why", 0, "The disk is full").await;
+            }
+        }
+        lab.says(ended(&last, TurnEnd::Failed)).await;
+        let over = lab.over_and_done().await;
+        assert_eq!(over[0].outcome, failed(TaskFailure::BotFailed, said));
+    }
 }
 
 // ---------- the usage limit ----------
@@ -727,6 +778,119 @@ async fn a_turn_the_engine_goes_on_with_after_the_limit_gets_no_second_try() {
         assert_eq!((over.len(), over[0].attempt), (1, 1));
         assert_eq!(over[0].outcome, Some(TaskOutcome::Done));
     }
+}
+
+/// The engine waits for the limit with the turn, and goes on with it: no hour of the service's runs beside it.
+#[tokio::test]
+async fn a_turn_the_engine_holds_at_the_limit_gets_no_try() {
+    let mut lab = Lab::new().await;
+    let (first, _) = lab.task().await;
+    let handed = lab.handed();
+    lab.says(ended(&first, TurnEnd::LimitHeld)).await;
+    let waits = lab.one_open().await;
+    assert_eq!(waits.state, suspended(SuspendReason::RateLimited));
+    for _ in 0..2 {
+        lab.world.pass(HOUR * 3);
+        lab.quiet(handed).await;
+        lab.again().await;
+        // An engine that starts says it all once more, and that is nothing new.
+        lab.says(steps(&first, 2)).await;
+        lab.says(ended(&first, TurnEnd::LimitHeld)).await;
+        assert_eq!(lab.only_turn().await, first);
+        assert_eq!(lab.one_open().await, waits);
+    }
+    // Steps the service did not have are kept, and the task waits on.
+    lab.says(steps(&first, 3)).await;
+    let more = lab.one_open().await;
+    assert_eq!((done(&more), &more.state), (3, &waits.state));
+    assert_eq!((&more.since, &more.resumed_at), (&waits.since, &None));
+
+    lab.says(began(&first)).await;
+    let runs = lab.one_open().await;
+    assert_eq!((&runs.state, runs.attempt), (&TaskState::Running, 1));
+    assert_eq!(runs.resumed_at, Some(timestamp(&lab.world)));
+    lab.says(steps(&first, 4)).await;
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let over = lab.over_and_done().await;
+    assert_eq!(over[0].outcome, Some(TaskOutcome::Done));
+    lab.quiet(handed).await;
+}
+
+/// The engine gives up its wait, as when its setting is turned off. The hour begins then, and once.
+#[tokio::test]
+async fn once_the_engine_no_longer_holds_the_turn_the_hour_begins() {
+    let mut lab = Lab::new().await;
+    let (first, _) = lab.task().await;
+    let handed = lab.handed();
+    lab.says(ended(&first, TurnEnd::LimitHeld)).await;
+    lab.world.pass(HOUR * 3);
+    lab.says(ended(&first, TurnEnd::Limit)).await;
+    lab.world.pass(HOUR / 2);
+    lab.says(ended(&first, TurnEnd::Limit)).await;
+    lab.world.pass(HOUR / 2 - Duration::from_secs(1));
+    lab.quiet(handed).await;
+    lab.world.pass(Duration::from_secs(1));
+    let stop = Body::Stop {
+        channel: ch("ch_bento"),
+        turn: first.clone(),
+    };
+    assert_eq!(lab.next(handed).await, stop);
+    let tried = lab.tried(handed + 1).await.turn;
+    assert_eq!(tried, turn(&first.message, 2));
+    assert_eq!(lab.one_open().await.attempt, 1);
+}
+
+#[tokio::test]
+async fn once_the_engine_holds_the_turn_the_hour_is_off() {
+    let mut lab = Lab::new().await;
+    let (first, _) = lab.task().await;
+    let handed = lab.handed();
+    lab.says(ended(&first, TurnEnd::Limit)).await;
+    let waits = lab.one_open().await;
+    lab.world.pass(HOUR / 2);
+    // As an engine says it that starts: the steps first.
+    lab.says(steps(&first, 2)).await;
+    lab.says(ended(&first, TurnEnd::LimitHeld)).await;
+    lab.world.pass(HOUR * 3);
+    lab.quiet(handed).await;
+    assert_eq!(lab.one_open().await, waits);
+}
+
+/// That a turn waits for the limit in the engine says that it began.
+#[tokio::test]
+async fn a_turn_held_at_the_limit_had_begun() {
+    let limited = suspended(SuspendReason::RateLimited);
+    for how in [TurnEnd::LimitHeld, TurnEnd::Limit] {
+        // A new try.
+        let mut lab = Lab::new().await;
+        let (first, _) = lab.task().await;
+        let handed = lab.handed();
+        lab.says(ended(&first, TurnEnd::Cut)).await;
+        lab.world.pass(MINUTE);
+        let tried = lab.tried(handed).await.turn;
+        lab.says(ended(&tried, how)).await;
+        assert_eq!(lab.one_open().await.state, limited);
+        lab.world.pass(HOUR - Duration::from_secs(1));
+        lab.quiet(handed + 1).await;
+
+        // What the owner wrote after the bot left steps.
+        let mut lab = Lab::new().await;
+        let (first, task) = lab.task().await;
+        lab.says(ended(&first, TurnEnd::Completed)).await;
+        let next = turn(&lab.writes("ch_bento", "go on").await, 1);
+        lab.says(ended(&next, how)).await;
+        let waits = lab.one_open().await;
+        assert_eq!((&waits.task_id, &waits.state), (&task.task_id, &limited));
+    }
+
+    // One that is no task yet: it is open still, and can become one.
+    let mut lab = Lab::new().await;
+    let plain = turn(&lab.writes("ch_bento", "hello").await, 1);
+    lab.says(ended(&plain, TurnEnd::LimitHeld)).await;
+    assert_eq!(lab.only_turn().await, plain);
+    lab.says(began(&plain)).await;
+    lab.says(steps(&plain, 1)).await;
+    assert_eq!(lab.one_open().await.state, TaskState::Running);
 }
 
 /// The hour can be over as the service starts, and the engine has yet to say what it did meanwhile.
@@ -1166,22 +1330,75 @@ async fn a_removed_bot_keeps_its_tasks_and_the_open_one_is_cancelled() {
     for report in [began(&first), steps(&first, 1)] {
         assert_eq!(reports.report(&pipa.bot_id, report).await, Ok(()));
     }
-    let remove = Command::RemoveBot(RemoveBot {
-        bot_id: pipa.bot_id.clone(),
-    });
-    let reply = loop {
-        let reply = lab.client.ask(remove.clone()).await;
-        if reply != rejected(Why::Busy) {
-            break reply;
-        }
-    };
-    assert_eq!(reply, ACCEPTED);
+    let there = lab.one_open().await.task_id;
+    assert_eq!(lab.read(&there).await.removed_bots, None);
+    lab.removes(&pipa.bot_id).await;
     assert_eq!(lab.open().await, []);
     let of_it = read(Some(pipa.bot_id.clone()), true, None);
     let (over, _) = lab.page(of_it).await;
     assert_eq!(over.len(), 1);
     assert_eq!(over[0].outcome, Some(TaskOutcome::Cancelled));
-    assert_eq!(lab.read(&over[0].task_id).await.request.as_str(), "do it");
+    let one = lab.read(&over[0].task_id).await;
+    assert_eq!(one.request.as_str(), "do it");
+    let faces = one.removed_bots.expect("its face");
+    assert_eq!((faces.len(), &faces[0].bot_id), (1, &pipa.bot_id));
+}
+
+/// A page names four removed bots at most, and ends before the task of a fifth.
+#[tokio::test]
+async fn a_page_of_tasks_names_its_removed_bots() {
+    let tower = Tower::whole();
+    let mut lab = Lab::with(&tower).await;
+    let mut bots = vec![];
+    let mut ids = vec![];
+    for (name, folder) in [
+        ("Ana", "um"),
+        ("Bia", "dois"),
+        ("Caio", "tres"),
+        ("Davi", "quatro"),
+        ("Eva", "cinco"),
+    ] {
+        let made = lab.makes(name, folder).await;
+        // Two of each, one after the other: a bot is named once.
+        for _ in 0..2 {
+            let message = lab.writes(&made.channel_id.0, "do it").await;
+            let there = turn(&message, 1);
+            for report in [steps(&there, 4), ended(&there, TurnEnd::Completed)] {
+                let reports = lab.world.reports();
+                assert_eq!(reports.report(&made.bot_id, report).await, Ok(()));
+            }
+            let newest = lab.over_and_done().await;
+            ids.push(newest.last().expect("one").task_id.clone());
+        }
+        bots.push(made.bot_id);
+    }
+    // One of a bot that stays, the newest.
+    let (first, _) = lab.task().await;
+    lab.says(steps(&first, 4)).await;
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    for bot in &bots {
+        lab.removes(bot).await;
+    }
+    let mut pages =
+        async |before: Option<&TaskId>| match lab.client.ask(read(None, true, before)).await {
+            Reply::TasksRead(page) => page,
+            other => panic!("not a page: {other:?}"),
+        };
+    let faces = |page: &TasksRead| -> std::collections::BTreeSet<BotId> {
+        let faces = page.removed_bots.as_ref().expect("faces");
+        let named: std::collections::BTreeSet<_> = faces.iter().map(|f| f.bot_id.clone()).collect();
+        assert_eq!(named.len(), faces.len(), "one is named twice");
+        named
+    };
+    let page = pages(None).await;
+    let of: Vec<_> = page.tasks.iter().map(|t| t.task_id.clone()).collect();
+    assert_eq!(of[..8], ids[2..]);
+    assert_eq!((of.len(), page.has_older), (9, true));
+    assert_eq!(faces(&page), bots[1..].iter().cloned().collect());
+    let page = pages(Some(&of[0])).await;
+    let of: Vec<_> = page.tasks.iter().map(|t| t.task_id.clone()).collect();
+    assert_eq!((&of[..], page.has_older), (&ids[..2], false));
+    assert_eq!(faces(&page), bots[..1].iter().cloned().collect());
 }
 
 // ---------- the pages ----------
