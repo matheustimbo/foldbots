@@ -476,7 +476,8 @@ pub struct ResumeBot {
 
 /// Remove a bot, for good. What it was doing stops now, what waited for it is dropped, and it leaves
 /// its channels. Its conversation and its files stay: see [`RemovedBot`](crate::RemovedBot). The
-/// service sends `botRemoved`. One already removed gets `commandAccepted` with `alreadyApplied`, one
+/// service sends `botRemoved`. Its [routines](crate::Routine) go too, each with a `routineRemoved` before that
+/// and with its run that waits to begin. One already removed gets `commandAccepted` with `alreadyApplied`, one
 /// written by hand `madeInFile`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -540,6 +541,9 @@ pub struct MakeChannel {
 /// What a bot that leaves was doing there stops now, and what waited for it there is dropped. Before the
 /// `channelChanged`, a `botRequestResolved` with `taskCancelled` ends each request it had open there, and
 /// a `messageFailed` with `stopped` each message it was writing there. The bots that stay go on.
+///
+/// A [routine](crate::Routine) of that bot there is paused with `botLeftChannel`, and its run that waits to
+/// begin ends as `didNotRun` with the same reason, both before the `channelChanged`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EditChannel {
@@ -555,6 +559,9 @@ pub struct EditChannel {
 /// for them there is dropped. The service ends each request open there and each message being written
 /// there, and then sends [`ChannelRemoved`](crate::ChannelRemoved). A bot's own conversation gets
 /// `invalid`: it goes with the bot. One that is not there gets `notFound`.
+///
+/// A [routine](crate::Routine) that runs there is paused with `channelRemoved`, and its run that waits to begin
+/// ends as `didNotRun` with the same reason, both before the `channelRemoved`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveChannel {
@@ -732,6 +739,11 @@ pub struct CreateRoutine {
 /// Put another plan in the place of the one a routine has. It holds from the next time on: a run that began
 /// keeps the text it began with. The service sends `routineChanged`, with the next `revision`.
 ///
+/// A run that waits to begin ends as `didNotRun` with `planChanged` when the plan has another bot or
+/// another channel, or, for a run of the schedule, another schedule. Else it waits on, and begins with the new
+/// name and text. A routine that began by its schedule today does not again,
+/// whatever the new time: see [`Routine`](crate::Routine).
+///
 /// It gets `routineChangedMeanwhile` when the `revision` is not the one the routine has: the client shows the
 /// newer one and sends nothing by itself. It is refused as [`CreateRoutine`] is too, but for `tooManyRoutines`,
 /// with `routineNotFound`, and with `noticesFull` when as many devices wrote the routine as it holds
@@ -748,8 +760,10 @@ pub struct ChangeRoutine {
     pub plan: RoutinePlan,
 }
 
-/// Pause a routine. A run that began goes on, and one that waits to begin does not run. One that is paused
-/// already, for whatever reason, gets `commandAccepted` with `alreadyApplied`, and keeps its reason.
+/// Pause a routine. A run that began goes on. One that waits to begin, the owner's own too, ends as `didNotRun`
+/// with `routinePaused`: its `routineRunChanged` comes before the `routineChanged`. A routine that is paused
+/// already, for whatever reason, gets `commandAccepted` with `alreadyApplied`, keeps its reason, and a run the
+/// owner asked for since waits on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PauseRoutine {
@@ -781,7 +795,7 @@ pub struct RunRoutine {
 }
 
 /// Remove a routine, with its history, for good. The service sends [`RoutineRemoved`](crate::RoutineRemoved). A
-/// run that waits to begin does not run. One already removed gets `commandAccepted` with `alreadyApplied`, one
+/// run that waits to begin does not run, and goes with the history, with no event of its own. One already removed gets `commandAccepted` with `alreadyApplied`, one
 /// that never was `routineNotFound`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

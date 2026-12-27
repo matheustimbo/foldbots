@@ -1314,7 +1314,8 @@ final class ResumeBot extends Command {
 
 /// Remove a bot, for good. What it was doing stops now, what waited for it is dropped, and it leaves
 /// its channels. Its conversation and its files stay: see [`RemovedBot`](crate::RemovedBot). The
-/// service sends `botRemoved`. One already removed gets `commandAccepted` with `alreadyApplied`, one
+/// service sends `botRemoved`. Its [routines](crate::Routine) go too, each with a `routineRemoved` before that
+/// and with its run that waits to begin. One already removed gets `commandAccepted` with `alreadyApplied`, one
 /// written by hand `madeInFile`.
 final class RemoveBot extends Command {
   const RemoveBot({required this.botId});
@@ -1447,6 +1448,9 @@ final class MakeChannel extends Command {
 /// What a bot that leaves was doing there stops now, and what waited for it there is dropped. Before the
 /// `channelChanged`, a `botRequestResolved` with `taskCancelled` ends each request it had open there, and
 /// a `messageFailed` with `stopped` each message it was writing there. The bots that stay go on.
+///
+/// A [routine](crate::Routine) of that bot there is paused with `botLeftChannel`, and its run that waits to
+/// begin ends as `didNotRun` with the same reason, both before the `channelChanged`.
 final class EditChannel extends Command {
   const EditChannel({required this.channelId, this.name, this.botIds});
   final ChannelId channelId;
@@ -1489,6 +1493,9 @@ final class EditChannel extends Command {
 /// for them there is dropped. The service ends each request open there and each message being written
 /// there, and then sends [`ChannelRemoved`](crate::ChannelRemoved). A bot's own conversation gets
 /// `invalid`: it goes with the bot. One that is not there gets `notFound`.
+///
+/// A [routine](crate::Routine) that runs there is paused with `channelRemoved`, and its run that waits to begin
+/// ends as `didNotRun` with the same reason, both before the `channelRemoved`.
 final class RemoveChannel extends Command {
   const RemoveChannel({required this.channelId});
   final ChannelId channelId;
@@ -1879,6 +1886,11 @@ final class CreateRoutine extends Command {
 /// Put another plan in the place of the one a routine has. It holds from the next time on: a run that began
 /// keeps the text it began with. The service sends `routineChanged`, with the next `revision`.
 ///
+/// A run that waits to begin ends as `didNotRun` with `planChanged` when the plan has another bot or
+/// another channel, or, for a run of the schedule, another schedule. Else it waits on, and begins with the new
+/// name and text. A routine that began by its schedule today does not again,
+/// whatever the new time: see [`Routine`](crate::Routine).
+///
 /// It gets `routineChangedMeanwhile` when the `revision` is not the one the routine has: the client shows the
 /// newer one and sends nothing by itself. It is refused as [`CreateRoutine`] is too, but for `tooManyRoutines`,
 /// with `routineNotFound`, and with `noticesFull` when as many devices wrote the routine as it holds
@@ -1919,8 +1931,10 @@ final class ChangeRoutine extends Command {
   };
 }
 
-/// Pause a routine. A run that began goes on, and one that waits to begin does not run. One that is paused
-/// already, for whatever reason, gets `commandAccepted` with `alreadyApplied`, and keeps its reason.
+/// Pause a routine. A run that began goes on. One that waits to begin, the owner's own too, ends as `didNotRun`
+/// with `routinePaused`: its `routineRunChanged` comes before the `routineChanged`. A routine that is paused
+/// already, for whatever reason, gets `commandAccepted` with `alreadyApplied`, keeps its reason, and a run the
+/// owner asked for since waits on.
 final class PauseRoutine extends Command {
   const PauseRoutine({required this.routineId});
   final RoutineId routineId;
@@ -1997,7 +2011,7 @@ final class RunRoutine extends Command {
 }
 
 /// Remove a routine, with its history, for good. The service sends [`RoutineRemoved`](crate::RoutineRemoved). A
-/// run that waits to begin does not run. One already removed gets `commandAccepted` with `alreadyApplied`, one
+/// run that waits to begin does not run, and goes with the history, with no event of its own. One already removed gets `commandAccepted` with `alreadyApplied`, one
 /// that never was `routineNotFound`.
 final class RemoveRoutine extends Command {
   const RemoveRoutine({required this.routineId});
@@ -2997,7 +3011,9 @@ final class RoutineScheduleUnknown extends RoutineSchedule {
   Map<String, Object?> toJson() => raw;
 }
 
-/// On some days of the week, at one time of the day.
+/// On some days of the week, at one time of the day. A [`Routine`] begins by it at most once per day of the
+/// `zone`, also when the owner changes the time, the days or the zone after it began: then the day counts as
+/// used in the new zone, and `nextAt` is on a later one.
 ///
 /// The time is that of a clock on a wall in the `zone`. Where the clock goes forward over it, the routine
 /// runs at the first moment after. Where it happens twice, at the first.
@@ -4010,7 +4026,7 @@ final class TaskChanged extends Event {
   };
 }
 
-/// A routine was created, or anything it holds changed but its `lastRun` alone. Holds the whole routine, and
+/// A routine was created, or anything it holds changed but its `lastRun` and `openRun` alone. Holds the whole routine, and
 /// replaces the one the client has with that `routineId`. One the client does not hold is new, or of a page
 /// it did not read: never an event it lost.
 final class RoutineChanged extends Event {
@@ -4056,8 +4072,8 @@ final class RoutineRemoved extends Event {
 }
 
 /// A run came due, went on, or ended, or it did not happen. Holds the whole run, and replaces the one the
-/// client has with that `runId`. A client that holds the routine also takes it as the `lastRun`, when it is
-/// that one or due later. One of a routine the client does not hold it ignores.
+/// client has with that `runId`. A client that holds the routine also keeps its `lastRun` and its `openRun` from
+/// here, by the rule on [`Routine`](crate::Routine). One of a routine the client does not hold it ignores.
 final class RoutineRunChanged extends Event {
   const RoutineRunChanged({required this.run});
   final RoutineRun run;
@@ -4524,6 +4540,8 @@ final class RoutineMark {
 
 /// What kept a run from its time: it began late, or did not run. A client says of one it does not know
 /// only that, and gives no reason.
+///
+/// The last four end a run that waited, and are never why one began late.
 sealed class RunObstacle {
   static RunObstacle fromJson(Object? j, [String at = r'$']) {
     final s = _text(j, at, 64);
@@ -4559,7 +4577,19 @@ enum RunObstacleKnown implements RunObstacle {
   usageLimit('usageLimit'),
 
   /// The space is full, and the run's message had no room.
-  spaceFull('spaceFull');
+  spaceFull('spaceFull'),
+
+  /// The owner paused the routine.
+  routinePaused('routinePaused'),
+
+  /// The bot of the routine left the channel.
+  botLeftChannel('botLeftChannel'),
+
+  /// The owner removed the channel.
+  channelRemoved('channelRemoved'),
+
+  /// The owner gave the routine another bot or place, or another schedule than the one the run was of.
+  planChanged('planChanged');
 
   const RunObstacleKnown(this.wire);
   final String wire;
@@ -6546,9 +6576,13 @@ final class TaskFailureUnknown implements TaskFailure {
 
 /// A [Routine](crate#glossary), as it is now.
 ///
-/// It runs at most once at each of its times, and never beside itself. A time that passed while the
-/// computer was off runs when it is back, once and for the latest of them, however many days went by. The
-/// ones before are runs that [did not happen](RunProgress::DidNotRun).
+/// It begins by its schedule at most once per day, whatever the owner changes that day, and never beside
+/// itself. The day is that of the zone its schedule has now, at the moment the run begins. One that did not
+/// run does not use up the day, and neither does a `runRoutine`, which does not count.
+///
+/// A time that passed while the computer was off runs when it is back, once and for the latest of them,
+/// however many days went by. The ones before are runs that [did not happen](RunProgress::DidNotRun). One
+/// that begins so uses up the day it begins on, though it was due on another.
 final class Routine {
   const Routine({
     required this.routineId,
@@ -6557,6 +6591,7 @@ final class Routine {
     required this.state,
     this.nextAt,
     this.lastRun,
+    this.openRun,
     required this.notices,
   });
   final RoutineId routineId;
@@ -6567,13 +6602,27 @@ final class Routine {
   final RoutinePlan plan;
   final RoutineState state;
 
-  /// When it runs next by its schedule. There while it is `active`, and absent otherwise. A `runRoutine`
-  /// does not move it.
+  /// When it runs next by its schedule: the first of its times still ahead that is on a day it did not begin
+  /// on. Moved from 8:00 to 9:00 at 8:30, one that began at 8:00 runs next on its next day, and one that did
+  /// not begin runs at 9:00. There while it is `active` and its schedule has a next time, and absent
+  /// otherwise. A `runRoutine` does not move it.
   final Timestamp? nextAt;
 
   /// The run with the latest `dueAt`. Absent when it never had one. `routineRunChanged` alone says that it
   /// changed: a client that holds the routine takes a run from there when it is this one, or due later.
   final RoutineRun? lastRun;
+
+  /// The run that waits to begin, or that began and did not end, when it is not the `lastRun`: the times
+  /// that passed meanwhile are runs due later, which did not happen. A routine has at most one open run, and
+  /// it is here or it is the `lastRun`, never both. So this is absent when the `lastRun` is open, and when no run is.
+  /// Its bot is never a removed one.
+  ///
+  /// `routineRunChanged` alone says that it changed. A client that holds the routine puts the run in the
+  /// place of the one it has here or as the `lastRun` with the same `runId`, and drops from here one that
+  /// ended. A run due later than the `lastRun` takes its place, and the one before, when it is open, comes
+  /// here. Any other run changes nothing of the routine. Of a [`RunProgress`] it does not know, a client takes
+  /// the run for open.
+  final RoutineRun? openRun;
 
   /// Which devices wrote it, of those whose notice was not dismissed. The oldest comes first. Often empty.
   final List<RoutineNotice> notices;
@@ -6594,6 +6643,10 @@ final class Routine {
         null => null,
         final v => RoutineRun.fromJson(v, '$at.lastRun'),
       },
+      openRun: switch (o['openRun']) {
+        null => null,
+        final v => RoutineRun.fromJson(v, '$at.openRun'),
+      },
       notices: [
         for (final (i0, x0) in _list(
           _need(o, 'notices', at),
@@ -6611,6 +6664,7 @@ final class Routine {
     'state': state.toJson(),
     if (nextAt case final v?) 'nextAt': v.value,
     if (lastRun case final v?) 'lastRun': v.toJson(),
+    if (openRun case final v?) 'openRun': v.toJson(),
     'notices': [for (final x0 in notices) x0.toJson()],
   };
 }
@@ -6726,7 +6780,8 @@ final class RoutineRun {
   /// The bot it was for, which need not be the one the routine has now, and may have been removed since.
   final BotId botId;
 
-  /// The time it was for: the planned one, or when the owner asked. It never changes, and orders the runs.
+  /// The time it was for: the planned one, or when the owner asked. It never changes, and orders the runs: no
+  /// two of a routine have the same.
   final Timestamp dueAt;
   final RunCause cause;
   final RunProgress progress;
@@ -6812,7 +6867,12 @@ final class RunProgressUnknown extends RunProgress {
 }
 
 /// Its time came and it did not begin yet: the bot is at work elsewhere, or as many routines run as the
-/// service lets at once. It has no message and no task.
+/// service lets at once. It has no message and no task, and begins with the name and the text the routine
+/// has then.
+///
+/// It ends as `didNotRun` when the day ends in the zone of the routine, with what kept it, or before, with
+/// `routinePaused`, `botLeftChannel`, `channelRemoved` or `planChanged`. When the routine is removed it goes
+/// with it, and has no end of its own.
 final class RunProgressWaiting extends RunProgress {
   const RunProgressWaiting();
   factory RunProgressWaiting.fromJson(Object? j, [String at = r'$']) {
@@ -8168,8 +8228,8 @@ final class RoutinesRead extends Reply {
   /// The time zone of the computer that runs FoldBots, which a client offers first for a new routine.
   final ZoneName zone;
 
-  /// Each removed bot that a `lastRun` of this page was for, once, as in [`TasksRead`]. A routine itself never
-  /// has a removed bot: it goes with it. Absent when there is none.
+  /// Each removed bot that a `lastRun` of this page was for, once, as in [`TasksRead`]. Neither a routine nor its
+  /// `openRun` ever has a removed bot: the one goes with it, and the other ends. Absent when there is none.
   final List<BotFace>? removedBots;
   factory RoutinesRead.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);

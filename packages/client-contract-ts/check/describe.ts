@@ -359,8 +359,8 @@ function taskOutcome(outcome: TaskOutcome): string {
 }
 
 /** Its days or kind, its state, its last run, and what its notices tell. */
-function routine({ plan, state, lastRun, notices }: Routine): string {
-  return ["routine", schedule(plan.schedule), routineState(state), ...(lastRun === undefined ? [] : [run(lastRun)]), ...notices.map((n) => `notice ${routineWriting(n.what)}`)].join(" ");
+function routine({ plan, state, lastRun, openRun, notices }: Routine): string {
+  return ["routine", schedule(plan.schedule), routineState(state), ...(lastRun === undefined ? [] : [run(lastRun)]), ...(openRun === undefined ? [] : [`open ${run(openRun)}`]), ...notices.map((n) => `notice ${routineWriting(n.what)}`)].join(" ");
 }
 
 function schedule(value: RoutineSchedule): string {
@@ -471,6 +471,10 @@ function runObstacle(value: RunObstacle): string {
     case "othersRunning":
     case "usageLimit":
     case "spaceFull":
+    case "routinePaused":
+    case "botLeftChannel":
+    case "channelRemoved":
+    case "planChanged":
       return value;
     default:
       return exhaustive(value);

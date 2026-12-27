@@ -1295,7 +1295,8 @@ export function encodeResumeBot(v: ResumeBot): Record<string, unknown> {
 /**
  * Remove a bot, for good. What it was doing stops now, what waited for it is dropped, and it leaves
  * its channels. Its conversation and its files stay: see [`RemovedBot`](crate::RemovedBot). The
- * service sends `botRemoved`. One already removed gets `commandAccepted` with `alreadyApplied`, one
+ * service sends `botRemoved`. Its [routines](crate::Routine) go too, each with a `routineRemoved` before that
+ * and with its run that waits to begin. One already removed gets `commandAccepted` with `alreadyApplied`, one
  * written by hand `madeInFile`.
  */
 export interface RemoveBot {
@@ -1419,6 +1420,9 @@ export function encodeMakeChannel(v: MakeChannel): Record<string, unknown> {
  * What a bot that leaves was doing there stops now, and what waited for it there is dropped. Before the
  * `channelChanged`, a `botRequestResolved` with `taskCancelled` ends each request it had open there, and
  * a `messageFailed` with `stopped` each message it was writing there. The bots that stay go on.
+ *
+ * A [routine](crate::Routine) of that bot there is paused with `botLeftChannel`, and its run that waits to
+ * begin ends as `didNotRun` with the same reason, both before the `channelChanged`.
  */
 export interface EditChannel {
   readonly type: "editChannel";
@@ -1452,6 +1456,9 @@ export function encodeEditChannel(v: EditChannel): Record<string, unknown> {
  * for them there is dropped. The service ends each request open there and each message being written
  * there, and then sends [`ChannelRemoved`](crate::ChannelRemoved). A bot's own conversation gets
  * `invalid`: it goes with the bot. One that is not there gets `notFound`.
+ *
+ * A [routine](crate::Routine) that runs there is paused with `channelRemoved`, and its run that waits to begin
+ * ends as `didNotRun` with the same reason, both before the `channelRemoved`.
  */
 export interface RemoveChannel {
   readonly type: "removeChannel";
@@ -1845,6 +1852,11 @@ export function encodeCreateRoutine(v: CreateRoutine): Record<string, unknown> {
  * Put another plan in the place of the one a routine has. It holds from the next time on: a run that began
  * keeps the text it began with. The service sends `routineChanged`, with the next `revision`.
  *
+ * A run that waits to begin ends as `didNotRun` with `planChanged` when the plan has another bot or
+ * another channel, or, for a run of the schedule, another schedule. Else it waits on, and begins with the new
+ * name and text. A routine that began by its schedule today does not again,
+ * whatever the new time: see [`Routine`](crate::Routine).
+ *
  * It gets `routineChangedMeanwhile` when the `revision` is not the one the routine has: the client shows the
  * newer one and sends nothing by itself. It is refused as [`CreateRoutine`] is too, but for `tooManyRoutines`,
  * with `routineNotFound`, and with `noticesFull` when as many devices wrote the routine as it holds
@@ -1879,8 +1891,10 @@ export function encodeChangeRoutine(v: ChangeRoutine): Record<string, unknown> {
   };
 }
 /**
- * Pause a routine. A run that began goes on, and one that waits to begin does not run. One that is paused
- * already, for whatever reason, gets `commandAccepted` with `alreadyApplied`, and keeps its reason.
+ * Pause a routine. A run that began goes on. One that waits to begin, the owner's own too, ends as `didNotRun`
+ * with `routinePaused`: its `routineRunChanged` comes before the `routineChanged`. A routine that is paused
+ * already, for whatever reason, gets `commandAccepted` with `alreadyApplied`, keeps its reason, and a run the
+ * owner asked for since waits on.
  */
 export interface PauseRoutine {
   readonly type: "pauseRoutine";
@@ -1954,7 +1968,7 @@ export function encodeRunRoutine(v: RunRoutine): Record<string, unknown> {
 }
 /**
  * Remove a routine, with its history, for good. The service sends [`RoutineRemoved`](crate::RoutineRemoved). A
- * run that waits to begin does not run. One already removed gets `commandAccepted` with `alreadyApplied`, one
+ * run that waits to begin does not run, and goes with the history, with no event of its own. One already removed gets `commandAccepted` with `alreadyApplied`, one
  * that never was `routineNotFound`.
  */
 export interface RemoveRoutine {
@@ -2831,7 +2845,9 @@ export function encodeRoutineSchedule(v: RoutineSchedule): Record<string, unknow
   }
 }
 /**
- * On some days of the week, at one time of the day.
+ * On some days of the week, at one time of the day. A [`Routine`] begins by it at most once per day of the
+ * `zone`, also when the owner changes the time, the days or the zone after it began: then the day counts as
+ * used in the new zone, and `nextAt` is on a later one.
  *
  * The time is that of a clock on a wall in the `zone`. Where the clock goes forward over it, the routine
  * runs at the first moment after. Where it happens twice, at the first.
@@ -3803,7 +3819,7 @@ export function encodeTaskChanged(v: TaskChanged): Record<string, unknown> {
   };
 }
 /**
- * A routine was created, or anything it holds changed but its `lastRun` alone. Holds the whole routine, and
+ * A routine was created, or anything it holds changed but its `lastRun` and `openRun` alone. Holds the whole routine, and
  * replaces the one the client has with that `routineId`. One the client does not hold is new, or of a page
  * it did not read: never an event it lost.
  */
@@ -3849,8 +3865,8 @@ export function encodeRoutineRemoved(v: RoutineRemoved): Record<string, unknown>
 }
 /**
  * A run came due, went on, or ended, or it did not happen. Holds the whole run, and replaces the one the
- * client has with that `runId`. A client that holds the routine also takes it as the `lastRun`, when it is
- * that one or due later. One of a routine the client does not hold it ignores.
+ * client has with that `runId`. A client that holds the routine also keeps its `lastRun` and its `openRun` from
+ * here, by the rule on [`Routine`](crate::Routine). One of a routine the client does not hold it ignores.
  */
 export interface RoutineRunChanged {
   readonly type: "routineRunChanged";
@@ -4263,8 +4279,10 @@ export function encodeRoutineMark(v: RoutineMark): Record<string, unknown> {
 /**
  * What kept a run from its time: it began late, or did not run. A client says of one it does not know
  * only that, and gives no reason.
+ *
+ * The last four end a run that waited, and are never why one began late.
  */
-export type RunObstacle = "computerOff" | "botPaused" | "botBusy" | "lastRunAwaitsOwner" | "lastRunOpen" | "othersRunning" | "usageLimit" | "spaceFull" | RunObstacleUnknown;
+export type RunObstacle = "computerOff" | "botPaused" | "botBusy" | "lastRunAwaitsOwner" | "lastRunOpen" | "othersRunning" | "usageLimit" | "spaceFull" | "routinePaused" | "botLeftChannel" | "channelRemoved" | "planChanged" | RunObstacleUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface RunObstacleUnknown {
   readonly raw: string;
@@ -4280,6 +4298,10 @@ export function decodeRunObstacle(j: unknown, at = "$"): RunObstacle {
     case "othersRunning":
     case "usageLimit":
     case "spaceFull":
+    case "routinePaused":
+    case "botLeftChannel":
+    case "channelRemoved":
+    case "planChanged":
       return s;
     default:
       return { raw: s };
@@ -5910,9 +5932,13 @@ export function encodeTaskFailure(v: TaskFailure): string {
 /**
  * A [Routine](crate#glossary), as it is now.
  *
- * It runs at most once at each of its times, and never beside itself. A time that passed while the
- * computer was off runs when it is back, once and for the latest of them, however many days went by. The
- * ones before are runs that [did not happen](RunProgress::DidNotRun).
+ * It begins by its schedule at most once per day, whatever the owner changes that day, and never beside
+ * itself. The day is that of the zone its schedule has now, at the moment the run begins. One that did not
+ * run does not use up the day, and neither does a `runRoutine`, which does not count.
+ *
+ * A time that passed while the computer was off runs when it is back, once and for the latest of them,
+ * however many days went by. The ones before are runs that [did not happen](RunProgress::DidNotRun). One
+ * that begins so uses up the day it begins on, though it was due on another.
  */
 export interface Routine {
   readonly routineId: RoutineId;
@@ -5924,8 +5950,10 @@ export interface Routine {
   readonly plan: RoutinePlan;
   readonly state: RoutineState;
   /**
-   * When it runs next by its schedule. There while it is `active`, and absent otherwise. A `runRoutine`
-   * does not move it.
+   * When it runs next by its schedule: the first of its times still ahead that is on a day it did not begin
+   * on. Moved from 8:00 to 9:00 at 8:30, one that began at 8:00 runs next on its next day, and one that did
+   * not begin runs at 9:00. There while it is `active` and its schedule has a next time, and absent
+   * otherwise. A `runRoutine` does not move it.
    */
   readonly nextAt?: Timestamp;
   /**
@@ -5933,6 +5961,19 @@ export interface Routine {
    * changed: a client that holds the routine takes a run from there when it is this one, or due later.
    */
   readonly lastRun?: RoutineRun;
+  /**
+   * The run that waits to begin, or that began and did not end, when it is not the `lastRun`: the times
+   * that passed meanwhile are runs due later, which did not happen. A routine has at most one open run, and
+   * it is here or it is the `lastRun`, never both. So this is absent when the `lastRun` is open, and when no run is.
+   * Its bot is never a removed one.
+   *
+   * `routineRunChanged` alone says that it changed. A client that holds the routine puts the run in the
+   * place of the one it has here or as the `lastRun` with the same `runId`, and drops from here one that
+   * ended. A run due later than the `lastRun` takes its place, and the one before, when it is open, comes
+   * here. Any other run changes nothing of the routine. Of a [`RunProgress`] it does not know, a client takes
+   * the run for open.
+   */
+  readonly openRun?: RoutineRun;
   /** Which devices wrote it, of those whose notice was not dismissed. The oldest comes first. Often empty. */
   readonly notices: readonly RoutineNotice[];
 }
@@ -5940,6 +5981,7 @@ export function decodeRoutine(j: unknown, at = "$"): Routine {
   const o = obj(j, at);
   const $nextAt = own(o, "nextAt");
   const $lastRun = own(o, "lastRun");
+  const $openRun = own(o, "openRun");
   return {
     routineId: (text(need(o, "routineId", at), `${at}.routineId`, 64) as RoutineId),
     revision: int(need(o, "revision", at), `${at}.revision`, 0, 4294967295),
@@ -5947,6 +5989,7 @@ export function decodeRoutine(j: unknown, at = "$"): Routine {
     state: decodeRoutineState(need(o, "state", at), `${at}.state`),
     ...($nextAt === undefined || $nextAt === null ? {} : { nextAt: (shaped($nextAt, `${at}.nextAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp) }),
     ...($lastRun === undefined || $lastRun === null ? {} : { lastRun: decodeRoutineRun($lastRun, `${at}.lastRun`) }),
+    ...($openRun === undefined || $openRun === null ? {} : { openRun: decodeRoutineRun($openRun, `${at}.openRun`) }),
     notices: arr(need(o, "notices", at), `${at}.notices`, 4).map((x0, i0) => decodeRoutineNotice(x0, `${at}.notices[${i0}]`)),
   };
 }
@@ -5958,6 +6001,7 @@ export function encodeRoutine(v: Routine): Record<string, unknown> {
     state: encodeRoutineState(v.state),
     ...(v.nextAt === undefined ? {} : { nextAt: v.nextAt }),
     ...(v.lastRun === undefined ? {} : { lastRun: encodeRoutineRun(v.lastRun) }),
+    ...(v.openRun === undefined ? {} : { openRun: encodeRoutineRun(v.openRun) }),
     notices: v.notices.map((x0) => encodeRoutineNotice(x0)),
   };
 }
@@ -6062,7 +6106,10 @@ export interface RoutineRun {
   readonly routineId: RoutineId;
   /** The bot it was for, which need not be the one the routine has now, and may have been removed since. */
   readonly botId: BotId;
-  /** The time it was for: the planned one, or when the owner asked. It never changes, and orders the runs. */
+  /**
+   * The time it was for: the planned one, or when the owner asked. It never changes, and orders the runs: no
+   * two of a routine have the same.
+   */
   readonly dueAt: Timestamp;
   readonly cause: RunCause;
   readonly progress: RunProgress;
@@ -6143,7 +6190,12 @@ export function encodeRunProgress(v: RunProgress): Record<string, unknown> {
 }
 /**
  * Its time came and it did not begin yet: the bot is at work elsewhere, or as many routines run as the
- * service lets at once. It has no message and no task.
+ * service lets at once. It has no message and no task, and begins with the name and the text the routine
+ * has then.
+ *
+ * It ends as `didNotRun` when the day ends in the zone of the routine, with what kept it, or before, with
+ * `routinePaused`, `botLeftChannel`, `channelRemoved` or `planChanged`. When the routine is removed it goes
+ * with it, and has no end of its own.
  */
 export interface RunProgressWaiting {
   readonly kind: "waiting";
@@ -7261,8 +7313,8 @@ export interface RoutinesRead {
   /** The time zone of the computer that runs FoldBots, which a client offers first for a new routine. */
   readonly zone: ZoneName;
   /**
-   * Each removed bot that a `lastRun` of this page was for, once, as in [`TasksRead`]. A routine itself never
-   * has a removed bot: it goes with it. Absent when there is none.
+   * Each removed bot that a `lastRun` of this page was for, once, as in [`TasksRead`]. Neither a routine nor its
+   * `openRun` ever has a removed bot: the one goes with it, and the other ends. Absent when there is none.
    */
   readonly removedBots?: readonly BotFace[];
 }

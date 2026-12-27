@@ -658,6 +658,7 @@ String _routine(Routine routine) => [
     RoutineStateUnknown(:final raw) => _unknown(raw, 'state'),
   },
   if (routine.lastRun case final last?) _run(last),
+  if (routine.openRun case final open?) 'open ${_run(open)}',
   ...routine.notices.map((n) => 'notice ${_routineWriting(n.what)}'),
 ].join(' ');
 
@@ -725,6 +726,10 @@ String _runObstacle(RunObstacle value) => switch (value) {
   RunObstacleKnown.othersRunning => 'othersRunning',
   RunObstacleKnown.usageLimit => 'usageLimit',
   RunObstacleKnown.spaceFull => 'spaceFull',
+  RunObstacleKnown.routinePaused => 'routinePaused',
+  RunObstacleKnown.botLeftChannel => 'botLeftChannel',
+  RunObstacleKnown.channelRemoved => 'channelRemoved',
+  RunObstacleKnown.planChanged => 'planChanged',
   RunObstacleUnknown(:final raw) => '?$raw',
 };
 

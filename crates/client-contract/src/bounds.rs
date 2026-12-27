@@ -180,7 +180,8 @@ pub const ROUTINE_NOTICES_MAX: usize = 4;
 /// Routines the owner may have, in all the spaces.
 pub const ROUTINES_MAX: usize = 50;
 /// Routines in one page. As an older reader keeps a reply it does not know, a page at its worst weighs
-/// less than [`UNKNOWN_REPLY`], and this leaves room for what a later version adds to a routine.
+/// less than [`UNKNOWN_REPLY`]: 38,862 of the 40,000. That leaves about 280 for what a later version adds to
+/// each routine. One that adds more sends fewer in a page.
 pub const ROUTINES_PAGE_MAX: usize = 4;
 /// Runs in one page, by the same rule.
 pub const ROUTINE_RUNS_PAGE_MAX: usize = 20;

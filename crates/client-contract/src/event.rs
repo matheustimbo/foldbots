@@ -498,7 +498,7 @@ pub struct TaskChanged {
     pub task: Box<Task>,
 }
 
-/// A routine was created, or anything it holds changed but its `lastRun` alone. Holds the whole routine, and
+/// A routine was created, or anything it holds changed but its `lastRun` and `openRun` alone. Holds the whole routine, and
 /// replaces the one the client has with that `routineId`. One the client does not hold is new, or of a page
 /// it did not read: never an event it lost.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -516,8 +516,8 @@ pub struct RoutineRemoved {
 }
 
 /// A run came due, went on, or ended, or it did not happen. Holds the whole run, and replaces the one the
-/// client has with that `runId`. A client that holds the routine also takes it as the `lastRun`, when it is
-/// that one or due later. One of a routine the client does not hold it ignores.
+/// client has with that `runId`. A client that holds the routine also keeps its `lastRun` and its `openRun` from
+/// here, by the rule on [`Routine`](crate::Routine). One of a routine the client does not hold it ignores.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutineRunChanged {

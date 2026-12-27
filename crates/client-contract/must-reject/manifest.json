@@ -860,6 +860,10 @@
       "envelope": "event",
       "why": "A notice has the id that dismisses it."
     },
+    "evt_routine_open_run_without_progress": {
+      "envelope": "event",
+      "why": "An open run says how far it came."
+    },
     "evt_routine_paused_without_why": {
       "envelope": "event",
       "why": "A routine that is paused says why."

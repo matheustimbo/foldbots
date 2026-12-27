@@ -67,7 +67,7 @@ fn routine() -> Value {
     });
     json!({
         "routineId": id(), "revision": u32::MAX, "plan": plan(),
-        "state": heaviest("state", UNKNOWN_ROUTINE_STATE), "nextAt": AT, "lastRun": run(),
+        "state": heaviest("state", UNKNOWN_ROUTINE_STATE), "nextAt": AT, "lastRun": run(), "openRun": run(),
         "notices": vec![notice; ROUTINE_NOTICES_MAX],
     })
 }
@@ -251,14 +251,20 @@ fn every_recorded_routine_agrees_with_itself() {
         })
         .collect();
     assert!(all.len() > 8, "{}", all.len());
+    let mut with_open_run = 0;
     for (name, routine) in all {
         assert!(!is_blank(&routine.plan.name), "{name}: a name");
         assert!(!is_blank(&routine.plan.text), "{name}: what to do");
         assert!(routine.revision >= 1, "{name}: the first revision is 1");
-        assert_eq!(
-            routine.next_at.is_some(),
-            routine.state == RoutineState::Active,
-            "{name}: one that is active has a next time, and no other"
+        let has_times = matches!(routine.plan.schedule, RoutineSchedule::Weekly(_));
+        let is_active = routine.state == RoutineState::Active;
+        assert!(
+            routine.next_at.is_none() || is_active,
+            "{name}: only one that is active has a next time"
+        );
+        assert!(
+            routine.next_at.is_some() || !is_active || !has_times,
+            "{name}: an active one of a week always has a next time"
         );
         if let RoutineSchedule::Weekly(weekly) = &routine.plan.schedule {
             assert!(!weekly.days.is_empty(), "{name}: a day");
@@ -267,10 +273,113 @@ fn every_recorded_routine_agrees_with_itself() {
         if let Some(run) = &routine.last_run {
             assert_eq!(run.routine_id, routine.routine_id, "{name}: its own run");
         }
+        if let Some(open) = &routine.open_run {
+            with_open_run += 1;
+            let last = routine.last_run.as_ref().expect("a run due later");
+            assert_eq!(open.routine_id, routine.routine_id, "{name}: its own run");
+            assert!(is_open(open), "{name}: it did not end");
+            assert!(!is_open(last), "{name}: one open run, told once");
+            assert!(open.due_at.0 < last.due_at.0, "{name}: else it is the last");
+        }
         let mut devices: Vec<_> = routine.notices.iter().map(|n| &n.client_id.0).collect();
         devices.sort();
         devices.dedup();
         assert_eq!(devices.len(), routine.notices.len(), "{name}: one a device");
+    }
+    assert!(
+        with_open_run > 0,
+        "no routine has an open run beside its last"
+    );
+}
+
+/// The rule on `Routine::open_run`.
+fn is_open(run: &RoutineRun) -> bool {
+    match &run.progress {
+        RunProgress::Waiting => true,
+        RunProgress::Began(work) => work.state != TaskState::Finished,
+        RunProgress::DidNotRun(_) => false,
+        RunProgress::Unknown(_) => true,
+    }
+}
+
+/// What a client that holds the routine does with a `routineRunChanged`, as `Routine::open_run` says it.
+fn take(routine: &mut Routine, run: RoutineRun) {
+    let same = |held: &Option<RoutineRun>| held.as_ref().is_some_and(|h| h.run_id == run.run_id);
+    if same(&routine.last_run) {
+        routine.last_run = Some(run);
+    } else if same(&routine.open_run) {
+        routine.open_run = Some(run).filter(is_open);
+    } else if (routine.last_run.as_ref()).is_none_or(|last| last.due_at.0 < run.due_at.0) {
+        let before = routine.last_run.replace(run);
+        routine.open_run = before.filter(is_open).or(routine.open_run.take());
+    }
+}
+
+/// The run of one day waits for the owner while the times of the next days pass. The events alone keep it, and
+/// let it go when it ends.
+#[test]
+fn a_client_keeps_the_open_run_from_the_runs_alone() {
+    let named = |id: &str, day: u32, progress: Value| -> RoutineRun {
+        serde_json::from_value(json!({
+            "runId": id, "routineId": "routine_1", "botId": "bot_1", "cause": "schedule",
+            "dueAt": format!("2026-12-{day}T11:00:00Z"), "progress": progress,
+        }))
+        .expect("a run")
+    };
+    let began = |state: Value, more: Value| {
+        let mut work = json!({
+            "kind": "began", "taskId": "task_1", "channelId": "ch_1", "messageId": "m_1",
+            "startedAt": "2026-12-26T11:00:00Z", "state": state,
+        });
+        let more = more.as_object().expect("fields").clone();
+        work.as_object_mut().expect("fields").extend(more);
+        work
+    };
+    let missed = json!({ "kind": "didNotRun", "why": "lastRunAwaitsOwner" });
+    let asks = json!({ "state": "suspended", "reason": "awaitingAuthorization" });
+    let end = json!({ "outcome": { "how": "done" }, "endedAt": AT, "workedSeconds": 9 });
+    let mut routine: Routine = serde_json::from_value(json!({
+        "routineId": "routine_1", "revision": 1, "plan": plan(), "state": { "state": "active" },
+        "notices": [],
+    }))
+    .expect("a routine");
+    let held = |routine: &Routine| {
+        let id = |run: &Option<RoutineRun>| run.as_ref().map(|run| run.run_id.0.clone());
+        (id(&routine.last_run), id(&routine.open_run))
+    };
+    let two = |last: &str, open: Option<&str>| (Some(last.to_owned()), open.map(str::to_owned));
+    for (run, expected) in [
+        (named("a", 26, json!({ "kind": "waiting" })), two("a", None)),
+        (named("a", 26, began(asks, json!({}))), two("a", None)),
+        (named("b", 27, missed.clone()), two("b", Some("a"))),
+        (named("c", 28, missed.clone()), two("c", Some("a"))),
+        (named("old", 25, missed), two("c", Some("a"))),
+        (
+            named("a", 26, began(json!({ "state": "running" }), json!({}))),
+            two("c", Some("a")),
+        ),
+        (
+            named("a", 26, began(json!({ "state": "finished" }), end)),
+            two("c", None),
+        ),
+        (named("d", 29, json!({ "kind": "waiting" })), two("d", None)),
+    ] {
+        take(&mut routine, run);
+        assert_eq!(held(&routine), expected);
+    }
+}
+
+/// A run that waits can end for what the owner did meanwhile, and each has its word.
+#[test]
+fn a_run_that_waited_says_what_ended_it() {
+    for (word, why) in [
+        ("routinePaused", RunObstacle::RoutinePaused),
+        ("botLeftChannel", RunObstacle::BotLeftChannel),
+        ("channelRemoved", RunObstacle::ChannelRemoved),
+        ("planChanged", RunObstacle::PlanChanged),
+    ] {
+        let read: RunObstacle = serde_json::from_value(json!(word)).expect("a word");
+        assert_eq!(read, why);
     }
 }
 

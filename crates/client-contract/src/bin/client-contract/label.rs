@@ -347,6 +347,7 @@ fn routine(routine: &Routine) -> String {
     };
     let mut words = vec!["routine".into(), schedule(&routine.plan), state];
     words.extend(routine.last_run.as_ref().map(run));
+    words.extend((routine.open_run.as_ref()).map(|open| format!("open {}", run(open))));
     let notices = routine.notices.iter();
     words.extend(notices.map(|notice| format!("notice {}", routine_writing(&notice.what))));
     words.join(" ")
@@ -434,6 +435,10 @@ fn run_obstacle(value: &RunObstacle) -> String {
         RunObstacle::OthersRunning => "othersRunning".into(),
         RunObstacle::UsageLimit => "usageLimit".into(),
         RunObstacle::SpaceFull => "spaceFull".into(),
+        RunObstacle::RoutinePaused => "routinePaused".into(),
+        RunObstacle::BotLeftChannel => "botLeftChannel".into(),
+        RunObstacle::ChannelRemoved => "channelRemoved".into(),
+        RunObstacle::PlanChanged => "planChanged".into(),
         RunObstacle::Unknown(value) => format!("?{}", value.as_str()),
     }
 }

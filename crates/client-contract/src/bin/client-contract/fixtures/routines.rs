@@ -57,6 +57,7 @@ fn active() -> Routine {
         state: RoutineState::Active,
         next_at: Some(on(29, "11:00")),
         last_run: None,
+        open_run: None,
         notices: list(vec![]),
     }
 }
@@ -108,6 +109,15 @@ fn work(day: u32) -> RunWork {
         worked_seconds: None,
         steps: None,
         result: None,
+    }
+}
+
+fn awaits_owner(day: u32) -> RunWork {
+    RunWork {
+        state: TaskState::Suspended(Suspension {
+            reason: SuspendReason::AwaitingAuthorization,
+        }),
+        ..work(day)
     }
 }
 
@@ -252,6 +262,7 @@ fn longest_routine(n: usize) -> Routine {
         }),
         next_at: Some(longest_time()),
         last_run: Some(longest_run(n)),
+        open_run: Some(longest_run(n)),
         notices: list((0..ROUTINE_NOTICES_MAX).map(notice).collect()),
     }
 }
@@ -464,6 +475,23 @@ fn routines() -> Vec<Fixture> {
                 ..active()
             },
         ),
+        changed(
+            "evt_routine_changed_with_open_run",
+            &[NestedUnion],
+            Routine {
+                last_run: Some(did_not_run(28, RunObstacle::LastRunAwaitsOwner)),
+                open_run: Some(run(27, RunProgress::Began(Box::new(awaits_owner(27))))),
+                ..active()
+            },
+        ),
+        changed(
+            "evt_routine_changed_unknown_schedule_without_next_time",
+            &[Absent, Case::UnknownUnionMember],
+            Routine {
+                state: RoutineState::Active,
+                ..unknown.clone()
+            },
+        ),
         stopped("evt_routine_changed_paused_by_owner", PauseReason::Owner),
         changed(
             "evt_routine_changed_paused_by_failures",
@@ -530,12 +558,6 @@ fn runs() -> Vec<Fixture> {
     };
     let began = |work| run(28, RunProgress::Began(Box::new(work)));
     let missed = |name, why| changed(name, &[NestedUnion, Enum], did_not_run(25, why));
-    let waits_for_owner = RunWork {
-        state: TaskState::Suspended(Suspension {
-            reason: SuspendReason::AwaitingAuthorization,
-        }),
-        ..work(28)
-    };
     let steps = |done| Some(RunSteps { done, total: 4 });
     let steps_left = RunWork {
         steps: steps(3),
@@ -563,7 +585,7 @@ fn runs() -> Vec<Fixture> {
         changed(
             "evt_run_changed_awaits_answer",
             &[NestedUnion],
-            began(waits_for_owner),
+            began(awaits_owner(28)),
         ),
         changed("evt_run_changed_asked_by_owner", &[Enum], asked()),
         changed("evt_run_changed_done", &[NestedUnion], done(28)),
@@ -599,6 +621,10 @@ fn runs() -> Vec<Fixture> {
         missed("evt_run_did_not_run_others_running", OthersRunning),
         missed("evt_run_did_not_run_usage_limit", UsageLimit),
         missed("evt_run_did_not_run_space_full", SpaceFull),
+        missed("evt_run_did_not_run_routine_paused", RoutinePaused),
+        missed("evt_run_did_not_run_bot_left_channel", BotLeftChannel),
+        missed("evt_run_did_not_run_channel_removed", ChannelRemoved),
+        missed("evt_run_did_not_run_plan_changed", PlanChanged),
         changed(
             "evt_run_did_not_run_unknown_why",
             &[UnknownEnumValue],

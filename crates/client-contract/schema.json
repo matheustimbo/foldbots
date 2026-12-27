@@ -1958,7 +1958,7 @@
       "required": [
         "botId"
       ],
-      "description": "Remove a bot, for good. What it was doing stops now, what waited for it is dropped, and it leaves\nits channels. Its conversation and its files stay: see [`RemovedBot`](crate::RemovedBot). The\nservice sends `botRemoved`. One already removed gets `commandAccepted` with `alreadyApplied`, one\nwritten by hand `madeInFile`."
+      "description": "Remove a bot, for good. What it was doing stops now, what waited for it is dropped, and it leaves\nits channels. Its conversation and its files stay: see [`RemovedBot`](crate::RemovedBot). The\nservice sends `botRemoved`. Its [routines](crate::Routine) go too, each with a `routineRemoved` before that\nand with its run that waits to begin. One already removed gets `commandAccepted` with `alreadyApplied`, one\nwritten by hand `madeInFile`."
     },
     "ReadRemovedBots": {
       "type": "object",
@@ -2046,7 +2046,7 @@
       "required": [
         "channelId"
       ],
-      "description": "Change a channel's name, its bots, or both: what is absent stays as it is. It takes what\n[`MakeChannel`] takes and is refused as it is, and with `invalid` also when it gives neither, or\nnames a bot's own conversation.\n\nWhat a bot that leaves was doing there stops now, and what waited for it there is dropped. Before the\n`channelChanged`, a `botRequestResolved` with `taskCancelled` ends each request it had open there, and\na `messageFailed` with `stopped` each message it was writing there. The bots that stay go on."
+      "description": "Change a channel's name, its bots, or both: what is absent stays as it is. It takes what\n[`MakeChannel`] takes and is refused as it is, and with `invalid` also when it gives neither, or\nnames a bot's own conversation.\n\nWhat a bot that leaves was doing there stops now, and what waited for it there is dropped. Before the\n`channelChanged`, a `botRequestResolved` with `taskCancelled` ends each request it had open there, and\na `messageFailed` with `stopped` each message it was writing there. The bots that stay go on.\n\nA [routine](crate::Routine) of that bot there is paused with `botLeftChannel`, and its run that waits to\nbegin ends as `didNotRun` with the same reason, both before the `channelChanged`."
     },
     "RemoveChannel": {
       "type": "object",
@@ -2058,7 +2058,7 @@
       "required": [
         "channelId"
       ],
-      "description": "Remove a channel with its history, for good. What the bots were doing there stops now, and what waited\nfor them there is dropped. The service ends each request open there and each message being written\nthere, and then sends [`ChannelRemoved`](crate::ChannelRemoved). A bot's own conversation gets\n`invalid`: it goes with the bot. One that is not there gets `notFound`."
+      "description": "Remove a channel with its history, for good. What the bots were doing there stops now, and what waited\nfor them there is dropped. The service ends each request open there and each message being written\nthere, and then sends [`ChannelRemoved`](crate::ChannelRemoved). A bot's own conversation gets\n`invalid`: it goes with the bot. One that is not there gets `notFound`.\n\nA [routine](crate::Routine) that runs there is paused with `channelRemoved`, and its run that waits to begin\nends as `didNotRun` with the same reason, both before the `channelRemoved`."
     },
     "MakeSpace": {
       "type": "object",
@@ -2411,7 +2411,7 @@
         "minute",
         "zone"
       ],
-      "description": "On some days of the week, at one time of the day.\n\nThe time is that of a clock on a wall in the `zone`. Where the clock goes forward over it, the routine\nruns at the first moment after. Where it happens twice, at the first."
+      "description": "On some days of the week, at one time of the day. A [`Routine`] begins by it at most once per day of the\n`zone`, also when the owner changes the time, the days or the zone after it began: then the day counts as\nused in the new zone, and `nextAt` is on a later one.\n\nThe time is that of a clock on a wall in the `zone`. Where the clock goes forward over it, the routine\nruns at the first moment after. Where it happens twice, at the first."
     },
     "CreateRoutine": {
       "type": "object",
@@ -2446,7 +2446,7 @@
         "revision",
         "plan"
       ],
-      "description": "Put another plan in the place of the one a routine has. It holds from the next time on: a run that began\nkeeps the text it began with. The service sends `routineChanged`, with the next `revision`.\n\nIt gets `routineChangedMeanwhile` when the `revision` is not the one the routine has: the client shows the\nnewer one and sends nothing by itself. It is refused as [`CreateRoutine`] is too, but for `tooManyRoutines`,\nwith `routineNotFound`, and with `noticesFull` when as many devices wrote the routine as it holds\n[notices](crate::RoutineNotice) of.\n\nA routine that was paused for its place, `botLeftChannel` or `channelRemoved`, is `active` again. One the\nowner or its failures paused stays so."
+      "description": "Put another plan in the place of the one a routine has. It holds from the next time on: a run that began\nkeeps the text it began with. The service sends `routineChanged`, with the next `revision`.\n\nA run that waits to begin ends as `didNotRun` with `planChanged` when the plan has another bot or\nanother channel, or, for a run of the schedule, another schedule. Else it waits on, and begins with the new\nname and text. A routine that began by its schedule today does not again,\nwhatever the new time: see [`Routine`](crate::Routine).\n\nIt gets `routineChangedMeanwhile` when the `revision` is not the one the routine has: the client shows the\nnewer one and sends nothing by itself. It is refused as [`CreateRoutine`] is too, but for `tooManyRoutines`,\nwith `routineNotFound`, and with `noticesFull` when as many devices wrote the routine as it holds\n[notices](crate::RoutineNotice) of.\n\nA routine that was paused for its place, `botLeftChannel` or `channelRemoved`, is `active` again. One the\nowner or its failures paused stays so."
     },
     "PauseRoutine": {
       "type": "object",
@@ -2458,7 +2458,7 @@
       "required": [
         "routineId"
       ],
-      "description": "Pause a routine. A run that began goes on, and one that waits to begin does not run. One that is paused\nalready, for whatever reason, gets `commandAccepted` with `alreadyApplied`, and keeps its reason."
+      "description": "Pause a routine. A run that began goes on. One that waits to begin, the owner's own too, ends as `didNotRun`\nwith `routinePaused`: its `routineRunChanged` comes before the `routineChanged`. A routine that is paused\nalready, for whatever reason, gets `commandAccepted` with `alreadyApplied`, keeps its reason, and a run the\nowner asked for since waits on."
     },
     "ResumeRoutine": {
       "type": "object",
@@ -2494,7 +2494,7 @@
       "required": [
         "routineId"
       ],
-      "description": "Remove a routine, with its history, for good. The service sends [`RoutineRemoved`](crate::RoutineRemoved). A\nrun that waits to begin does not run. One already removed gets `commandAccepted` with `alreadyApplied`, one\nthat never was `routineNotFound`."
+      "description": "Remove a routine, with its history, for good. The service sends [`RoutineRemoved`](crate::RoutineRemoved). A\nrun that waits to begin does not run, and goes with the history, with no event of its own. One already removed gets `commandAccepted` with `alreadyApplied`, one\nthat never was `routineNotFound`."
     },
     "RoutineNoticeId": {
       "type": "string",
@@ -3574,11 +3574,31 @@
         },
         {
           "type": "string",
+          "const": "routinePaused",
+          "description": "The owner paused the routine."
+        },
+        {
+          "type": "string",
+          "const": "botLeftChannel",
+          "description": "The bot of the routine left the channel."
+        },
+        {
+          "type": "string",
+          "const": "channelRemoved",
+          "description": "The owner removed the channel."
+        },
+        {
+          "type": "string",
+          "const": "planChanged",
+          "description": "The owner gave the routine another bot or place, or another schedule than the one the run was of."
+        },
+        {
+          "type": "string",
           "maxLength": 64,
           "description": "A value this build does not know, sent by a newer one. Keeps the value."
         }
       ],
-      "description": "What kept a run from its time: it began late, or did not run. A client says of one it does not know\nonly that, and gives no reason."
+      "description": "What kept a run from its time: it began late, or did not run. A client says of one it does not know\nonly that, and gives no reason.\n\nThe last four end a run that waited, and are never why one began late."
     },
     "MessageCreated": {
       "type": "object",
@@ -5525,7 +5545,7 @@
               "type": "null"
             }
           ],
-          "description": "When it runs next by its schedule. There while it is `active`, and absent otherwise. A `runRoutine`\ndoes not move it."
+          "description": "When it runs next by its schedule: the first of its times still ahead that is on a day it did not begin\non. Moved from 8:00 to 9:00 at 8:30, one that began at 8:00 runs next on its next day, and one that did\nnot begin runs at 9:00. There while it is `active` and its schedule has a next time, and absent\notherwise. A `runRoutine` does not move it."
         },
         "lastRun": {
           "anyOf": [
@@ -5537,6 +5557,17 @@
             }
           ],
           "description": "The run with the latest `dueAt`. Absent when it never had one. `routineRunChanged` alone says that it\nchanged: a client that holds the routine takes a run from there when it is this one, or due later."
+        },
+        "openRun": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run that waits to begin, or that began and did not end, when it is not the `lastRun`: the times\nthat passed meanwhile are runs due later, which did not happen. A routine has at most one open run, and\nit is here or it is the `lastRun`, never both. So this is absent when the `lastRun` is open, and when no run is.\nIts bot is never a removed one.\n\n`routineRunChanged` alone says that it changed. A client that holds the routine puts the run in the\nplace of the one it has here or as the `lastRun` with the same `runId`, and drops from here one that\nended. A run due later than the `lastRun` takes its place, and the one before, when it is open, comes\nhere. Any other run changes nothing of the routine. Of a [`RunProgress`] it does not know, a client takes\nthe run for open."
         },
         "notices": {
           "type": "array",
@@ -5554,7 +5585,7 @@
         "state",
         "notices"
       ],
-      "description": "A [Routine](crate#glossary), as it is now.\n\nIt runs at most once at each of its times, and never beside itself. A time that passed while the\ncomputer was off runs when it is back, once and for the latest of them, however many days went by. The\nones before are runs that [did not happen](RunProgress::DidNotRun)."
+      "description": "A [Routine](crate#glossary), as it is now.\n\nIt begins by its schedule at most once per day, whatever the owner changes that day, and never beside\nitself. The day is that of the zone its schedule has now, at the moment the run begins. One that did not\nrun does not use up the day, and neither does a `runRoutine`, which does not count.\n\nA time that passed while the computer was off runs when it is back, once and for the latest of them,\nhowever many days went by. The ones before are runs that [did not happen](RunProgress::DidNotRun). One\nthat begins so uses up the day it begins on, though it was due on another."
     },
     "RoutineState": {
       "anyOf": [
@@ -5664,7 +5695,7 @@
         },
         "dueAt": {
           "$ref": "#/$defs/Timestamp",
-          "description": "The time it was for: the planned one, or when the owner asked. It never changes, and orders the runs."
+          "description": "The time it was for: the planned one, or when the owner asked. It never changes, and orders the runs: no\ntwo of a routine have the same."
         },
         "cause": {
           "$ref": "#/$defs/RunCause"
@@ -5717,7 +5748,7 @@
           "required": [
             "kind"
           ],
-          "description": "Its time came and it did not begin yet: the bot is at work elsewhere, or as many routines run as the\nservice lets at once. It has no message and no task."
+          "description": "Its time came and it did not begin yet: the bot is at work elsewhere, or as many routines run as the\nservice lets at once. It has no message and no task, and begins with the name and the text the routine\nhas then.\n\nIt ends as `didNotRun` when the day ends in the zone of the routine, with what kept it, or before, with\n`routinePaused`, `botLeftChannel`, `channelRemoved` or `planChanged`. When the routine is removed it goes\nwith it, and has no end of its own."
         },
         {
           "$ref": "#/$defs/RunWork",
@@ -5955,7 +5986,7 @@
       "required": [
         "routine"
       ],
-      "description": "A routine was created, or anything it holds changed but its `lastRun` alone. Holds the whole routine, and\nreplaces the one the client has with that `routineId`. One the client does not hold is new, or of a page\nit did not read: never an event it lost."
+      "description": "A routine was created, or anything it holds changed but its `lastRun` and `openRun` alone. Holds the whole routine, and\nreplaces the one the client has with that `routineId`. One the client does not hold is new, or of a page\nit did not read: never an event it lost."
     },
     "RoutineRemoved": {
       "type": "object",
@@ -5979,7 +6010,7 @@
       "required": [
         "run"
       ],
-      "description": "A run came due, went on, or ended, or it did not happen. Holds the whole run, and replaces the one the\nclient has with that `runId`. A client that holds the routine also takes it as the `lastRun`, when it is\nthat one or due later. One of a routine the client does not hold it ignores."
+      "description": "A run came due, went on, or ended, or it did not happen. Holds the whole run, and replaces the one the\nclient has with that `runId`. A client that holds the routine also keeps its `lastRun` and its `openRun` from\nhere, by the rule on [`Routine`](crate::Routine). One of a routine the client does not hold it ignores."
     },
     "ReplyEnvelope": {
       "type": "object",
@@ -8068,7 +8099,7 @@
             "$ref": "#/$defs/BotFace"
           },
           "maxItems": 4,
-          "description": "Each removed bot that a `lastRun` of this page was for, once, as in [`TasksRead`]. A routine itself never\nhas a removed bot: it goes with it. Absent when there is none."
+          "description": "Each removed bot that a `lastRun` of this page was for, once, as in [`TasksRead`]. Neither a routine nor its\n`openRun` ever has a removed bot: the one goes with it, and the other ends. Absent when there is none."
         }
       },
       "required": [

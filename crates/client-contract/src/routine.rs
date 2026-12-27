@@ -19,9 +19,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 /// A [Routine](crate#glossary), as it is now.
 ///
-/// It runs at most once at each of its times, and never beside itself. A time that passed while the
-/// computer was off runs when it is back, once and for the latest of them, however many days went by. The
-/// ones before are runs that [did not happen](RunProgress::DidNotRun).
+/// It begins by its schedule at most once per day, whatever the owner changes that day, and never beside
+/// itself. The day is that of the zone its schedule has now, at the moment the run begins. One that did not
+/// run does not use up the day, and neither does a `runRoutine`, which does not count.
+///
+/// A time that passed while the computer was off runs when it is back, once and for the latest of them,
+/// however many days went by. The ones before are runs that [did not happen](RunProgress::DidNotRun). One
+/// that begins so uses up the day it begins on, though it was due on another.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Routine {
@@ -31,14 +35,28 @@ pub struct Routine {
     pub revision: u32,
     pub plan: RoutinePlan,
     pub state: RoutineState,
-    /// When it runs next by its schedule. There while it is `active`, and absent otherwise. A `runRoutine`
-    /// does not move it.
+    /// When it runs next by its schedule: the first of its times still ahead that is on a day it did not begin
+    /// on. Moved from 8:00 to 9:00 at 8:30, one that began at 8:00 runs next on its next day, and one that did
+    /// not begin runs at 9:00. There while it is `active` and its schedule has a next time, and absent
+    /// otherwise. A `runRoutine` does not move it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_at: Option<Timestamp>,
     /// The run with the latest `dueAt`. Absent when it never had one. `routineRunChanged` alone says that it
     /// changed: a client that holds the routine takes a run from there when it is this one, or due later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run: Option<RoutineRun>,
+    /// The run that waits to begin, or that began and did not end, when it is not the `lastRun`: the times
+    /// that passed meanwhile are runs due later, which did not happen. A routine has at most one open run, and
+    /// it is here or it is the `lastRun`, never both. So this is absent when the `lastRun` is open, and when no run is.
+    /// Its bot is never a removed one.
+    ///
+    /// `routineRunChanged` alone says that it changed. A client that holds the routine puts the run in the
+    /// place of the one it has here or as the `lastRun` with the same `runId`, and drops from here one that
+    /// ended. A run due later than the `lastRun` takes its place, and the one before, when it is open, comes
+    /// here. Any other run changes nothing of the routine. Of a [`RunProgress`] it does not know, a client takes
+    /// the run for open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_run: Option<RoutineRun>,
     /// Which devices wrote it, of those whose notice was not dismissed. The oldest comes first. Often empty.
     pub notices: List<RoutineNotice, ROUTINE_NOTICES_MAX>,
 }
@@ -68,7 +86,9 @@ pub enum RoutineSchedule {
     Unknown(UnknownMember),
 }
 
-/// On some days of the week, at one time of the day.
+/// On some days of the week, at one time of the day. A [`Routine`] begins by it at most once per day of the
+/// `zone`, also when the owner changes the time, the days or the zone after it began: then the day counts as
+/// used in the new zone, and `nextAt` is on a later one.
 ///
 /// The time is that of a clock on a wall in the `zone`. Where the clock goes forward over it, the routine
 /// runs at the first moment after. Where it happens twice, at the first.
@@ -170,7 +190,8 @@ pub struct RoutineRun {
     pub routine_id: RoutineId,
     /// The bot it was for, which need not be the one the routine has now, and may have been removed since.
     pub bot_id: BotId,
-    /// The time it was for: the planned one, or when the owner asked. It never changes, and orders the runs.
+    /// The time it was for: the planned one, or when the owner asked. It never changes, and orders the runs: no
+    /// two of a routine have the same.
     pub due_at: Timestamp,
     pub cause: RunCause,
     pub progress: RunProgress,
@@ -190,7 +211,12 @@ open_enum!(
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum RunProgress {
     /// Its time came and it did not begin yet: the bot is at work elsewhere, or as many routines run as the
-    /// service lets at once. It has no message and no task.
+    /// service lets at once. It has no message and no task, and begins with the name and the text the routine
+    /// has then.
+    ///
+    /// It ends as `didNotRun` when the day ends in the zone of the routine, with what kept it, or before, with
+    /// `routinePaused`, `botLeftChannel`, `channelRemoved` or `planChanged`. When the routine is removed it goes
+    /// with it, and has no end of its own.
     Waiting,
     Began(Box<RunWork>),
     /// It will not run. It never becomes anything else.
@@ -256,6 +282,8 @@ pub struct MissedRun {
 open_enum!(
     /// What kept a run from its time: it began late, or did not run. A client says of one it does not know
     /// only that, and gives no reason.
+    ///
+    /// The last four end a run that waited, and are never why one began late.
     RunObstacle {
         /// The computer was off or asleep, or FoldBots was not running on it.
         ComputerOff = "computerOff",
@@ -273,6 +301,14 @@ open_enum!(
         UsageLimit = "usageLimit",
         /// The space is full, and the run's message had no room.
         SpaceFull = "spaceFull",
+        /// The owner paused the routine.
+        RoutinePaused = "routinePaused",
+        /// The bot of the routine left the channel.
+        BotLeftChannel = "botLeftChannel",
+        /// The owner removed the channel.
+        ChannelRemoved = "channelRemoved",
+        /// The owner gave the routine another bot or place, or another schedule than the one the run was of.
+        PlanChanged = "planChanged",
     }
 );
 

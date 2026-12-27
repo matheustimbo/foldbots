@@ -466,8 +466,8 @@ pub struct RoutinesRead {
     pub has_older: bool,
     /// The time zone of the computer that runs FoldBots, which a client offers first for a new routine.
     pub zone: ZoneName,
-    /// Each removed bot that a `lastRun` of this page was for, once, as in [`TasksRead`]. A routine itself never
-    /// has a removed bot: it goes with it. Absent when there is none.
+    /// Each removed bot that a `lastRun` of this page was for, once, as in [`TasksRead`]. Neither a routine nor its
+    /// `openRun` ever has a removed bot: the one goes with it, and the other ends. Absent when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_bots: Option<List<BotFace, PAGE_REMOVED_BOTS_MAX>>,
 }
