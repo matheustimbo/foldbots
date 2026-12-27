@@ -1022,43 +1022,36 @@ async fn killed_at(kill: Kill) -> (i64, i64) {
     let mut client = world.client("web").await;
     let asked = asks_for(&mut client, "Pipa", uses("Projetos/cartazes")).await;
     let asked = envelope(Command::MakeBot(asked));
-    let held = async || {
-        soon(async {
-            while !world.gate.holds() {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await;
-    };
-    match kill {
+    let mut next = match kill {
         Kill::Wish(step) => {
-            world.gate.freeze_at(step);
+            world.gate.walk();
             client.send(&asked).await;
-            held().await;
+            world.killed_at(step, "SELECT count(*) FROM wishes").await
         }
         Kill::Asked(makes) => {
             tower.makes(makes);
             client.send(&asked).await;
             tower.until_made(1).await;
             client.state().await;
+            world.as_killed()
         }
         Kill::Bot(step) => {
             tower.makes(Makes::Late);
             client.send(&asked).await;
             tower.until_made(1).await;
             client.state().await;
-            world.gate.freeze_at(step);
+            world.gate.walk();
             tower.makes(Makes::Says);
-            held().await;
+            world.killed_at(step, "SELECT count(*) FROM app_bots").await
         }
         Kill::Keep(kept) => {
             tower.settles(kept);
             let bot = made(client.ask_with(&asked).await).bot_id;
             tower.until_asked(&Question::Keep(bot), 1).await;
             client.state().await;
+            world.as_killed()
         }
-    }
-    let mut next = world.as_killed();
+    };
     let left = (
         next.count("SELECT count(*) FROM wishes"),
         next.count("SELECT count(*) FROM app_bots"),

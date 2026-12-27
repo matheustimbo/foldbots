@@ -1,0 +1,22 @@
+{
+  "commandId": "cmd_post_message-0f3a9c2e7b5d",
+  "command": {
+    "type": "postMessage",
+    "channelId": "ch_1",
+    "text": "hello",
+    "attachments": [
+      {
+        "attachmentId": "att_a",
+        "mediaType": "image/png",
+        "sizeBytes": "18446744073709551615",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "attachmentId": "att_b",
+        "mediaType": "text/plain",
+        "sizeBytes": "9007199254740993",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ]
+  }
+}

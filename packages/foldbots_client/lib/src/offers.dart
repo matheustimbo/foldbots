@@ -1,4 +1,4 @@
-// What a service does of a command, by its version and by the parts of version 5, 6 and 7 that it names.
+// What a service does of a command, by its version and by the parts of version 5, 6, 7 and 8 that it names.
 // The contract's own cases say the same (`offers` in crates/client-contract/cases.json). Pure.
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
@@ -46,6 +46,9 @@ List<AbilityKnown> _ofWork(Acts? acts, Publishes? publishes) => [
 /// The first contract version that knows a task.
 const tasksSince = 7;
 
+/// The first contract version that knows a routine.
+const routinesSince = 8;
+
 /// Whether the service does what the command asks. One of an older version ends the connection over
 /// a command that it cannot read.
 bool takes(ClientState state, Command command) {
@@ -64,6 +67,22 @@ bool takes(ClientState state, Command command) {
   if (command is ReadTasks || command is ReadTask || command is CancelTask) {
     return (state.serviceVersion ?? 0) >= tasksSince &&
         offers(state, AbilityKnown.tasks);
+  }
+  final isOfRoutines = switch (command) {
+    ReadRoutines() ||
+    ReadRoutineRuns() ||
+    CreateRoutine() ||
+    ChangeRoutine() ||
+    PauseRoutine() ||
+    ResumeRoutine() ||
+    RunRoutine() ||
+    RemoveRoutine() ||
+    DismissRoutineNotice() => true,
+    _ => false,
+  };
+  if (isOfRoutines) {
+    return (state.serviceVersion ?? 0) >= routinesSince &&
+        offers(state, AbilityKnown.routines);
   }
   final abilities = _needs(command);
   if (abilities != null) return abilities.every((a) => offers(state, a));

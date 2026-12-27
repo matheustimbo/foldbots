@@ -29,6 +29,8 @@ void main() {
       TalkRoute(talkWith('Bento')),
       const EditChannelRoute(ChannelId('casa')),
       for (final part in EditPart.values) EditBotRoute(part, bento),
+      const TasksRoute(),
+      const TaskRoute(TaskId('t1')),
     ]) {
       expect(allowed(full, route), route, reason: route.hash);
     }
@@ -38,6 +40,13 @@ void main() {
     final older = full.copyWith(devices: (null,));
     expect(allowed(older, FixedRoute.devices), FixedRoute.settings);
     expect(allowed(older, FixedRoute.addDevice), FixedRoute.settings);
+  });
+
+  test('has no tasks with a service that does not offer them', () {
+    for (final older in [without(AbilityKnown.tasks), full.copyWith(serviceVersion: (6,))]) {
+      expect(allowed(older, const TasksRoute()), home);
+      expect(allowed(older, const TaskRoute(TaskId('t1'))), home);
+    }
   });
 
   test('has no page of updates with a service that does not update from the app', () {

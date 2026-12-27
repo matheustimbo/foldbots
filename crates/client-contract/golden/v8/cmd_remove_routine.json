@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_remove_routine-0f3a9c2e7b5d",
+  "command": {
+    "type": "removeRoutine",
+    "routineId": "routine_1"
+  }
+}

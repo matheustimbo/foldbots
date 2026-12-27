@@ -3,6 +3,7 @@
 
 mod bots;
 mod devices;
+mod routines;
 mod screens;
 mod tasks;
 mod update;
@@ -349,6 +350,7 @@ pub fn all() -> Vec<Fixture> {
     .chain(bots::all())
     .chain(update::all())
     .chain(tasks::all())
+    .chain(routines::all())
     .collect()
 }
 

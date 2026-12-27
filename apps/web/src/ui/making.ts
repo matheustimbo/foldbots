@@ -80,6 +80,8 @@ export function failedEditText(state: ClientState, { refusal, folderProblem, bot
     }
     case "folderRefused":
       return { field: "folder", says: folderText(folderProblem, holder) };
+    case "noticesFull":
+      return { field: null, says: t.editBot.noticesFull, what: failed };
     case "neverKnown":
       return { field: null, says: t.editBot.neverKnown, what: t.editBot.checkFirst };
     case "computerUnreachable":

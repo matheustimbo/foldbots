@@ -6,6 +6,9 @@ import 'filled.dart';
 /// The owner's answer as they gave it: the question as the letter had it, the answer in words when it has any, and when.
 typedef Given = ({String question, String? words, Timestamp at});
 
+/// A question that the app has for the owner to send. [only]: the one bot of a channel that it is for.
+typedef Asks = ({String text, BotId? only});
+
 /// What the conversations remember while the space is open, and the service does not keep: `memory.ts`. It is kept with
 /// `PageMemory`.
 final class TalkMemory {
@@ -15,6 +18,9 @@ final class TalkMemory {
   /// What is filled in each letter.
   final filled = <BotRequestId, Filled>{};
   final given = <BotRequestId, Given>{};
+
+  /// What another page has the owner ask in a conversation. It goes to the field as they come to it, and is not sent.
+  final asks = <ChannelId, Asks>{};
 
   /// The conversation whose profile led to the page that edits its bot, and which that page goes back to.
   ChannelId? profile;

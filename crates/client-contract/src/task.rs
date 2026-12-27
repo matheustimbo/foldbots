@@ -4,7 +4,7 @@ use crate::bounded::{List, Text};
 use crate::bounds::{TASK_STEP_MAX, TASK_STEPS_MAX, TASK_TITLE_MAX};
 use crate::event::TaskState;
 use crate::open::{Member, UnknownMember, open_enum};
-use crate::scalar::{BotId, ChannelId, MessageId, TaskId, Timestamp};
+use crate::scalar::{BotId, ChannelId, MessageId, RoutineId, RoutineRunId, TaskId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -67,9 +67,21 @@ pub struct TaskStep {
 pub enum TaskOrigin {
     /// A message of the owner's.
     Message,
+    /// A run of a routine, from version 8. It is a task from its start, with or without steps, and its title is the
+    /// name of the routine until the bot gives one. It is never `suspended` with `stepsLeft`: the bot that stops
+    /// with steps undone ends it as `done`, because nobody may be there to answer.
+    Routine(RoutineOrigin),
     /// An origin this build does not know. Keeps every field that arrived.
     #[serde(untagged)]
     Unknown(UnknownMember),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineOrigin {
+    /// The routine may have been removed since.
+    pub routine_id: RoutineId,
+    pub run_id: RoutineRunId,
 }
 
 /// How a [`Task`] ended. A client says of one it does not know only that the task ended.
@@ -107,6 +119,8 @@ open_enum!(
         BotFailed = "botFailed",
         /// Something outside the bot cut its work.
         Interrupted = "interrupted",
+        /// It worked for longer than the service lets a run of a routine, and was stopped. From version 8.
+        TookTooLong = "tookTooLong",
     }
 );
 
@@ -115,6 +129,7 @@ impl<'de> Deserialize<'de> for TaskOrigin {
         let member = Member::read(d, "kind")?;
         Ok(match member.kind.as_str() {
             "message" => Self::Message,
+            "routine" => Self::Routine(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_TASK_ORIGIN)?),
         })
     }

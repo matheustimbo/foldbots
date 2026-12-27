@@ -1,0 +1,24 @@
+{
+  "commandId": "cmd_make_bot_make-0f3a9c2e7b5d",
+  "command": {
+    "type": "makeBot",
+    "spaceId": "sp_lume",
+    "name": "Pipa",
+    "job": "Invitations",
+    "look": {
+      "shape": "sprout",
+      "color": "iris",
+      "eyes": "sparkle",
+      "mouth": "smile",
+      "cheek": "dashes",
+      "temperament": "calm"
+    },
+    "folder": {
+      "kind": "make",
+      "path": "Documentos/convites"
+    },
+    "acts": "asksFirst",
+    "publishes": "asksToSend",
+    "strength": "fastest"
+  }
+}

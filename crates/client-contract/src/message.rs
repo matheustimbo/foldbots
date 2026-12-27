@@ -5,6 +5,7 @@ use crate::bounds::{ATTACHMENTS_MAX, CHANNEL_BOTS_MAX, MESSAGE_TEXT_MAX, NAME_MA
 use crate::command::AttachmentRef;
 use crate::event::Author;
 use crate::open::open_enum;
+use crate::routine::RoutineMark;
 use crate::scalar::{BotId, ChannelId, CommandId, MessageId, SpaceId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -76,6 +77,10 @@ pub struct Message {
     /// older than version 3, and in a message that failed under one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<FailureReason>,
+    /// What to show of the routine that wrote it. There when the author is a
+    /// [`Routine`](crate::Author::Routine), and absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<RoutineMark>,
 }
 
 open_enum!(

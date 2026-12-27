@@ -994,18 +994,14 @@ async fn a_kill_at_any_step_leaves_a_channel_as_before_or_as_told() {
             // Each kill is of a copy, so that the next begins from the same.
             let mut killed = home.world.as_killed();
             killed.hand.down(true);
+            // Its look at what is due writes too, and the gate would hold that write in place of the command's.
+            killed.timing.tick = HANG * 4;
             killed.start().await;
             let mut client = killed.client("web").await;
             client.state().await;
-            killed.gate.freeze_at(step);
+            killed.gate.walk();
             client.send(&sent).await;
-            soon(async {
-                while !killed.gate.holds() {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await;
-            let mut next = killed.as_killed();
+            let mut next = killed.killed_at(step, &answered(&sent)).await;
             next.hand.down(true);
             let holds = next.count(HAS);
             assert_eq!(

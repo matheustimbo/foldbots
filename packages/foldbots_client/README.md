@@ -94,6 +94,7 @@ wakes only the row of its message.
 | `away`, `notices`, `devices`, `link`, `deviceRemoval(id)`, `aftermathOfRemoval` | notices and devices |
 | `draft`, `making`, `edit`, `settings(id)`, `saving(id)`, `pause(id)`, `botRemoval(id)`, `folders`, `channelDraft`, `channelAct(id)` | what the owner makes and changes |
 | `update`, `hasUpdates`, `presses`, `isChangingVersion`, `hasNewPage` | the version that runs, and a newer one: see [Updates](#updates) |
+| `offersTasks`, `openTasks`, `endedTasks(bot?)`, `task(id)`, `tasksIn(channel)`, `taskEnds(channel)` | the tasks of the bots: see [Tasks](#tasks) |
 | `select(key, read)` | a part that is not in this list |
 
 A slice has the members of Flutter's `ValueListenable`. This is the whole widget:
@@ -137,7 +138,7 @@ it, now, for code that runs once. Never change a list or a map of it.
 What is on screen has to be said, because the client reads only that. Each of these returns its release:
 
 ```dart
-final release = client.show(channelId); // also showRequest, showFolder, showNotices, showUpdate
+final release = client.show(channelId); // also showRequest, showFolder, showNotices, showUpdate, showTask
 // in dispose:
 release();
 ```
@@ -158,7 +159,7 @@ client.answer(requestId, const OwnNote('Use the other folder'));
 ```
 
 A message, a refusal, a new bot and a new channel wait for a connection, and go again under the same
-id, so none is lost and none is doubled. A removal, a pause and an edit do not wait: they fail at once.
+id, so none is lost and none is doubled. A removal, a pause, an edit and the cancelling of a task do not wait: they fail at once.
 `answer` returns false when it was not taken. For one second after an answer, no other request takes
 one, because its button may have moved under the finger.
 
@@ -168,6 +169,23 @@ press is the `timeStamp` of the `PointerDownEvent` or the `KeyDownEvent`, on the
 `WidgetsBinding.instance.currentSystemFrameTimeStamp` and `client.clock()` together in a frame before
 the press, and pass `clock + (event.timeStamp - frame).inMilliseconds`. When the time is not known,
 leave `pressedAt` out: the client then waits for the whole second and its timer.
+
+## Tasks
+
+A service of version 7 that offers `tasks` tells of the work a bot divided into steps. Show a word of it
+only while `slices.offersTasks` is true: before that the client asks for no task, and holds none.
+
+- **What is read.** `client.show(channelId)` reads the tasks of a conversation. A list of them holds
+  `client.showOpenTasks()` and `client.showEndedTasks(of: botId)`, or of all bots with no `of`, and the page
+  of one holds `client.showTask(taskId)`, which brings the owner's message that began it. Those that did
+  not end are read whole. The older ended ones come with `client.readOlderTasks(of: botId)`.
+- **A list** is a `TaskList`. While `isRead` is false it has what it had before the connection was lost, or
+  nothing. After a `refusal`, `client.readTasksAgain()` asks again.
+- **The steps and the title are the bot's words.** `stepNow` is the step the bot is at, and `waitsForOwner`
+  whether the owner has to do something. A state, a reason or an outcome that this build does not know says
+  only that the task is stopped, or that it ended.
+- **`client.cancelTask(taskId)`** does not wait for a connection. What came of it is `task(id).value.cancel`,
+  until `client.heardCancel(taskId)`.
 
 ## Updates
 

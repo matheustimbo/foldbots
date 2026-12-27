@@ -16,6 +16,7 @@ import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/avatar.dart';
 import '../../ui/carry.dart';
+import '../../ui/covered.dart';
 import '../../ui/icon.dart';
 import '../../ui/peek.dart';
 import '../../ui/press.dart';
@@ -36,6 +37,7 @@ import 'talk_frame.dart';
 import 'talk_header.dart';
 import 'talk_log.dart';
 import 'talk_motion.dart';
+import 'task_strip.dart';
 
 /// A conversation: `Conversation.tsx`. Its messages as one scroll, the letters that wait at the end, and the field. A
 /// bot's own conversation shows it at the top only, and wears its colours. A channel shows who says each line.
@@ -87,7 +89,9 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
     onceHere(() {
       _talk.come();
       final edited = RouterScope.of(context).last is EditBotRoute;
+      final asks = memory.asks.remove(widget.channelId);
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && asks != null) return _talk.suggest(asks);
         if (mounted && !_isProfileOpen) (edited && _actions.context != null ? _actions : _talk.title).requestFocus();
       });
     });
@@ -350,7 +354,9 @@ class _Writing extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => CoveredBy(builder: (context, room) => _build(context, underHead: room.top));
+
+  Widget _build(BuildContext context, {required double underHead}) {
     final short = isShort(context);
     final gap = short ? 4.0 : 8.0;
     final under = short ? 4.0 : _aside;
@@ -385,10 +391,23 @@ class _Writing extends StatelessWidget {
                         );
                 },
               ),
-              Select(
-                (state) => removedIn(state, talk.channelId),
-                builder: (context, removed, _) =>
-                    removed == null ? Composer(key: composer, talk: talk) : _RemovedEnd(talk: talk, bot: removed),
+              // The strip has what the rest leaves: the field is always whole.
+              Flexible(
+                child: Select(
+                  (state) => removedIn(state, talk.channelId),
+                  builder: (context, removed, _) => removed == null
+                      ? Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Flexible(
+                              child: TaskStrip(talk.channelId, gap: short ? 4 : 6, underHead: underHead),
+                            ),
+                            Composer(key: composer, talk: talk),
+                          ],
+                        )
+                      : _RemovedEnd(talk: talk, bot: removed),
+                ),
               ),
             ],
           ),

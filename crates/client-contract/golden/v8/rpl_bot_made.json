@@ -1,0 +1,10 @@
+{
+  "commandId": "cmd_make_bot_fresh-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "botMade",
+    "botId": "bot_pipa",
+    "channelId": "ch_pipa",
+    "folder": "FoldBots/convites-2"
+  }
+}

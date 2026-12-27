@@ -133,6 +133,15 @@ List<Ability>? takes(Command command) {
     StartUpdate() ||
     LeaveUpdate() => [AbilityKnown.updates],
     ReadTasks() || ReadTask() || CancelTask() => [AbilityKnown.tasks],
+    ReadRoutines() ||
+    ReadRoutineRuns() ||
+    CreateRoutine() ||
+    ChangeRoutine() ||
+    PauseRoutine() ||
+    ResumeRoutine() ||
+    RunRoutine() ||
+    RemoveRoutine() ||
+    DismissRoutineNotice() => [AbilityKnown.routines],
     PostMessage(:final to?) when to.isNotEmpty => [],
     _ => null,
   };
@@ -145,6 +154,15 @@ int since(Command command) => switch (command) {
   LeaveUpdate() ||
   DismissUpdateNotice() => 6,
   ReadTasks() || ReadTask() || CancelTask() => 7,
+  ReadRoutines() ||
+    ReadRoutineRuns() ||
+    CreateRoutine() ||
+    ChangeRoutine() ||
+    PauseRoutine() ||
+    ResumeRoutine() ||
+    RunRoutine() ||
+    RemoveRoutine() ||
+    DismissRoutineNotice() => 8,
   _ => 5,
 };
 
