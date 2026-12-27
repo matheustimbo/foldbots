@@ -23,6 +23,7 @@ use tokio::time::Instant;
 use super::doing::Doing;
 use super::ids::{self, Does};
 use super::say::{Said, clean, say};
+use super::turns::{Hears, Names};
 use crate::client::{environment, projects, session_scopes};
 use crate::command::{
     Command, DispatchMode, InteractionMode, MessageDispatch, ModelSelection, RuntimeMode,
@@ -230,6 +231,8 @@ pub(super) struct Place {
     told: StdMutex<HashSet<String>>,
     /// The messages this program sent it whose turn was not seen to end.
     awaited: StdMutex<HashSet<MessageId>>,
+    /// The turns the service is still to hear of.
+    pub turns: StdMutex<Names>,
     /// Which of its threads the bot is in, from 1.
     nth: AtomicU32,
     /// The next attempt of a command whose ids T3 Code refused so far.
@@ -271,6 +274,7 @@ impl Place {
             away: Said::default(),
             told: StdMutex::default(),
             awaited: StdMutex::default(),
+            turns: StdMutex::default(),
             nth: AtomicU32::new(1),
             refused: StdMutex::default(),
             // One may be there from before this program started.
@@ -414,6 +418,10 @@ impl Place {
         self.awaited.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn turns(&self) -> std::sync::MutexGuard<'_, Names> {
+        self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn say_deleted(&self, thread: &ThreadId) {
         let about = format!("deleted {}", thread.as_str());
         self.tell_once(about, &Trouble::Deleted.to_string());
@@ -443,16 +451,19 @@ pub(super) struct Link {
     endpoint: Endpoint,
     token: SessionToken,
     client: Mutex<Option<T3Client>>,
+    /// Who is told of the bots' turns.
+    pub hears: Arc<dyn Hears>,
     /// An untested version was said once.
     untested: Said,
 }
 
 impl Link {
-    pub fn new(endpoint: Endpoint, token: SessionToken) -> Self {
+    pub fn new(endpoint: Endpoint, token: SessionToken, hears: Arc<dyn Hears>) -> Self {
         Self {
             endpoint,
             token,
             client: Mutex::default(),
+            hears,
             untested: Said::default(),
         }
     }
@@ -578,14 +589,14 @@ impl Link {
         place: &Place,
         message: &OwnerMessage,
         text: &str,
-    ) -> Result<(), Trouble> {
+    ) -> Result<bool, Trouble> {
         let client = self.ready(place).await?;
         let thread = self.current(&client, place).await?;
         self.make_fit(&client, place, thread).await?;
         let message_id = ids::message(message);
         // Before it goes: its turn may end before the thread is followed, and is news all the same.
         place.awaited().insert(message_id.clone());
-        let command = message_of(place, &place.thread(), message_id, words(text));
+        let command = message_of(place, &place.thread(), message_id.clone(), words(text));
         place.stir();
         let id = ids::command(Does::Send, &message.0);
         let sent = self.dispatch(&client, place, id, command, "the message");
@@ -596,9 +607,10 @@ impl Link {
                             and does not take it again. If the app shows no answer to it, the answer \
                             is lost with that thread: write it again";
                 place.tell_once(format!("elsewhere {}", message.0), line);
-                Ok(())
+                place.awaited().remove(&message_id);
+                Ok(false)
             }
-            sent => sent,
+            sent => sent.map(|()| true),
         }
     }
 
@@ -1201,6 +1213,8 @@ fn says(cause: &Value, this: impl Fn(&Value) -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use central::engine::{Refused, Report, Turn};
+    use futures_util::future::BoxFuture;
     use serde_json::json;
 
     /// Its reason can quote this message or one before it, so no word of it is shown.
@@ -1249,10 +1263,31 @@ mod tests {
         }
     }
 
+    #[derive(Debug)]
+    struct Nobody;
+
+    impl Hears for Nobody {
+        fn report<'a>(&'a self, _: &'a BotId, _: Report) -> BoxFuture<'a, Result<(), Refused>> {
+            unreachable!("nothing is told")
+        }
+
+        fn open_turns<'a>(
+            &'a self,
+            _: &'a BotId,
+            _: &'a ChannelId,
+        ) -> BoxFuture<'a, Result<Vec<Turn>, Refused>> {
+            unreachable!("nothing is asked")
+        }
+    }
+
     #[test]
     fn the_link_shows_no_token() {
         let endpoint = Endpoint::parse("http://127.0.0.1:1").expect("an endpoint");
-        let link = Link::new(endpoint, SessionToken::new("tok-secret-1"));
+        let link = Link::new(
+            endpoint,
+            SessionToken::new("tok-secret-1"),
+            Arc::new(Nobody),
+        );
         assert!(!format!("{link:?}").contains("tok-secret-1"));
     }
 }

@@ -76,6 +76,10 @@ pub struct Run {
     /// message is then T3 Code's own.
     #[serde(default, rename = "restartContinuationOfRunId")]
     pub continues: Option<RunId>,
+    /// The run that met the usage limit, when T3 Code started this one to go on with it once the limit was
+    /// over. Its message is T3 Code's own too.
+    #[serde(default, rename = "usageLimitContinuationOfRunId")]
+    pub after_limit: Option<RunId>,
     /// The provider instance it runs on. `None` when T3 Code did not say.
     #[serde(default, rename = "providerInstanceId")]
     pub instance: Option<ProviderInstanceId>,

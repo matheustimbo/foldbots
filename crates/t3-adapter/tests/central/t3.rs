@@ -102,6 +102,13 @@ pub struct Thread {
     moves: HashMap<String, Value>,
 }
 
+impl State {
+    /// Whether a command came that is not answered.
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+}
+
 impl Thread {
     /// Why T3 Code does not change the mode or the provider of the thread now.
     fn busy(&self) -> Option<&'static str> {
@@ -905,6 +912,12 @@ impl Shared {
                 "providerInstanceId": held.about["modelSelection"]["instanceId"]
             });
             self.tell(state, thread, "run.updated", run);
+            let words = json!({
+                "id": format!("answers-{n}"), "threadId": thread, "runId": format!("run-{n}"),
+                "role": "user", "text": "the answers", "createdBy": "user",
+                "creationSource": "server", "attachments": [], "streaming": false
+            });
+            self.tell(state, thread, "message.updated", words);
         }
     }
 

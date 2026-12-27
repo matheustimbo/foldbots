@@ -143,6 +143,11 @@ impl<'a> Teller<'a> {
         }
     }
 
+    /// Whether something the bot said in this turn is still to be told.
+    pub fn owes(&self, run: &RunId) -> bool {
+        self.texts.iter().any(|text| text.run.as_ref() == Some(run))
+    }
+
     /// The turn of a text that found the space full, once for each.
     pub fn found_full(&mut self) -> Option<RunId> {
         self.full.take()

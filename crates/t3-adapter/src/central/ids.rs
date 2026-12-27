@@ -7,6 +7,7 @@
 //! | Project, when the bot's folder has none | the thread |
 //! | The commands that make both | the thread |
 //! | Message, and the command that sends it | the message's id, and the bot in a channel that others are in too |
+//! | The message that has the bot go on with a task, and the command that sends it | the message that began the task, the bot, and the number of the try |
 //! | The commands that put the thread's instance, mode and title right | the thread, and when it last changed |
 //! | The owner's answer to a request, and this program's refusal of one | the thread, and T3 Code's id of the request |
 //! | The end of a turn, for a request it waits for | the thread, and T3 Code's id of the request |
@@ -24,7 +25,7 @@
 //! In the other direction a [`Key`] is made from T3 Code's id of the message or of the request, which
 //! can be longer than a key.
 
-use central::engine::Key;
+use central::engine::{Key, Turn};
 use client_contract::{BotId, ChannelId, MessageId as OwnerMessage};
 use sha2::{Digest, Sha256};
 
@@ -68,6 +69,23 @@ pub(super) fn to_one(id: &OwnerMessage, bot: &BotId) -> OwnerMessage {
 
 pub(super) fn message(id: &OwnerMessage) -> MessageId {
     MessageId::new(format!("foldbots-{}", short(&["message", &id.0])))
+}
+
+/// The message that has the bot go on with a task, for this new try of it.
+pub(super) fn new_try(turn: &Turn, bot: &BotId) -> OwnerMessage {
+    let attempt = turn.attempt.to_string();
+    OwnerMessage(short(&["go on", &turn.message.0, &bot.0, &attempt]))
+}
+
+/// Every message that can have begun this turn of the bot's. In a channel that others are in too, the owner's
+/// goes to each as another.
+pub(super) fn of_turn(turn: &Turn, bot: &BotId) -> Vec<MessageId> {
+    let sent = match turn.attempt {
+        1 => vec![turn.message.clone(), to_one(&turn.message, bot)],
+        _ => vec![new_try(turn, bot)],
+    };
+    let sent = sent.iter().map(message);
+    sent.flat_map(|id| [again(&id), id]).collect()
 }
 
 /// The message that goes in place of this one, whose turn was stopped before it began.
