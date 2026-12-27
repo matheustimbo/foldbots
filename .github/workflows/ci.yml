@@ -23,6 +23,8 @@ jobs:
   # What the rest of the run is for. On main it asks whether a pull request's run passed whole on these very
   # files: then there is nothing left to learn, and the jobs below are skipped. What it cannot find out
   # runs them, and so does a failure of this job: `!cancelled()` is in each `if` for that.
+  # On a pull request it asks which jobs the changed files can reach (scripts/ci-areas.sh).
+  # A job left out by its `if` counts as passed where a check is required.
   plan:
     name: What is left to run
     runs-on: ubuntu-24.04
@@ -33,6 +35,10 @@ jobs:
       pull-requests: read
     outputs:
       tested: ${{ steps.tested.outputs.tested }}
+      rust: ${{ steps.areas.outputs.rust }}
+      web: ${{ steps.areas.outputs.web }}
+      client: ${{ steps.areas.outputs.client }}
+      app: ${{ steps.areas.outputs.app }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,11 +50,18 @@ jobs:
         run: scripts/ci-tested.sh "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
+      - run: scripts/ci-areas-check.sh
+      # The merge commit against the base. A file that moved counts under both its names.
+      - id: areas
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          scripts/ci-areas.sh < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
 
   check:
     name: Format, lint, and unit tests
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.rust != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -74,14 +87,13 @@ jobs:
         env:
           FOLDBOTS_CHECK_TESTS: --exclude central --exclude gitferry
 
-  # Runs on every pull request and push, with no path filter: the adapter's behavior also depends
-  # on Cargo.lock, the toolchain, and the scripts, and a skipped job would leave a required check
-  # pending. Fork pull requests run here too: `pull_request` gives them no secret and a read-only
+  # Runs on every push, and on every pull request that touches the crates, Cargo.lock, the toolchain or
+  # the scripts. Fork pull requests run here too: `pull_request` gives them no secret and a read-only
   # token, and the checkout keeps no credential.
   adapter-contract:
     name: Adapter contract against stable T3 Code
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.rust != 'false' }}
     runs-on: ubuntu-24.04
     # A server that never gets ready costs each test 60 s, one after the other, and the failure
     # details print only once all of them end. With 39 tests this leaves room for that and a cold
@@ -157,12 +169,11 @@ jobs:
           FOLDBOTS_CONTRACT_AT_ONCE: "3"
           CARGO_TERM_COLOR: always
 
-  # The jail against a hostile probe. Runs on every pull request and push, with no path filter,
-  # like the adapter's contract.
+  # The jail against a hostile probe. Runs when the adapter's contract does.
   jail:
     name: Jail against a hostile probe
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.rust != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -196,7 +207,7 @@ jobs:
   gitferry-git:
     name: Git ferry on git ${{ matrix.git.version }}
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.rust != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -279,7 +290,7 @@ jobs:
   central:
     name: Central service end to end
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.rust != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -298,7 +309,7 @@ jobs:
   client-contract:
     name: Client contract in TypeScript and Dart
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.client != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -315,7 +326,7 @@ jobs:
   web:
     name: Web app checks
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.web != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # The web checks need no Rust: leave the [tools] toolchain out. The task installs the Node and
@@ -365,7 +376,7 @@ jobs:
   foldies:
     name: Foldies avatars in TypeScript
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.web != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -383,7 +394,7 @@ jobs:
   gitfilter:
     name: Git filter through a real FUSE mount
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.rust != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -449,7 +460,7 @@ jobs:
   launch:
     name: Launcher end to end
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.rust != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -513,7 +524,7 @@ jobs:
   node:
     name: Node service end to end
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.rust != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -596,7 +607,7 @@ jobs:
   app:
     name: Flutter app and avatars, checks and web build
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.app != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     # The app's checks need no Rust: leave the [tools] toolchain out. Flutter comes below, by the
@@ -681,7 +692,7 @@ jobs:
   client-dart:
     name: Client in Dart, alone and against the central service
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' && needs.plan.outputs.client != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

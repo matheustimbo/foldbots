@@ -1,7 +1,7 @@
 # T3 Code compatibility
 
 The contract suite (`mise run contract`) passes against these versions. CI runs it against the
-stable release on every pull request and push to `main` (the `adapter-contract` job). The nightly
+stable release on `main` and on every pull request that can reach it (the `adapter-contract` job). The nightly
 row is checked only by a local run, with the AppImage installed as `t3`.
 
 | Version | Build | Database migration | Orchestration protocol |
