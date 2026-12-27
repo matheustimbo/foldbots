@@ -469,6 +469,24 @@ hold back nothing there but what is listed below. The confinement the bot runs i
   provider's home. The stand-in keeps none, so T3 Code began a new session and wrote the old
   conversation into its first prompt.
 
+### What tasks stand on
+
+(`contract/steps.rs`)
+
+- A tool of our own server comes in the stream as a `dynamic_tool` while it still runs, with its whole input:
+  T3 Code makes the item from Claude Code's finished message, and not from the pieces that are streamed before
+  it. A title and twelve steps of 120 characters each stay under the 16,384 bytes where T3 Code cuts, also in
+  characters of four bytes. A call that the server answered with an error is `failed`.
+  (`the_steps_of_a_task_come_whole_and_unasked`)
+- T3 Code raises no request for such a tool by itself, also in `approval-required`: it asks only when Claude Code
+  does. The launcher's `--allowedTools=mcp__foldbots__*` is what keeps Claude Code from asking. Not checked with
+  the real Claude Code.
+- `queue.resume` lets go on what T3 Code held after its own restart or crash, as after a `thread.stop`. The turn
+  keeps its id. (`what_a_restart_held_goes_on_once_the_queue_is_resumed`)
+- A turn that met the usage limit fails with the class `usage_limit`. T3 Code goes on after the limit by itself
+  only with its setting `autoResumeLimitedThreads`, which is **off** at first.
+  (`a_usage_limit_is_told_and_nothing_goes_on_after_it_by_itself`)
+
 ## The broker's engine
 
 Checked against stable 0.1.17 only (`engine_contract` in `tests/contract.rs`).

@@ -3,6 +3,7 @@
 
 mod reader;
 pub(super) mod stage;
+mod steps;
 
 use serde_json::Value;
 use stage::*;

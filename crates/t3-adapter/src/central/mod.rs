@@ -600,6 +600,8 @@ impl Connector {
                 let at = self.at(&bot, &channel)?;
                 self.answer(&at, request, answer).await
             }
+            // The service sends neither yet.
+            Body::GoOn(_) | Body::Stop { .. } => Err(EngineError),
             Body::Left { channel } => self.left(&bot, &channel).await,
             Body::Resumed => self.resumed(&bot, id).await,
         }
