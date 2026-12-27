@@ -93,6 +93,16 @@ fn dismiss(routine: &Routine, notice: usize) -> Command {
     })
 }
 
+fn pause_bot(bot: &BotId) -> Command {
+    let bot_id = bot.clone();
+    Command::PauseBot(PauseBot { bot_id })
+}
+
+fn resume_bot(bot: &BotId) -> Command {
+    let bot_id = bot.clone();
+    Command::ResumeBot(ResumeBot { bot_id })
+}
+
 fn time(at: &str) -> Timestamp {
     Timestamp(at.into())
 }
@@ -690,7 +700,7 @@ async fn a_clock_that_is_set_back_begins_nothing_twice() {
     lab.world.set_back(HOUR);
     lab.world.pass(HOUR * 2);
     lab.stays(&id, &["21 08:00 done"]).await;
-    // Two days ahead, where it runs, and back again.
+    // Two days ahead, where it runs, and back again. What it said of a day that did not come is no history.
     lab.world.set_ahead(DAY * 2);
     let ahead = [
         "21 08:00 done",
@@ -700,15 +710,129 @@ async fn a_clock_that_is_set_back_begins_nothing_twice() {
     lab.until(&id, &ahead).await;
     lab.ends(&id, TurnEnd::Completed).await;
     lab.world.set_back(DAY * 2);
-    let story = [
-        "21 08:00 done",
-        "22 08:00 not: ComputerOff",
-        "23 08:00 done, late: ComputerOff",
-    ];
-    lab.stays(&id, &story).await;
-    // Every one of those days has had its time.
+    let story = ["21 08:00 done", "23 08:00 done, late: ComputerOff"];
+    lab.until(&id, &story).await;
     let next = lab.routine(&id).await.next_at;
-    assert_eq!(next, Some(time("2026-12-24T08:00:00Z")));
+    assert_eq!(next, Some(time("2026-12-22T08:00:00Z")));
+}
+
+/// A computer whose clock starts days back, and is put right a moment later.
+#[tokio::test]
+async fn a_clock_that_starts_back_and_is_put_right_begins_nothing_again() {
+    let mut lab = Lab::new().await;
+    let id = lab.creates(plan("bento", 8, 0)).await;
+    let off = lab.creates(plan("lola", 7, 0)).await;
+    lab.does(pause(&off)).await;
+    lab.world.pass(DAY + MINUTE * 16);
+    let whole = ["21 08:00 not: ComputerOff", "22 08:00 done"];
+    lab.until_len(&id, 2).await;
+    lab.ends(&id, TurnEnd::Completed).await;
+    lab.does(resume(&off)).await;
+    lab.until(&id, &whole).await;
+    for _ in 0..3 {
+        lab.world.set_back(DAY * 4);
+        lab.until(&id, &whole[1..]).await;
+        lab.world.set_ahead(DAY * 4);
+        // Neither what was before it was made, nor what was within a pause.
+        lab.stays(&off, &[]).await;
+        lab.until(&id, &whole).await;
+        lab.stays(&id, &whole).await;
+    }
+    lab.world.pass(DAY);
+    lab.until(&id, &[whole[0], whole[1], "23 08:00 at it"])
+        .await;
+    lab.until_len(&off, 1).await;
+}
+
+#[tokio::test]
+async fn a_time_that_did_not_run_is_still_said_after_the_clock_was_back_for_a_moment() {
+    let tower = Tower::whole();
+    let mut lab = Lab::over(World::with_routines(seed(), Some(&tower)).await).await;
+    let id = lab.creates(plan("bento", 8, 0)).await;
+    lab.does(pause_bot(&bento())).await;
+    lab.world.pass(MINUTE * 16);
+    lab.until(&id, &["21 08:00 not: BotPaused"]).await;
+    lab.does(resume_bot(&bento())).await;
+    lab.world.set_back(DAY * 2);
+    lab.until(&id, &[]).await;
+    lab.world.set_ahead(DAY * 2);
+    lab.until(&id, &["21 08:00 not: BotPaused"]).await;
+    lab.stays(&id, &["21 08:00 not: BotPaused"]).await;
+}
+
+/// Thirty days ahead for a moment: the days that come are its own, and so is one made meanwhile.
+#[tokio::test]
+async fn a_clock_that_was_ahead_for_a_moment_leaves_every_real_day_to_run() {
+    let mut lab = Lab::new().await;
+    let id = lab.creates(plan("bento", 8, 0)).await;
+    lab.world.pass(MINUTE * 16);
+    lab.until(&id, &["21 08:00 at it"]).await;
+    lab.ends(&id, TurnEnd::Completed).await;
+    lab.world.set_ahead(DAY * 30);
+    lab.until_len(&id, 31).await;
+    lab.ends(&id, TurnEnd::Completed).await;
+    let made = lab.creates(plan("lola", 7, 30)).await;
+    lab.world.set_back(DAY * 30);
+    lab.until(&id, &["21 08:00 done", "20 08:00 done"]).await;
+    let mut story = vec!["21 08:00 done".to_owned()];
+    for day in 22..=26 {
+        lab.world.pass(DAY);
+        story.push(format!("{day} 08:00 at it"));
+        story.push("20 08:00 done".into());
+        let now: Vec<_> = story.iter().map(String::as_str).collect();
+        lab.until(&id, &now).await;
+        lab.ends(&id, TurnEnd::Completed).await;
+        story.pop();
+        story.pop();
+        story.push(format!("{day} 08:00 done"));
+        lab.until_len(&made, day - 21).await;
+        lab.ends(&made, TurnEnd::Completed).await;
+    }
+    // The real day comes that it ran on already, and the one after it is as any other.
+    lab.off(DAY * 25).await;
+    lab.until_len(&id, 31).await;
+    assert!(!lab.story(&id).await[30].contains("at it"));
+    lab.world.pass(DAY);
+    lab.until_len(&id, 32).await;
+    assert_eq!(lab.story(&id).await[31], "21 08:00 at it");
+}
+
+/// The run that waits is of a day the clock only showed, and today's is over.
+#[tokio::test]
+async fn a_run_that_waits_begins_on_no_day_that_is_used_up() {
+    let mut lab = Lab::new().await;
+    let id = lab.creates(plan("bento", 8, 0)).await;
+    lab.world.pass(MINUTE * 16);
+    lab.until(&id, &["21 08:00 at it"]).await;
+    lab.ends(&id, TurnEnd::Completed).await;
+    let owners = lab.writes("bento").await;
+    lab.world.set_ahead(DAY);
+    lab.until(&id, &["21 08:00 done", "22 08:00 waits"]).await;
+    lab.world.set_back(DAY);
+    lab.until(&id, &["21 08:00 done"]).await;
+    lab.completes(owners).await;
+    lab.stays(&id, &["21 08:00 done"]).await;
+    // A little before the clock is where it was when it was ahead.
+    lab.world.pass(DAY - SECOND * 30);
+    lab.until(&id, &["21 08:00 done", "22 08:00 at it"]).await;
+}
+
+/// Who only hears the events has the open run, also when one of a day that did not come is later.
+#[tokio::test]
+async fn a_run_of_the_owner_is_told_beside_one_the_clock_was_ahead_for() {
+    let mut lab = Lab::new().await;
+    let id = lab.creates(plan("bento", 8, 0)).await;
+    lab.world.set_ahead(DAY * 3);
+    lab.until_len(&id, 3).await;
+    lab.ends(&id, TurnEnd::Completed).await;
+    lab.world.set_back(DAY * 3);
+    lab.until(&id, &["23 08:00 done, late: ComputerOff"]).await;
+    lab.does(run_now(&id)).await;
+    let routine = lab.routine(&id).await;
+    assert!(routine.open_run.is_some(), "{routine:?}");
+    lab.all().await;
+    lab.ends(&id, TurnEnd::Completed).await;
+    assert_eq!(lab.routine(&id).await.open_run, None);
 }
 
 /// A clock that stood years ahead for a moment does not keep the routine from its next real day.
@@ -729,7 +853,8 @@ async fn a_clock_that_was_far_ahead_leaves_the_next_real_day_to_run() {
     lab.world.pass(MINUTE * 16);
     lab.world.hand.wait(before + 1).await;
     let runs = lab.runs(&id).await;
-    assert_eq!((runs.len(), word(&runs[0])), (100, "at it".into()));
+    // Its day, and the one it ran on then. What it said of those between is no history.
+    assert_eq!((runs.len(), word(&runs[0])), (2, "at it".into()));
 }
 
 // ---------- what keeps a run ----------
@@ -1005,6 +1130,10 @@ async fn a_full_space_begins_no_run_and_the_history_says_so() {
     lab.off(MINUTE * 15).await;
     lab.until(&id, &["21 08:00 not: SpaceFull"]).await;
     lab.refuses(run_now(&id), Why::SpaceFull).await;
+    lab.refuses(create(plan("lola", 8, 0)), Why::SpaceFull)
+        .await;
+    lab.does(pause(&id)).await;
+    lab.does(resume(&id)).await;
     assert_eq!(lab.handed(), 0);
     lab.world.limits = whole;
     lab.off(DAY).await;
@@ -1740,5 +1869,118 @@ async fn a_kill_at_any_step_of_a_command_applies_it_once() {
         assert_eq!(last.runs(&id).await.len(), 1, "{step:?}");
         tokio::time::sleep(Duration::from_millis(40)).await;
         assert_eq!(last.handed(), 1, "{step:?}");
+    }
+}
+
+/// The clock goes back, and is put right: each is one unit of work, and none of it is lost or done twice.
+#[tokio::test]
+async fn a_kill_at_any_step_of_a_clock_that_moves_leaves_the_day_as_it_was() {
+    let behind = "SELECT count(*) FROM routines WHERE ahead IS NOT NULL";
+    let right = "SELECT count(*) = 0 FROM routines WHERE ahead IS NOT NULL";
+    // The clock's own work tells no one of the step after the commit.
+    for step in [Step::Begun, Step::Applied, Step::Committed] {
+        let mut lab = Lab::new().await;
+        let id = lab.creates(plan("bento", 8, 0)).await;
+        lab.world.pass(DAY * 2 + MINUTE * 16);
+        let missed = ["21 08:00 not: ComputerOff", "22 08:00 not: ComputerOff"];
+        lab.until_len(&id, 3).await;
+        lab.ends(&id, TurnEnd::Completed).await;
+        let ran = "23 08:00 done";
+        let whole = [missed[0], missed[1], ran];
+        let story = lab.story(&id).await;
+        assert_eq!(story, whole);
+        let (mut back, _) = killed(&mut lab, step, behind, async |lab| {
+            lab.world.set_back(DAY * 2);
+        })
+        .await;
+        back.until(&id, &[missed[0], ran]).await;
+        let (mut put, _) = killed(&mut back, step, right, async |lab| {
+            lab.world.set_ahead(DAY * 2);
+        })
+        .await;
+        put.until(&id, &whole).await;
+        put.stays(&id, &whole).await;
+        assert_eq!(put.handed(), 0, "{step:?}");
+        put.world.pass(DAY);
+        put.until_len(&id, 4).await;
+        assert_eq!(put.story(&id).await[3], "24 08:00 at it");
+    }
+}
+
+// ---------- what a run is taken for ----------
+
+/// Two that wait for the owner, or whose bot the owner paused, are not at work.
+#[tokio::test]
+async fn a_run_that_stands_still_keeps_no_other_from_running() {
+    for by_pause in [false, true] {
+        let tower = Tower::whole();
+        let world = World::with_routines(ten(), by_pause.then_some(&tower)).await;
+        let mut lab = Lab::over(world).await;
+        let mut ids = vec![];
+        for n in 0..4 {
+            ids.push(lab.creates(plan(&n.to_string(), 8, 0)).await);
+        }
+        lab.world.pass(MINUTE * 15);
+        for (still, goes) in [(0, 2), (1, 3)] {
+            lab.until(&ids[still], &["21 08:00 at it"]).await;
+            lab.until(&ids[goes], &["21 08:00 waits"]).await;
+            let (bot, turn) = lab.turn(&ids[still]).await;
+            lab.says(&bot, Report::Began { turn }).await;
+            if by_pause {
+                lab.does(pause_bot(&bot)).await;
+            } else {
+                let mut asked = push_request("k1");
+                asked.channel = ChannelId(bot.0.replace("bot_", "ch_"));
+                lab.says(&bot, Report::Asked(Box::new(asked))).await;
+            }
+            lab.until(&ids[goes], &["21 08:00 at it"]).await;
+        }
+    }
+}
+
+/// The bot answers the owner between two tries of a run, and that is not how the run went.
+#[tokio::test]
+async fn the_words_of_a_run_are_of_its_own_turns() {
+    for own in [None, Some("I could not get in")] {
+        let mut lab = Lab::new().await;
+        let id = lab.creates(plan("bento", 8, 0)).await;
+        lab.world.pass(MINUTE * 15);
+        lab.until(&id, &["21 08:00 at it"]).await;
+        let (bot, mut turn) = lab.turn(&id).await;
+        for attempt in 1..=3 {
+            turn.attempt = attempt;
+            if attempt > 1 {
+                let before = lab.handed();
+                lab.world.pass(MINUTE * 5);
+                lab.world.hand.wait(before + 1).await;
+            }
+            lab.says(&bot, Report::Began { turn: turn.clone() }).await;
+            if let Some(own) = own.filter(|_| attempt == 1) {
+                lab.world.wrote("own", 0, own).await;
+                lab.world.finished("own").await;
+            }
+            // Cut: this turn may go on after what the owner asks meanwhile.
+            let how = TurnEnd::Cut;
+            lab.says(
+                &bot,
+                Report::Ended {
+                    turn: turn.clone(),
+                    how,
+                },
+            )
+            .await;
+            if attempt < 3 {
+                let owners = lab.writes("bento").await;
+                let key = format!("other{attempt}");
+                lab.world.wrote(&key, 0, "It is four").await;
+                lab.world.finished(&key).await;
+                lab.completes(owners).await;
+            }
+        }
+        lab.until_len(&id, 1).await;
+        let runs = lab.runs(&id).await;
+        let ended = work(&runs[0]);
+        assert_eq!(ended.state, TaskState::Finished);
+        assert_eq!(ended.result.as_ref().map(|r| r.as_str()), own);
     }
 }

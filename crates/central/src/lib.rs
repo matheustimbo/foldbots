@@ -434,13 +434,20 @@
 //! | What happens to the clock | What the service does |
 //! |---|---|
 //! | A time passed while the service was off or the computer asleep, or out of reach, or under an update | The latest one runs. Those before it are in the history as `computerOff`, as many as it keeps |
-//! | It goes forward over the time | The first moment after |
+//! | It goes forward over the time | The first moment after, also when that is on the next day, which it then uses up |
 //! | The time happens twice | The first |
-//! | It is set back | The next time is reckoned again. No moment that has a run gets another, and no day that a run of the schedule began on |
-//! | It was far ahead and comes back | The next real day runs |
+//! | It is set back | The days from there on are to come once more. What did not run on them is no history for now. What ran stays, and neither its moment nor its day gets another run of the schedule |
+//! | It is where it was again | The times until there are over, and what did not run is history again |
+//!
+//! Nothing says whether a clock that was set back was ahead before or is behind now, so both hold. One that was ahead for
+//! a moment leaves every real day to run. One that is behind for a moment repeats none, and brings back no time from
+//! before the routine was made or from within a pause. When the clock was ahead and the service sees it right only days
+//! later, the times until then did not run.
 //!
 //! **What keeps a run**, the first that holds: the bot is paused, the space is full, the computer is out of reach, a
-//! task of the bot waits at the usage limit, the bot is busy, two runs are at work. At its time, a paused bot or a full
+//! task of the bot waits at the usage limit, the bot is busy, two runs are at work or about to be. A run whose task stands still, for the owner, a paused bot, the usage limit
+//! or the computer, is not among the two, and one that waits for a new try is. So when several go on again at once, more
+//! than two can be at work. At its time, a paused bot or a full
 //! space ends it as `didNotRun`. With the others it waits, until the day in its zone is over, and then it did not run. A
 //! run that waits already goes on waiting when the bot is paused or the space is full. A time that comes while the run
 //! before is open did not run: `lastRunAwaitsOwner` when that one waits for the owner's answer, `lastRunOpen` otherwise.
@@ -460,10 +467,11 @@
 //! cancelled, and one the owner began, count as neither. When the owner resumes it, it counts from none.
 //!
 //! **"Run now"** works while the routine is paused, waits for what the others wait for, and uses up no day. While
-//! a run is open it is `routineRunOpen`, and in a full space `spaceFull`.
+//! a run is open it is `routineRunOpen`, and in a full space `spaceFull`. So is a new routine there. A change, a pause, its
+//! end and a removal are taken.
 //!
-//! **The words of a run** (`result`) are the first line that is not blank of the last message the bot ended after the
-//! run's own, cut at 120 characters.
+//! **The words of a run** (`result`) are the first line that is not blank of the last message the bot ended in the
+//! turns of the run's own task, cut at 120 characters. What it answered the owner between two of them is not.
 //!
 //! **Its place.** When the bot leaves the channel or the channel is removed, the routine is paused in the same unit of
 //! work, and takes another place. The routines of a bot go before it when it is removed. A removed routine goes with its

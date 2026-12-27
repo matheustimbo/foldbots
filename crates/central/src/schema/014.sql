@@ -19,8 +19,12 @@ CREATE TABLE routines (
   failures   INTEGER NOT NULL DEFAULT 0,
   -- Its next time. Null while it does not run by itself.
   next       INTEGER,
-  -- What the clock said when that was reckoned. A clock that says less was set back.
+  -- What the clock said when that was reckoned: no time until then is still to come. A clock that says less was set
+  -- back.
   looked     INTEGER NOT NULL,
+  -- The latest `looked` that a clock set back left ahead of it. Once the clock is there again, no time until then is
+  -- still to come: either the clock was behind for a moment, or each of those days had its time since.
+  ahead      INTEGER,
   -- When it last began by its schedule, which uses up that day.
   begun      INTEGER,
   CHECK (next IS NULL OR (paused IS NULL AND lost IS NULL))
@@ -52,7 +56,8 @@ CREATE TABLE routine_runs (
   bot_id     TEXT    NOT NULL REFERENCES bots (bot_id),
   due        INTEGER NOT NULL,
   cause      TEXT    NOT NULL,
-  state      TEXT    NOT NULL CHECK (state IN ('waiting', 'began', 'over')),
+  -- Aside is one that did not run, of a time that is ahead since the clock was set back. No client hears of it.
+  state      TEXT    NOT NULL CHECK (state IN ('waiting', 'began', 'over', 'aside')),
   -- As the contract writes it.
   progress   TEXT    NOT NULL,
   -- When it came to wait, or was found late. The day of that is the one it may begin on.
@@ -64,10 +69,14 @@ CREATE TABLE routine_runs (
   -- How long the bot worked, by the space's age, and since when it is at work now.
   worked     INTEGER NOT NULL DEFAULT 0,
   working    INTEGER,
+  -- The last words of the bot in the turns of the run's task, and the newest message there was as the bot came to be
+  -- at the one it is at.
+  said       TEXT,
+  said_from  INTEGER,
   UNIQUE (routine_id, due)
 ) STRICT;
 -- Never beside itself.
-CREATE UNIQUE INDEX routine_runs_open ON routine_runs (routine_id) WHERE state <> 'over';
+CREATE UNIQUE INDEX routine_runs_open ON routine_runs (routine_id) WHERE state IN ('waiting', 'began');
 CREATE INDEX routine_runs_waiting ON routine_runs (due) WHERE state = 'waiting';
 
 -- The routine that wrote the message, with its mark, as `[id, mark]`. Null in one of the owner's or of a bot's.

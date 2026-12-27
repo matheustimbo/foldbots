@@ -47,7 +47,10 @@ struct Held {
     lost: Option<PauseReason>,
     failures: u32,
     next: Option<i64>,
+    /// No time until then is still to come.
     looked: i64,
+    /// The same, once the clock is there again.
+    ahead: Option<i64>,
     begun: Option<i64>,
 }
 
@@ -62,6 +65,8 @@ struct Run {
     started: Option<i64>,
     worked: i64,
     working: Option<i64>,
+    said: Option<String>,
+    said_from: Option<i64>,
 }
 
 // ---------- the store ----------
@@ -86,6 +91,7 @@ fn read_held(r: &Row<'_>) -> Sql<Held> {
         failures: r.get("failures")?,
         next: r.get("next")?,
         looked: r.get("looked")?,
+        ahead: r.get("ahead")?,
         begun: r.get("begun")?,
     })
 }
@@ -112,6 +118,8 @@ fn read_run(r: &Row<'_>) -> Sql<Run> {
         started: r.get("started")?,
         worked: r.get("worked")?,
         working: r.get("working")?,
+        said: r.get("said")?,
+        said_from: r.get("said_from")?,
     })
 }
 
@@ -132,8 +140,15 @@ fn some(tx: &Tx<'_>, which: &str, of: impl rusqlite::Params) -> Sql<Vec<Held>> {
 
 /// The run that waits, or that began and did not end. There is one at most.
 fn open_run(tx: &Tx<'_>, routine: &RoutineId) -> Sql<Option<Run>> {
-    let open = "SELECT * FROM routine_runs WHERE routine_id = ?1 AND state <> 'over'";
+    let open = "SELECT * FROM routine_runs WHERE routine_id = ?1 AND state IN ('waiting', 'began')";
     tx.sql.query_row(open, [&routine.0], read_run).optional()
+}
+
+/// The one due last.
+fn last_run(tx: &Tx<'_>, routine: &RoutineId) -> Sql<Option<RoutineRun>> {
+    let last = "SELECT * FROM routine_runs WHERE routine_id = ?1 AND state <> 'aside' ORDER BY due DESC LIMIT 1";
+    let last = tx.sql.query_row(last, [&routine.0], read_run).optional()?;
+    Ok(last.map(|last| last.run))
 }
 
 /// The runs that wait, the one due first before the others.
@@ -164,9 +179,7 @@ impl Held {
 
 /// The routine as the clients read it.
 fn shown(tx: &Tx<'_>, held: &Held) -> Sql<Routine> {
-    let last = "SELECT * FROM routine_runs WHERE routine_id = ?1 ORDER BY due DESC LIMIT 1";
-    let last = tx.sql.query_row(last, [&held.id.0], read_run).optional()?;
-    let last_run = last.map(|last| last.run);
+    let last_run = last_run(tx, &held.id)?;
     let open = open_run(tx, &held.id)?.map(|open| open.run);
     let is_last = |run: &RoutineRun| last_run.as_ref().is_some_and(|l| l.run_id == run.run_id);
     let notices = tx
@@ -214,7 +227,7 @@ fn write(tx: &Tx<'_>, held: &Held) -> Sql<()> {
     tx.sql
         .execute(
             "UPDATE routines SET revision = ?2, name = ?3, text = ?4, bot_id = ?5, channel_id = ?6, schedule = ?7,
-               paused = ?8, lost = ?9, failures = ?10, next = ?11, looked = ?12, begun = ?13
+               paused = ?8, lost = ?9, failures = ?10, next = ?11, looked = ?12, begun = ?13, ahead = ?14
              WHERE routine_id = ?1",
             params![
                 held.id.0,
@@ -229,7 +242,8 @@ fn write(tx: &Tx<'_>, held: &Held) -> Sql<()> {
                 held.failures,
                 held.next,
                 held.looked,
-                held.begun
+                held.begun,
+                held.ahead
             ],
         )
         .map(drop)
@@ -262,7 +276,7 @@ fn write_run(tx: &Tx<'_>, run: &Run) -> Sql<()> {
     tx.sql
         .execute(
             "UPDATE routine_runs SET state = ?2, progress = ?3, kept_first = ?4, kept_last = ?5, started = ?6,
-               worked = ?7, working = ?8 WHERE run_id = ?1",
+               worked = ?7, working = ?8, said = ?9, said_from = ?10 WHERE run_id = ?1",
             params![
                 run.run.run_id.0,
                 state,
@@ -271,7 +285,9 @@ fn write_run(tx: &Tx<'_>, run: &Run) -> Sql<()> {
                 kept(&run.kept_last)?,
                 run.started,
                 run.worked,
-                run.working
+                run.working,
+                run.said,
+                run.said_from
             ],
         )
         .map(drop)
@@ -298,7 +314,13 @@ fn make(tx: &Tx<'_>, held: &Held, due: i64, cause: RunCause) -> Sql<Run> {
         started: None,
         worked: 0,
         working: None,
+        said: None,
+        said_from: None,
     };
+    // What was said of this moment when the clock was ahead.
+    let before = "DELETE FROM routine_runs WHERE routine_id = ?1 AND due = ?2 AND started IS NULL
+                    AND state IN ('over', 'aside')";
+    tx.sql.execute(before, params![held.id.0, due])?;
     // Over until it is written as it is: a routine can have another one open.
     tx.sql.execute(
         "INSERT INTO routine_runs (run_id, routine_id, bot_id, due, cause, state, progress, since)
@@ -313,11 +335,20 @@ fn make(tx: &Tx<'_>, held: &Held, due: i64, cause: RunCause) -> Sql<Run> {
             run.since
         ],
     )?;
-    let old = "DELETE FROM routine_runs WHERE routine_id = ?1 AND state = 'over' AND ord <=
-                 (SELECT ord FROM routine_runs WHERE routine_id = ?1 ORDER BY ord DESC LIMIT 1 OFFSET ?2)";
-    tx.sql
-        .execute(old, params![held.id.0, ROUTINE_RUNS_MAX as i64])?;
+    prune(tx, &held.id)?;
     Ok(run)
+}
+
+/// Lets the oldest runs go, past what the history keeps. Those aside are counted by themselves.
+fn prune(tx: &Tx<'_>, routine: &RoutineId) -> Sql<()> {
+    for state in ["over", "aside"] {
+        let old = "DELETE FROM routine_runs WHERE routine_id = ?1 AND state = ?3 AND ord <=
+                     (SELECT ord FROM routine_runs WHERE routine_id = ?1 AND (state = 'aside') = (?3 = 'aside')
+                      ORDER BY ord DESC LIMIT 1 OFFSET ?2)";
+        let of = params![routine.0, ROUTINE_RUNS_MAX as i64, state];
+        tx.sql.execute(old, of)?;
+    }
+    Ok(())
 }
 
 /// The run will not begin.
@@ -328,11 +359,12 @@ fn give_up(tx: &mut Tx<'_>, mut run: Run, why: RunObstacle) -> Sql<()> {
 
 // ---------- the clock ----------
 
-/// The moments the routine has a run for, each with when it began by the schedule, if it did.
+/// The moments the routine has a run for that began or waits, each with when it began by the schedule, if it did.
 fn had(tx: &Tx<'_>, held: &Held) -> Sql<Vec<(i64, Option<i64>)>> {
     tx.sql
         .prepare(
-            "SELECT due, iif(cause = 'schedule', started, NULL) FROM routine_runs WHERE routine_id = ?1",
+            "SELECT due, iif(cause = 'schedule', started, NULL) FROM routine_runs
+             WHERE routine_id = ?1 AND (started IS NOT NULL OR state = 'waiting')",
         )?
         .query_map([&held.id.0], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect()
@@ -352,8 +384,42 @@ fn planned(tx: &Tx<'_>, held: &Held, after: i64) -> Sql<impl Iterator<Item = i64
     }))
 }
 
+/// Whether a run of the schedule began today, by the zone it has now.
+fn is_used_up(tx: &Tx<'_>, held: &Held) -> Sql<bool> {
+    let Some(week) = held.week() else {
+        return Ok(false);
+    };
+    let had = had(tx, held)?;
+    let mut began = had.iter().filter_map(|(_, began)| *began).chain(held.begun);
+    Ok(began.any(|began| week.day(began) == week.day(tx.now.0)))
+}
+
+/// Sees where the clock is. One that was set back was ahead before, or is behind now, and nothing says which. So the
+/// days from here on are to come once more, and what did not run on them is aside. Once the clock is there again they
+/// are over, and what was aside is said again of those that nothing came of meanwhile.
+fn look(tx: &Tx<'_>, held: &mut Held) -> Sql<()> {
+    let now = tx.now.0;
+    if held.looked > now {
+        let aside = "UPDATE routine_runs SET state = 'aside'
+                     WHERE routine_id = ?1 AND state = 'over' AND started IS NULL AND cause = 'schedule' AND due > ?2";
+        tx.sql.execute(aside, params![held.id.0, now])?;
+        held.ahead = held.ahead.max(Some(held.looked));
+        held.looked = now;
+    }
+    if let Some(ahead) = held.ahead.filter(|ahead| *ahead <= now) {
+        let again = "UPDATE routine_runs SET state = 'over' WHERE routine_id = ?1 AND state = 'aside' AND due > ?2";
+        tx.sql.execute(again, params![held.id.0, held.looked])?;
+        let had = "DELETE FROM routine_runs WHERE routine_id = ?1 AND state = 'aside'";
+        tx.sql.execute(had, [&held.id.0])?;
+        held.looked = held.looked.max(ahead);
+        held.ahead = None;
+    }
+    prune(tx, &held.id)
+}
+
 /// Finds its next time from now on.
 fn plan(tx: &Tx<'_>, held: &mut Held) -> Sql<()> {
+    look(tx, held)?;
     held.looked = tx.now.0;
     held.next = match held.is_active() {
         true => planned(tx, held, tx.now.0)?.next(),
@@ -366,11 +432,13 @@ fn plan(tx: &Tx<'_>, held: &mut Held) -> Sql<()> {
 /// ones before it did not run. The caller writes the routine.
 fn pass(tx: &mut Tx<'_>, held: &mut Held) -> Sql<()> {
     let now = tx.now.0;
-    let Some(first) = held.next.filter(|next| *next <= now) else {
+    let is_due = held.next.is_some_and(|next| next <= now);
+    if held.next.is_none() || (!is_due && held.looked <= now) {
         return Ok(());
-    };
-    let mut passed = VecDeque::from([first]);
-    let from = first.max(now.saturating_sub(BACK));
+    }
+    look(tx, held)?;
+    let mut passed = VecDeque::new();
+    let from = held.looked.max(now.saturating_sub(BACK));
     for at in planned(tx, held, from)?.take_while(|at| *at <= now) {
         passed.push_back(at);
         if passed.len() > ROUTINE_RUNS_MAX {
@@ -436,8 +504,10 @@ fn obstacle(tx: &Tx<'_>, held: &Held) -> Sql<Option<RunObstacle>> {
     {
         return Ok(Some(RunObstacle::BotBusy));
     }
-    // Of a routine that was removed too: the bot is at work on it still.
-    let running = "SELECT count(*) FROM tasks WHERE ended_seq IS NULL AND origin IS NOT NULL";
+    // Of a routine that was removed too: the bot is at work on it still. One that waits for a new try is about to be. One
+    // that stands still, for the owner, the usage limit or the computer, may do so for days, and is not counted.
+    let running = "SELECT count(*) FROM tasks WHERE ended_seq IS NULL AND origin IS NOT NULL
+                     AND json_extract(state, '$.state') <> 'suspended'";
     let running: i64 = tx.sql.query_row(running, [], |r| r.get(0))?;
     Ok((running >= AT_ONCE).then_some(RunObstacle::OthersRunning))
 }
@@ -454,6 +524,11 @@ fn goes(tx: &Tx<'_>, held: &Held, run: &Run) -> Sql<Goes> {
         && week.day(tx.now.0) > week.day(run.since)
     {
         return Ok(Goes::Not(kept.clone()));
+    }
+    // One of a day that the clock was ahead for.
+    if run.run.cause == RunCause::Schedule && is_used_up(tx, held)? {
+        let kept = run.kept_last.clone();
+        return Ok(Goes::Not(kept.unwrap_or(RunObstacle::ComputerOff)));
     }
     Ok(match obstacle(tx, held)? {
         None => Goes::Begins,
@@ -617,9 +692,6 @@ pub(crate) fn tick(tx: &mut Tx<'_>, limits: &Limits) -> Sql<()> {
     }
     for was in due(tx)? {
         let mut held = was.clone();
-        if held.looked > tx.now.0 {
-            plan(tx, &mut held)?;
-        }
         pass(tx, &mut held)?;
         save(tx, &was, &held)?;
     }
@@ -647,6 +719,27 @@ pub(crate) fn follow(tx: &mut Tx<'_>, task: &Task, of: &RoutineOrigin) -> Sql<()
     }
     run.working = is_at_work.then_some(tx.age);
     work.state = task.state.clone();
+    // At one turn at a time in a channel, so what the bot ends there while it is at this one is of the run.
+    let is_in_turn = match &task.state {
+        TaskState::Running => Some(true),
+        TaskState::Suspended(why) if why.reason == SuspendReason::AwaitingAuthorization => {
+            Some(true)
+        }
+        // It may be in it still, and gets nothing else to do.
+        TaskState::Suspended(why) if why.reason == SuspendReason::BotPaused => None,
+        _ => Some(false),
+    };
+    match (run.said_from, is_in_turn) {
+        (None, Some(true)) => {
+            let newest = "SELECT coalesce(max(ord), 0) FROM messages";
+            run.said_from = tx.sql.query_row(newest, [], |r| r.get(0))?;
+        }
+        (Some(from), Some(false)) => {
+            run.said = words(tx, task, from)?.or(run.said);
+            run.said_from = None;
+        }
+        _ => {}
+    }
     let done = task.steps.iter().filter(|step| step.done_at.is_some());
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     work.steps = (!task.steps.is_empty()).then(|| RunSteps {
@@ -658,7 +751,11 @@ pub(crate) fn follow(tx: &mut Tx<'_>, task: &Task, of: &RoutineOrigin) -> Sql<()
         work.ended_at = Some(tx.now.timestamp());
         work.worked_seconds = Some(u32::try_from(run.worked / 1000).unwrap_or(u32::MAX));
         if *outcome != TaskOutcome::Cancelled {
-            work.result = words(tx, task)?;
+            work.result = run
+                .said
+                .take()
+                .map(|said| fits(Text::new(said)))
+                .transpose()?;
         }
     }
     if *work == was {
@@ -673,11 +770,12 @@ pub(crate) fn follow(tx: &mut Tx<'_>, task: &Task, of: &RoutineOrigin) -> Sql<()
     }
 }
 
-/// One line of the last that the bot wrote for the task.
-fn words(tx: &Tx<'_>, task: &Task) -> Sql<Option<Text<RUN_RESULT_MAX>>> {
-    let last = "SELECT text FROM messages WHERE channel_id = ?1 AND bot_id = ?2 AND state = 'complete'
-                  AND ord > (SELECT ord FROM messages WHERE message_id = ?3) ORDER BY ord DESC LIMIT 1";
-    let of = [&task.channel_id.0, &task.bot_id.0, &task.message_id.0];
+/// One line of the last that the bot wrote in the task's channel after this message.
+fn words(tx: &Tx<'_>, task: &Task, from: i64) -> Sql<Option<String>> {
+    let last =
+        "SELECT text FROM messages WHERE channel_id = ?1 AND bot_id = ?2 AND state = 'complete'
+                  AND ord > ?3 ORDER BY ord DESC LIMIT 1";
+    let of = params![task.channel_id.0, task.bot_id.0, from];
     let last: Option<String> = tx.sql.query_row(last, of, |r| r.get(0)).optional()?;
     let last = last.unwrap_or_default();
     let breaks = |c| matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
@@ -688,11 +786,10 @@ fn words(tx: &Tx<'_>, task: &Task) -> Sql<Option<Text<RUN_RESULT_MAX>>> {
     else {
         return Ok(None);
     };
-    let line = match line.chars().count() > RUN_RESULT_MAX {
+    Ok(Some(match line.chars().count() > RUN_RESULT_MAX {
         true => line.chars().take(RUN_RESULT_MAX - 1).chain(['…']).collect(),
         false => line.to_owned(),
-    };
-    fits(Text::new(line)).map(Some)
+    }))
 }
 
 /// A run of the schedule ended. The third that fails in a row pauses its routine.
@@ -820,6 +917,9 @@ pub(crate) fn create(tx: &mut Tx<'_>, device: &Authorised, create: &CreateRoutin
     if let Some(why) = wrong_with(tx, &create.plan)? {
         return Ok(rejected(why));
     }
+    if tx.full {
+        return Ok(rejected(CommandRejection::SpaceFull));
+    }
     let there = "SELECT count(*) FROM routines";
     let there: i64 = tx.sql.query_row(there, [], |r| r.get(0))?;
     if there >= ROUTINES_MAX as i64 {
@@ -834,6 +934,7 @@ pub(crate) fn create(tx: &mut Tx<'_>, device: &Authorised, create: &CreateRoutin
         failures: 0,
         next: None,
         looked: tx.now.0,
+        ahead: None,
         begun: None,
     };
     tx.sql.execute(
@@ -953,7 +1054,12 @@ pub(crate) fn run(tx: &mut Tx<'_>, limits: &Limits, asked: &RunRoutine) -> Sql<R
     let due = (tx.now.0..).find(is_free).unwrap_or(tx.now.0);
     let run = make(tx, &held, due, RunCause::Owner)?;
     write_run(tx, &run)?;
+    let run_id = run.run.run_id.clone();
     carry(tx, limits, run)?;
+    // One due later is there since the clock was set back, and a client takes no run before it from the run alone.
+    if last_run(tx, &held.id)?.is_some_and(|last| last.run_id != run_id) {
+        changed(tx, &held)?;
+    }
     Ok(accepted(false))
 }
 
@@ -1059,14 +1165,11 @@ pub(crate) fn read_runs(tx: &Tx<'_>, read: &ReadRoutineRuns) -> Sql<Reply> {
     let mut runs: Vec<RoutineRun> = tx
         .sql
         .prepare(
-            "SELECT * FROM routine_runs WHERE routine_id = ?1 AND due < ?2 ORDER BY due DESC LIMIT ?3",
+            "SELECT * FROM routine_runs WHERE routine_id = ?1 AND due < ?2 AND state <> 'aside'
+             ORDER BY due DESC LIMIT ?3",
         )?
         .query_map(
-            params![
-                read.routine_id.0,
-                before,
-                ROUTINE_RUNS_PAGE_MAX as i64 + 1
-            ],
+            params![read.routine_id.0, before, ROUTINE_RUNS_PAGE_MAX as i64 + 1],
             |r| Ok(read_run(r)?.run),
         )?
         .collect::<Sql<_>>()?;
