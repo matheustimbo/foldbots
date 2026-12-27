@@ -99,14 +99,14 @@ pub struct Root {
 }
 
 impl Root {
-    /// Opens a backing folder once, as an `O_PATH` handle every later access starts from. A
-    /// symlink is not followed.
+    /// Opens a backing folder once, as an `O_PATH` handle every later access starts from. No
+    /// symlink is followed, in any place of the path: whoever may write above the folder could
+    /// have put one there after the caller checked the path. So the caller names the folder as it
+    /// resolves.
     pub fn new(path: &Path, side: Side) -> Result<Root, Errno> {
-        let fd = fs::open(
-            path,
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )?;
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let resolve = ResolveFlags::NO_SYMLINKS;
+        let fd = retry(|| fs::openat2(fs::CWD, path, flags, Mode::empty(), resolve))?;
         let stat = fs::fstat(&fd)?;
         Ok(Root {
             fd,
@@ -407,6 +407,20 @@ mod tests {
             .unwrap()
             .ignores_case(dir)
             .unwrap()
+    }
+
+    /// A link is not followed in any place of the path: who may write above the folder could put one there.
+    #[test]
+    fn a_link_anywhere_on_the_way_is_not_followed() {
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path().canonicalize().unwrap();
+        stdfs::create_dir_all(base.join("real/src")).unwrap();
+        std::os::unix::fs::symlink("real", base.join("above")).unwrap();
+        std::os::unix::fs::symlink("src", base.join("real/last")).unwrap();
+        let open = |path: &str| Root::new(&base.join(path), Side::Project).map(drop);
+        assert_eq!(open("real/src"), Ok(()));
+        assert_eq!(open("above/src"), Err(Errno::LOOP));
+        assert_eq!(open("real/last"), Err(Errno::LOOP));
     }
 
     /// E4: the start finds a `HEAD` at any depth of the bot's git directory, below folders by

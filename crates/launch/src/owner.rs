@@ -207,7 +207,8 @@ impl Owner {
 
 /// Reads the owner's repository at `project`: none when the project has no `.git`. A `.git` file
 /// (a linked worktree) is followed as git follows it. A `.git` that git cannot read, or whose
-/// work tree is not `project`, is an error.
+/// work tree is not `project`, is an error. `project` is named as it resolves: a link that was put on its
+/// way since leads to a repository that is not the project's.
 pub fn read(git: &Git, project: &Path) -> Result<Option<Owner>, Error> {
     match std::fs::symlink_metadata(project.join(".git")) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -234,7 +235,7 @@ pub fn read(git: &Git, project: &Path) -> Result<Option<Owner>, Error> {
         p.canonicalize()
             .map_err(|e| error!("cannot resolve {}: {e}", p.display()))
     };
-    if canonical(Path::new(top))? != canonical(project)? {
+    if canonical(Path::new(top))? != project {
         return Err(error!(
             "the project's .git belongs to the work tree {top}, not to the project {}",
             project.display()
@@ -428,6 +429,17 @@ pub(crate) mod tests {
             read(&git, &project).is_ok(),
             "an empty alternates file borrows nothing"
         );
+    }
+
+    /// A link put on the way to the project leads to another repository, and that one is not the project's.
+    #[test]
+    fn a_repository_behind_a_link_on_the_way_is_refused() {
+        let lab = tempfile::tempdir().unwrap();
+        let lab = lab.path().canonicalize().unwrap();
+        let (_, git) = repo(&lab.join("real"));
+        std::os::unix::fs::symlink("real", lab.join("above")).unwrap();
+        let error = read(&git, &lab.join("above/project")).unwrap_err();
+        assert!(error.0.contains("belongs to the work tree"), "{error}");
     }
 
     #[test]

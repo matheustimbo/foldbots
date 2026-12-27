@@ -4,7 +4,7 @@
 //! is, or a protected file with a second hard link, leads the bot's write to a file the filter
 //! does not protect. So the start stops when any of them is present.
 //!
-//! The walk opens the project once and goes down one name at a time from that descriptor
+//! The walk opens the project once, through no link on the way to it, and goes down one name at a time from that descriptor
 //! (`openat` with `O_PATH | O_NOFOLLOW`, then `fstat` on what it opened), so no other process on
 //! the host can swap a folder for a link between two names. A path that does not exist yet
 //! passes: the filter refuses to create it. What changes after the walk, by anything other than
@@ -13,7 +13,7 @@
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
-use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, fstat, openat};
+use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, ResolveFlags, fstat, openat, openat2};
 use rustix::io::Errno;
 
 use crate::owner::{Error, error};
@@ -30,11 +30,12 @@ pub const DEPTH: usize = gitfilter::limits::PATH_DEPTH;
 /// Stops the start when a `protect` path of `project`, a folder on its way, or anything below a
 /// protected folder is a symbolic link, or a file there that is not a folder has more than one hard link.
 pub fn check(project: &Path, protect: &[String]) -> Result<(), Error> {
-    let root = openat(
+    let root = openat2(
         CWD,
         project,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
     )
     .map_err(|e| error!("cannot open the project {}: {e}", project.display()))?;
     let mut walk = Walk { seen: 0 };
@@ -212,6 +213,18 @@ mod tests {
         // A link that leads nowhere is a link all the same: the bot could create its target.
         symlink("nowhere", p.join("dangling")).unwrap();
         assert!(refused(p, &["dangling"]).contains("symbolic link"));
+    }
+
+    /// The project is walked where its path says, and not where a link put on its way leads.
+    #[test]
+    fn a_symbolic_link_above_the_project_stops_the_start() {
+        let lab = tempfile::tempdir().unwrap();
+        let p = lab.path().canonicalize().unwrap();
+        fs::create_dir_all(p.join("real/project")).unwrap();
+        symlink("real", p.join("above")).unwrap();
+        check(&p.join("real/project"), &protect(&["t3.json"])).unwrap();
+        let error = refused(&p.join("above/project"), &["t3.json"]);
+        assert!(error.contains("cannot open the project"), "{error}");
     }
 
     #[test]
