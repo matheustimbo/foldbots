@@ -113,6 +113,28 @@ final class RoutineDraft {
   RoutineDraft _placed(BotId? botId, ChannelId? channelId) =>
       RoutineDraft(text: text, name: name, botId: botId, channelId: channelId, days: days, clock: clock, zone: zone);
 
+  /// What the owner changed since [began], over what is there now, [theirs]. The bot and its place go together.
+  RoutineDraft over(RoutineDraft theirs, {required RoutineDraft began}) {
+    final (hasBot, hasPlace) = (botId != began.botId, channelId != began.channelId || placeLost != began.placeLost);
+    final place = hasBot || hasPlace ? this : theirs;
+    return RoutineDraft(
+      text: text == began.text ? theirs.text : text,
+      name: name == began.name ? theirs.name : name,
+      botId: hasBot ? botId : theirs.botId,
+      channelId: place.channelId,
+      placeLost: place.placeLost,
+      days: setEquals(days, began.days) ? theirs.days : days,
+      clock: clock == began.clock ? theirs.clock : clock,
+      zone: zone == began.zone ? theirs.zone : zone,
+    );
+  }
+
+  /// Without a place that its bot is not in: the owner chooses another.
+  RoutineDraft placedIn(ClientState state) =>
+      channelId == null || (channelById(state, channelId!)?.botIds.contains(botId) ?? false)
+      ? this
+      : RoutineDraft(text: text, name: name, botId: botId, placeLost: true, days: days, clock: clock, zone: zone);
+
   /// The routine that it says, or null while something misses.
   RoutinePlan? planIn(ClientState state) {
     final (bot, time) = (botId, this.time);

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show TextInputAction;
 import 'package:flutter/widgets.dart';
@@ -94,20 +96,31 @@ class _RoutineFormState extends State<RoutineForm> {
   bool _picks = false;
   bool _holds = false;
 
+  /// The owner saved while the service still does something else to the routine: it is saved after that.
+  bool _waits = false;
+
   RoutineId? get _id => widget.routineId;
   RoutineDraft? get _draft => _drafts.open[_id];
 
   @override
   void initState() {
     super.initState();
-    _begin();
-    _shown.addListener(_begin);
+    _open();
+    _shown.addListener(_heard);
     _unsaved.page = _guard;
   }
 
   @override
+  void didUpdateWidget(RoutineForm old) {
+    super.didUpdateWidget(old);
+    if (old.routineId == widget.routineId && old.of == widget.of) return;
+    _waits = false;
+    _open();
+  }
+
+  @override
   void dispose() {
-    _shown.removeListener(_begin);
+    _shown.removeListener(_heard);
     if (identical(_unsaved.page, _guard)) _unsaved.page = null;
     if (_holds) _device.holdLeaving(false);
     for (final node in [_text, _name, _clock, _bot, _zone, _ground]) {
@@ -143,6 +156,36 @@ class _RoutineFormState extends State<RoutineForm> {
 
   bool _isGoneIn(ClientState state) => _id != null && state.routines.list.isRead && state.routines[_id!] == null;
 
+  bool get _isHere => switch (_router.value) {
+    NewRoutineRoute(:final of) => _id == null && of == widget.of,
+    EditRoutineRoute(:final routineId) => routineId == _id,
+    _ => false,
+  };
+
+  /// One that the owner left as it was begins anew. It is not dropped as they leave: the page that goes away still shows it.
+  void _open() {
+    if (_command == null && !_drafts.isChanged(_id)) _drafts.drop(_id);
+    _begin();
+  }
+
+  void _heard() {
+    // One that goes away must not begin again what the next one begins.
+    if (!_isHere) return;
+    _begin();
+    if (!_waits || _isTaken(_shown.state)) return;
+    final isGone = _isGoneIn(_shown.state);
+    setState(() => _waits = false);
+    // The state is on its way to whoever listens. One that was removed is made anew only when the owner says so.
+    if (!isGone) {
+      scheduleMicrotask(() {
+        if (mounted && _isHere) _save();
+      });
+    }
+  }
+
+  /// The service does something else to it, and takes no other command meanwhile.
+  bool _isTaken(ClientState state) => isInAir(state.routines.acts[_isGoneIn(state) ? null : _id]?.status);
+
   /// The form opens on the routine as it is, and follows it for as long as the owner writes nothing.
   void _begin() {
     final state = _shown.state;
@@ -157,17 +200,22 @@ class _RoutineFormState extends State<RoutineForm> {
     }
     final routine = state.routines[id];
     final began = _drafts.began[id];
-    if (routine == null || began?.revision == routine.revision || _writing(state) != null) return;
-    if (_drafts.isChanged(id)) return;
+    if (routine == null || _writing(state) != null) return;
+    final isChanged = _drafts.isChanged(id);
+    // What another device wrote is for the owner to choose.
+    if (isChanged && began?.revision != routine.revision) return;
     final draft = RoutineDraft.of(state, routine);
-    if (draft == null) return;
-    _drafts.open[id] = draft;
+    if (draft == null || draft == began?.draft && began?.revision == routine.revision) return;
+    // Its place may be lost with no new writing of it.
+    _drafts.open[id] = isChanged && began != null
+        ? _drafts.open[id]!.over(draft, began: began.draft).placedIn(state)
+        : draft;
     _drafts.began[id] = (draft: draft, revision: routine.revision);
     if (began != null && mounted) setState(() {});
   }
 
   void _write(RoutineDraft draft) {
-    if (_command != null) return;
+    if (_command != null || _waits) return;
     setState(() {
       _drafts.open[_id] = draft;
       if (_wrong != draft.missing) _wrong = null;
@@ -192,13 +240,15 @@ class _RoutineFormState extends State<RoutineForm> {
 
   void _save() {
     final state = _shown.state;
-    final draft = _draft;
-    if (draft == null || _command != null) return;
+    // A channel may have gone while its row was chosen.
+    final draft = _draft?.placedIn(state);
+    if (draft == null || _command != null || _waits) return;
+    _drafts.open[_id] = draft;
     final id = _id;
     final routine = id == null ? null : state.routines[id];
     if (_isConflict(routine)) {
       if (_conflict.currentContext case final context?) bringIntoView(context, margin: const EdgeInsets.all(12));
-      Toaster.of(context).say(routineWords.choose);
+      Toaster.of(context).say(RoutineDraft.of(state, routine!) == null ? routineWords.cannotEdit : routineWords.choose);
       return;
     }
     if (draft.missing case final missing?) {
@@ -222,6 +272,7 @@ class _RoutineFormState extends State<RoutineForm> {
     final plan = draft.planIn(state);
     if (plan == null) return Toaster.of(context).say(t.app.reconnecting);
     FocusManager.instance.primaryFocus?.unfocus();
+    if (_isTaken(state)) return setState(() => _waits = true);
     if (routine == null) {
       _shown.client.createRoutine(plan);
     } else {
@@ -230,8 +281,14 @@ class _RoutineFormState extends State<RoutineForm> {
   }
 
   void _keepMine(Routine routine) {
-    final began = RoutineDraft.of(_shown.state, routine);
-    setState(() => _drafts.began[_id] = (draft: began ?? _drafts.began[_id]!.draft, revision: routine.revision));
+    final state = _shown.state;
+    final theirs = RoutineDraft.of(state, routine);
+    if (theirs == null) return;
+    setState(() {
+      _drafts.open[_id] = _draft!.over(theirs, began: _drafts.began[_id]!.draft).placedIn(state);
+      _drafts.began[_id] = (draft: theirs, revision: routine.revision);
+    });
+    Toaster.of(context).say(routineWords.restIsTheirs);
     _chose();
   }
 
@@ -293,7 +350,7 @@ class _RoutineFormState extends State<RoutineForm> {
     const w = routineWords;
     final draft = _draft;
     final isNew = _id == null;
-    final isBusy = _command != null;
+    final isBusy = _command != null || _waits;
     final bot = view.bots.where((bot) => bot.botId == draft?.botId).firstOrNull;
     final canSave = draft != null && (view.bots.isNotEmpty);
     final makes = isNew || view.isRead && view.routine == null;
@@ -686,14 +743,27 @@ class _Sum extends StatelessWidget {
   final int? ahead;
   final List<_Place> places;
 
-  /// It began today by its schedule, and begins once a day.
-  bool _ranToday(DateTime now) => [routine?.lastRun, routine?.openRun].any(
-    (run) => switch (run) {
-      RoutineRun(cause: RunCauseKnown.schedule, progress: RunWork(:final startedAt)) =>
-        DateTime.tryParse(startedAt.value) != null && sameDay(startedAt, Timestamp(now.toUtc().toIso8601String())),
-      _ => false,
-    },
-  );
+  /// The next time by the schedule as it is here. Null: it is not known.
+  DateTime? _next(ClientState state, int ahead, DateTime now) {
+    final time = draft.time!;
+    final zone = draft.zone ?? state.routines.zone;
+    final routine = this.routine;
+    if (routine?.plan.schedule case final WeeklySchedule plan
+        when plan.zone == zone &&
+            (plan.hour, plan.minute) == (time.hour, time.minute) &&
+            setEquals(daysOf(plan)?.toSet(), draft.days)) {
+      // It is the service's to say.
+      if (DateTime.tryParse(routine!.nextAt?.value ?? '') case final at?) return at.toLocal();
+    }
+    final began = routine == null
+        ? false
+        : beganToday(routine, state.routines.runs[routine.routineId], ahead: ahead, now: now, zone: zone);
+    DateTime? at({required bool ranToday}) =>
+        nextOf(draft.days, time.hour, time.minute, ahead: ahead, now: now, ranToday: ranToday);
+    final next = at(ranToday: began ?? false);
+    // Not known whether today is used up: told only when that changes nothing.
+    return began == null && next != at(ranToday: true) ? null : next;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -732,14 +802,7 @@ class _Sum extends StatelessWidget {
                     // Without a routine of that zone nothing here says what its clock shows, and the next time is not guessed.
                     if (ahead case final ahead? when routine?.state is! RoutinePause || lostPlace(routine!))
                       Now((context, now) {
-                        final next = nextOf(
-                          draft.days,
-                          time.hour,
-                          time.minute,
-                          ahead: ahead,
-                          now: now,
-                          ranToday: _ranToday(now),
-                        );
+                        final next = _next(ClientScope.of(context).state, ahead, now);
                         return next == null
                             ? const SizedBox.shrink()
                             : Padding(
@@ -865,7 +928,7 @@ class _ChangedState extends State<_Changed> {
                 Wrap(
                   spacing: 18,
                   children: [
-                    BoxAct(w.keepMine, onPress: () => widget.onMine(widget.routine)),
+                    if (now.canUse) BoxAct(w.keepMine, onPress: () => widget.onMine(widget.routine)),
                     if (now.canUse) BoxAct(w.useTheirs, onPress: () => widget.onTheirs(widget.routine)),
                   ],
                 ),

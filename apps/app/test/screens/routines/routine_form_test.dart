@@ -327,6 +327,187 @@ void main() {
     });
   });
 
+  group('a draft', () {
+    RoutineChanged lost({int revision = 1}) => RoutineChanged(
+      routine: morning(
+        revision: revision,
+        state: const RoutinePause(why: PauseReasonKnown.botLeftChannel),
+        channel: entrega,
+      ),
+    );
+
+    /// The bot is not in the channel any more.
+    void leaves(FakeClient client) {
+      client.change(
+        (state) => state.copyWith(
+          channels: [
+            for (final each in state.channels)
+              each.channelId == entrega ? channel('entrega', 'entrega', ['Vega', 'Íris']) : each,
+          ],
+        ),
+      );
+      client.event(lost());
+    }
+
+    testWidgets('left with no change is not there the next time, when its place was lost', (tester) async {
+      final (client, _) = await open(tester, edits, routines: [morning(channel: entrega)]);
+      await tester.does(button(RegExp('^Voltar')));
+      leaves(client);
+      await tester.pumpAndSettle();
+      await tester.go(edits);
+      await tester.does(button('Salvar'));
+      sees(tester, 'Escolha onde contar o resultado.');
+      expect(client.commandsOf<ChangeRoutine>(), isEmpty);
+    });
+
+    testWidgets('that is open follows the place that was lost', (tester) async {
+      final (client, _) = await open(tester, edits, routines: [morning(channel: entrega)]);
+      leaves(client);
+      await tester.pumpAndSettle();
+      await tester.does(button('Salvar'));
+      sees(tester, 'Escolha onde contar o resultado.');
+      expect(client.commandsOf<ChangeRoutine>(), isEmpty);
+    });
+
+    testWidgets('with a change loses only the place', (tester) async {
+      final (client, _) = await open(tester, edits, routines: [morning(channel: entrega)]);
+      await tester.write(what, 'Daqui.');
+      leaves(client);
+      await tester.pumpAndSettle();
+      expect(writtenIn(tester, what), 'Daqui.');
+      await tester.does(button('Salvar'));
+      sees(tester, 'Escolha onde contar o resultado.');
+      expect(client.commandsOf<ChangeRoutine>(), isEmpty);
+      await tester.does(button('Na conversa com Nilo'));
+      await tester.does(button('Salvar'));
+      final plan = client.commandsOf<ChangeRoutine>().single.plan;
+      expect((plan.text, plan.channelId), ('Daqui.', talkWith('Nilo')));
+    });
+
+    testWidgets('of a new one begins with the bot of the list it is opened from', (tester) async {
+      await open(tester, NewRoutineRoute(of: botNamed('Vega')));
+      sees(tester, 'Na conversa com Vega');
+      await tester.does(button(RegExp('^Voltar')));
+      await tester.go(NewRoutineRoute(of: botNamed('Lola')));
+      sees(tester, 'Na conversa com Lola');
+      await tester.go(NewRoutineRoute(of: botNamed('Vega')));
+      sees(tester, 'Na conversa com Vega');
+    });
+  });
+
+  testWidgets('waits for what the service still does to the routine, and is saved after', (tester) async {
+    final (client, _) = await open(tester, const RoutineRoute(manha));
+    await tester.does(button('Pausar'));
+    await tester.does(button('Editar'));
+    await tester.write(what, 'Daqui.');
+    await tester.does(button('Salvar'));
+    expect(client.commandsOf<ChangeRoutine>(), isEmpty);
+    expect(button('Salvar'), findsNothing);
+    expect(button(RegExp('^Salvando')), findsOneWidget);
+    client.event(RoutineChanged(routine: morning(state: paused)));
+    client.accept(client.idOf<PauseRoutine>());
+    await tester.pumpAndSettle();
+    expect(client.commandsOf<ChangeRoutine>().single.plan.text, 'Daqui.');
+    await tester.hushed();
+  });
+
+  testWidgets('that waited for a removal is not made again by itself', (tester) async {
+    final (client, _) = await open(tester, edits);
+    client.removeRoutine(manha);
+    await tester.write(what, 'Daqui.');
+    await tester.does(button('Salvar'));
+    client.event(const RoutineRemoved(routineId: manha));
+    client.accept(client.idOf<RemoveRoutine>());
+    await tester.pumpAndSettle();
+    expect(client.commandsOf<CreateRoutine>(), isEmpty);
+    expect(client.commandsOf<ChangeRoutine>(), isEmpty);
+    expect(button(RegExp('^Salvando')), findsNothing);
+    expect(find.textContaining(routineWords.gone), findsOneWidget);
+    await tester.hushed();
+  });
+
+  testWidgets('says no next time of today when a run by hand hides whether today is used up', (tester) async {
+    final byHand = runOf(
+      'hand',
+      'manha',
+      'Nilo',
+      dayAt(0, 0, minute: 5),
+      work('Nilo', dayAt(0, 0, minute: 5)),
+      cause: RunCauseKnown.owner,
+    );
+    final byPlan = runOf('plan', 'manha', 'Nilo', dayAt(0, 0), work('Nilo', dayAt(0, 0)));
+    Routine daily() => planned(
+      'manha',
+      'Nilo',
+      'Resumo',
+      'Resuma.',
+      weekly(WeekdayKnown.values, 0),
+      nextAt: dayAt(1, 0),
+      lastRun: byHand,
+    );
+    final (client, _) = await open(tester, edits, routines: [daily()]);
+    sees(tester, 'Próxima vez: amanhã às 0h');
+    await tester.write('Hora', '23:59');
+    seesNot(tester, 'Próxima vez');
+    client.change(
+      (state) => state.copyWith(
+        routines: state.routines.copyWith(
+          runs: {
+            manha: HeldRuns(runs: [byPlan, byHand], isRead: true),
+          },
+        ),
+      ),
+    );
+    await tester.write('Hora', '23:58');
+    sees(tester, 'Próxima vez: amanhã às 23h58');
+  });
+
+  testWidgets('kept over another device takes back nothing that the owner did not touch', (tester) async {
+    final (client, _) = await open(tester, edits);
+    await tester.write(what, 'Daqui.');
+    client.event(
+      RoutineChanged(
+        routine: planned(
+          'manha',
+          'Vega',
+          'Nome de lá',
+          'De lá.',
+          weekly([WeekdayKnown.monday], 7),
+          channel: entrega,
+          revision: 2,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.does(button('Ficar com o que escrevi'));
+    expect(
+      (writtenIn(tester, what), writtenIn(tester, 'Nome'), writtenIn(tester, 'Hora')),
+      ('Daqui.', 'Nome de lá', '7:00'),
+    );
+    sees(tester, 'Toda segunda às 7h, em #entrega.');
+    expect(client.commandsOf<ChangeRoutine>(), isEmpty, reason: 'the owner sees it first');
+    await tester.does(button('Salvar'));
+    final command = client.commandsOf<ChangeRoutine>().single;
+    expect((command.revision, command.plan.text, command.plan.name), (2, 'Daqui.', 'Nome de lá'));
+    expect((command.plan.botId, command.plan.channelId), (botNamed('Vega'), entrega));
+    await tester.hushed();
+  });
+
+  testWidgets('is not kept over times that this version does not know', (tester) async {
+    final (client, _) = await open(tester, edits);
+    await tester.write(what, 'Daqui.');
+    client.event(
+      RoutineChanged(routine: morning(revision: 2, schedule: const RoutineScheduleUnknown({'kind': 'moon'}))),
+    );
+    await tester.pumpAndSettle();
+    expect(button('Ficar com o que escrevi'), findsNothing);
+    await tester.does(button('Salvar'));
+    sees(tester, 'Esta versão do app não conhece os horários desta rotina');
+    expect(client.commandsOf<ChangeRoutine>(), isEmpty);
+    expect(writtenIn(tester, what), 'Daqui.');
+    await tester.hushed();
+  });
+
   group('leaving', () {
     final ways = <String, Future<void> Function(WidgetTester tester, MemoryHistory history)>{
       'the arrow': (tester, _) => tester.does(button(RegExp('^Voltar'))),
