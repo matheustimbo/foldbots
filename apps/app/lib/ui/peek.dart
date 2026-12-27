@@ -1,8 +1,7 @@
 import 'package:flutter/widgets.dart';
 
-import '../shell/swipe_back.dart';
-
-/// A page that may be only looked at: the one below another that a finger drags. The owner did not go to it, and may not.
+/// A page that may be only looked at: the one below another that a finger drags, and one that is on its way out. The owner
+/// did not go to the first, and may not; and they left the other.
 class Peek extends StatefulWidget {
   const Peek({required this.isPeeked, required this.child, super.key});
   final bool isPeeked;
@@ -12,7 +11,6 @@ class Peek extends StatefulWidget {
   static bool on(BuildContext context) => _of(context) != null;
 
   static _PeekState? _of(BuildContext context) {
-    if (!SwipeBack.isHere) return null;
     final peek = context.findAncestorStateOfType<_PeekState>();
     return peek != null && peek.widget.isPeeked ? peek : null;
   }

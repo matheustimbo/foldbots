@@ -51,8 +51,11 @@ final class Heading extends Block {
 }
 
 final class CodeBlock extends Block {
-  const CodeBlock(this.text);
+  const CodeBlock(this.text, {this.isPatch = false});
   final String text;
+
+  /// The bot says that its lines are what went and what came.
+  final bool isPatch;
 }
 
 final class Quote extends Block {
@@ -310,9 +313,10 @@ String? _headingOf(String line) => _heading.firstMatch(line)?[1];
 bool _isQuote(String line) => _quote.hasMatch(line);
 
 /// `said`: what follows the mark, when it is more than the name of a language.
-typedef _Fence = ({String mark, int indent, String said});
+typedef _Fence = ({String mark, int indent, String said, bool isPatch});
 
 final _fence = RegExp(r'^( {0,3})(`{3,}|~{3,})(.*)$', dotAll: true);
+const _patches = {'diff', 'patch'};
 final _language = RegExp(r'^[\w+#.-]{0,20}$');
 
 _Fence? _fenceOf(String line) {
@@ -321,7 +325,12 @@ _Fence? _fenceOf(String line) {
   final (mark, rest) = (found[2]!, found[3]!);
   if (mark.startsWith('`') && rest.contains('`')) return null;
   final said = rest.trim();
-  return (mark: mark, indent: found[1]!.length, said: _language.hasMatch(said) ? '' : said);
+  return (
+    mark: mark,
+    indent: found[1]!.length,
+    said: _language.hasMatch(said) ? '' : said,
+    isPatch: _patches.contains(said.toLowerCase()),
+  );
 }
 
 bool _closes(String line, _Fence fence) {
@@ -376,7 +385,7 @@ List<Block> _readBlocks(List<String> lines, int depth, bool open, [List<int>? st
     end++;
   }
   final inside = [for (final line in lines.getRange(at + 1, end)) _outdent(line, fence.indent)];
-  return (CodeBlock([if (fence.said.isNotEmpty) fence.said, ...inside].join('\n')), end + 1);
+  return (CodeBlock([if (fence.said.isNotEmpty) fence.said, ...inside].join('\n'), isPatch: fence.isPatch), end + 1);
 }
 
 (Block, int)? _readLine(List<String> lines, int at, bool open) {

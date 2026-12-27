@@ -255,4 +255,13 @@ describe("each kind of block", () => {
   it("counts as the bot counted", () => {
     expect([...show("3. a\n7. b").querySelectorAll("li")].map((li) => li.value)).toEqual([3, 7]);
   });
+  it("renders a unified diff as a collapsible patch while preserving every line verbatim", () => {
+    const root = show("```diff\n--- a/src/api.ts\n+++ b/src/api.ts\n@@ -1,2 +1,2 @@\n-const limit = 0;\n+const limit = 20;\n```");
+    const patch = root.querySelector("details.patch");
+    expect(patch?.hasAttribute("open")).toBe(true);
+    expect(patch?.querySelector("summary")?.textContent).toContain("src/api.ts");
+    expect(patch?.querySelector(".remove")?.textContent).toBe("-const limit = 0;");
+    expect(patch?.querySelector(".add")?.textContent).toBe("+const limit = 20;");
+    expect(patch?.textContent).toContain("--- a/src/api.ts");
+  });
 });

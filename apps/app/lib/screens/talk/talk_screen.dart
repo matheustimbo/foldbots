@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
@@ -6,27 +8,34 @@ import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
 import '../../shell/notices.dart';
+import '../../shell/swipe_back.dart';
 import '../../store/channels.dart';
 import '../../store/memory.dart';
 import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/avatar.dart';
+import '../../ui/carry.dart';
 import '../../ui/icon.dart';
 import '../../ui/peek.dart';
 import '../../ui/press.dart';
+import '../../ui/round_button.dart';
 import '../../ui/said.dart';
 import '../../ui/toast.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
 import '../edit_bot/bot_stands.dart';
+import '../table.dart';
+import 'boxes.dart';
 import 'composer.dart';
 import 'facts.dart';
 import 'log.dart';
 import 'memory.dart';
 import 'open_talk.dart' hide Held;
+import 'talk_frame.dart';
 import 'talk_header.dart';
 import 'talk_log.dart';
+import 'talk_motion.dart';
 
 /// A conversation: `Conversation.tsx`. Its messages as one scroll, the letters that wait at the end, and the field. A
 /// bot's own conversation shows it at the top only, and wears its colours. A channel shows who says each line.
@@ -38,38 +47,62 @@ class TalkScreen extends StatefulWidget {
   State<TalkScreen> createState() => _TalkScreenState();
 }
 
-class _TalkScreenState extends State<TalkScreen> {
+class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, WidgetsBindingObserver {
   late final OpenTalk _talk;
-  final _pencil = FocusNode(debugLabel: 'the pencil of a conversation');
+  late final _motion = TalkMotion(this);
+  final _actions = FocusNode(debugLabel: 'the actions of a conversation');
   final _composer = GlobalKey<ComposerState>();
   bool _isOpen = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // Now it stands beside the conversation.
+    if (context.shellWidth == ShellWidth.three && _isProfileOpen) {
+      _swipe?.reset();
+      _isProfileOpen = _talk.isBehind = false;
+      _profileIsThere();
+    }
     if (_isOpen) return;
     _isOpen = true;
+    WidgetsBinding.instance.addObserver(this);
     _talk = OpenTalk(
       shown: ClientScope.of(context),
       channelId: widget.channelId,
       memory: PageMemory.of(context).one(TalkMemory.new),
       toaster: Toaster.of(context),
+      motion: _motion,
     );
+    final memory = _talk.memory;
+    if (memory.profile == widget.channelId &&
+        RouterScope.of(context).last is EditBotRoute &&
+        context.shellWidth != ShellWidth.three) {
+      _isProfileOpen = _talk.isBehind = true;
+      _profileIsThere();
+    }
+    memory.profile = null;
     // Opening a conversation moves the focus to its title, so that who uses the keyboard or a screen reader lands in it.
     // Who comes back from the page that edits its bot lands where they left.
+    if (!_isProfileOpen) _motion.enter();
     onceHere(() {
       _talk.come();
       final edited = RouterScope.of(context).last is EditBotRoute;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) (edited && _pencil.context != null ? _pencil : _talk.title).requestFocus();
+        if (mounted && !_isProfileOpen) (edited && _actions.context != null ? _actions : _talk.title).requestFocus();
       });
     });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _swipe?.dispose();
+    _shows.dispose();
+    _arrives.dispose();
+    _isHidden.dispose();
     _talk.dispose();
-    _pencil.dispose();
+    _motion.dispose();
+    _actions.dispose();
     super.dispose();
   }
 
@@ -96,6 +129,96 @@ class _TalkScreenState extends State<TalkScreen> {
     return KeyEventResult.handled;
   }
 
+  // The profile, where there is no room for it beside the conversation. It is open or not at once, and only comes and goes
+  // to the eye.
+
+  static const _profileTag = Object();
+  late final SwipeBack? _swipe = SwipeBack.isHere
+      ? SwipeBack(
+          this,
+          mayBegin: _maySwipeProfile,
+          onBegin: _beginProfileSwipe,
+          onBack: _finishProfileSwipe,
+          onStays: _stayProfileSwipe,
+        )
+      : null;
+  late final _shows = AnimationController(vsync: this, duration: Motion.profile)..addStatusListener(_showed);
+  late final _arrives = AnimationController(vsync: this, duration: _arrival);
+  final _isHidden = ValueNotifier(false);
+  bool _isProfileOpen = false;
+
+  /// Until the last of its groups is there.
+  static final _arrival = Motion.rise + const Duration(milliseconds: 240);
+
+  bool _maySwipeProfile() =>
+      mounted &&
+      _isProfileOpen &&
+      _shows.isCompleted &&
+      context.shellWidth != ShellWidth.three &&
+      RouterScope.of(context).isTopOpen(_profileTag);
+
+  bool _beginProfileSwipe() {
+    if (!_isProfileOpen) return false;
+    _isHidden.value = false;
+    return true;
+  }
+
+  bool _finishProfileSwipe() {
+    _closeProfile(dragged: true);
+    return true;
+  }
+
+  void _stayProfileSwipe() {
+    if (_isProfileOpen && _shows.isCompleted) _isHidden.value = true;
+  }
+
+  void _showed(AnimationStatus status) {
+    _isHidden.value = status.isCompleted;
+    if (status.isDismissed && mounted) setState(() {});
+  }
+
+  void _openProfile() {
+    if (_isProfileOpen) return;
+    _swipe?.reset();
+    _carryTo(FacePlace.profile, Motion.carryProfile);
+    setState(() => _isProfileOpen = _talk.isBehind = true);
+    if (Motion.isReduced(context)) return _profileIsThere();
+    unawaited(_shows.forward());
+    unawaited(_arrives.forward(from: 0));
+  }
+
+  void _profileIsThere() {
+    _arrives.value = 1;
+    _shows.value = _isProfileOpen ? 1 : 0;
+  }
+
+  void _closeProfile({bool dragged = false}) {
+    if (!_isProfileOpen) return;
+    _swipe?.reset();
+    if (!dragged) _carryTo(FacePlace.head, Motion.carryProfileBack);
+    setState(() => _isProfileOpen = _talk.isBehind = false);
+    _isHidden.value = false;
+    dragged || Motion.isReduced(context) ? _profileIsThere() : unawaited(_shows.reverse());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _talk.title.requestFocus();
+    });
+  }
+
+  void _carryTo(FacePlace place, Duration time) {
+    final bot = botOf(_talk.state, widget.channelId);
+    final layer = CarryLayer.maybeOf(context);
+    if (bot == null || layer == null) return;
+    final id = bot.botId.value;
+    final from = layer.rectOf(id, [place == FacePlace.head ? FacePlace.profile : FacePlace.head]);
+    layer.carry(id, from: from, places: [place], time: time);
+  }
+
+  @override
+  void didChangeAccessibilityFeatures() => whenReduced(() {
+    _profileIsThere();
+    _motion.stop();
+  });
+
   @override
   Widget build(BuildContext context) => Select(
     (state) => switch (talkIn(state, widget.channelId)) {
@@ -109,8 +232,65 @@ class _TalkScreenState extends State<TalkScreen> {
         ? const SizedBox.shrink()
         : TalkGround(
             paint: open.paint,
-            child: Builder(builder: (context) => _look(context, open.name)),
+            child: Builder(builder: (context) => _withProfile(context, _look(context, open.name))),
           ),
+  );
+
+  Widget _withProfile(BuildContext context, Widget talk) {
+    final isOpen = _isProfileOpen;
+    final swipe = _swipe;
+    final under = Behind(
+      isBehind: isOpen,
+      isHidden: _isHidden,
+      child: ExcludeFocus(
+        excluding: isOpen,
+        child: ExcludeSemantics(
+          excluding: isOpen,
+          child: IgnorePointer(
+            ignoring: isOpen,
+            child: Stack(fit: StackFit.expand, children: [talk, ReceiptLayer(_motion)]),
+          ),
+        ),
+      ),
+    );
+    final over = isOpen || _shows.value > 0
+        ? IgnorePointer(
+            ignoring: !isOpen,
+            child: ExcludeFocus(
+              excluding: !isOpen,
+              child: ExcludeSemantics(
+                excluding: !isOpen,
+                child: FadeTransition(
+                  opacity: _shows,
+                  child: _closesProfile(
+                    isOpen: isOpen,
+                    child: profileOf(widget.channelId, onClose: _closeProfile, arrives: _arrives),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : null;
+    final stack = Stack(
+      fit: StackFit.expand,
+      children: [
+        swipe == null ? under : swipe.layer(isBelow: true, child: under),
+        if (over != null) swipe == null ? over : swipe.layer(isBelow: false, child: over),
+      ],
+    );
+    return TalkMotionScope(
+      motion: _motion,
+      child: swipe == null ? stack : swipe.around(reduced: Motion.isReduced(context), child: stack),
+    );
+  }
+
+  /// On its way out, it is closed already.
+  Widget _closesProfile({required bool isOpen, required Widget child}) => Stack(
+    fit: StackFit.expand,
+    children: [
+      child,
+      if (isOpen) Closes(onClose: _closeProfile, tag: _profileTag, child: const SizedBox.shrink()),
+    ],
   );
 
   Widget _look(BuildContext context, String name) {
@@ -135,16 +315,18 @@ class _TalkScreenState extends State<TalkScreen> {
           ),
           child: DefaultTextStyle.merge(
             style: TextStyle(color: color.text),
-            child: Column(
+            child: TalkFrame(
               key: _talk.box,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TalkHeader(talk: _talk, pencil: _pencil),
+              head: TalkHeader(
+                talk: _talk,
+                actions: _actions,
+                onProfile: context.shellWidth == ShellWidth.three ? null : _openProfile,
                 // Beside the list, the list has it.
-                if (!beside) NoticesStrip(onLast: _talk.title.requestFocus),
-                Expanded(child: TalkLogView(talk: _talk)),
-                _Writing(talk: _talk, composer: _composer),
-              ],
+                strip: beside ? null : NoticesStrip(onLast: _talk.title.requestFocus),
+              ),
+              log: TalkLogView(talk: _talk),
+              foot: _Writing(talk: _talk, composer: _composer),
+              jump: _Jump(_talk),
             ),
           ),
         ),
@@ -152,6 +334,9 @@ class _TalkScreenState extends State<TalkScreen> {
     );
   }
 }
+
+/// Between the field and the edges of the page.
+const _aside = 13.0;
 
 /// Under the log: what arrived out of sight, why a text waits, and the field.
 class _Writing extends StatelessWidget {
@@ -168,15 +353,16 @@ class _Writing extends StatelessWidget {
   Widget build(BuildContext context) {
     final short = isShort(context);
     final gap = short ? 4.0 : 8.0;
-    final under = short ? 4.0 : (context.shellWidth.beside ? 14.0 : 10.0);
+    final under = short ? 4.0 : _aside;
     final below = MediaQuery.paddingOf(context).bottom;
     return Padding(
-      padding: EdgeInsets.fromLTRB(16, 0, 16, under + below),
+      padding: EdgeInsets.fromLTRB(_aside, 0, _aside, under + below),
       child: Center(
         heightFactor: 1,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 668),
+          constraints: const BoxConstraints(maxWidth: Sizes.composer),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               ValueListenableBuilder(
@@ -210,6 +396,31 @@ class _Writing extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Back to the end of the conversation, from far. What arrived has a button of its own, which goes there too.
+class _Jump extends StatelessWidget {
+  const _Jump(this.talk);
+  final OpenTalk talk;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([talk.log.isAway, talk.log.news]),
+    builder: (context, _) => talk.log.isAway.value && talk.log.news.value == null
+        ? Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: RoundButton(
+              Pic.chevronDown,
+              label: t.conversation.toEnd,
+              onPress: () {
+                talk.log.toEnd();
+                // The button goes.
+                talk.logFocus.requestFocus();
+              },
+            ),
+          )
+        : const SizedBox.shrink(),
+  );
 }
 
 /// What arrived below. It stands under the log and not over it: it must hide nothing of a request.

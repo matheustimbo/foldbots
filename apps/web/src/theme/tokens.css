@@ -14,20 +14,23 @@
   --fb-sign-stopped: #EB8080;
   --fb-sign-finished: #86CFA0;
   --fb-sign-ink: #18171A;
-  --fb-font-sans: "Figtree", system-ui, sans-serif;
-  --fb-font-letter: "Bricolage Grotesque", "Figtree", system-ui, sans-serif;
+  --fb-sign-fold-from: #5683A2;
+  --fb-sign-fold-to: #CCDEF6;
+  --fb-sign-removed: #D4495014;
+  --fb-sign-added: #46C59514;
+  --fb-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --fb-font-mono: "Geist Mono", "Geist Mono Variable", ui-monospace, monospace;
   --fb-size-top-bar: 56px;
   --fb-size-top-bar-wide: 64px;
   --fb-size-touch: 44px;
-  --fb-size-group-head: 40px;
-  --fb-size-group-head-margin: 22px;
-  --fb-size-sheet-margin: 10px;
-  --fb-size-sheet-radius: 14px;
-  --fb-size-row: 58px;
-  --fb-size-row-bot: 42px;
-  --fb-size-row-face: 46px;
-  --fb-size-row-text-start: 67px;
+  --fb-size-group-head: 44px;
+  --fb-size-group-head-margin: 15px;
+  --fb-size-sheet-margin: 15px;
+  --fb-size-sheet-radius: 18px;
+  --fb-size-row: 64px;
+  --fb-size-row-bot: 39px;
+  --fb-size-row-face: 39px;
+  --fb-size-row-text-start: 55px;
   --fb-size-menu: 64px;
   --fb-size-menu-icon: 28px;
   --fb-size-menu-side: 92px;
@@ -39,496 +42,722 @@
   --fb-size-new-height: 44px;
   --fb-size-new-width-top: 46px;
   --fb-size-new-height-top: 42px;
-  --fb-size-list: 368px;
+  --fb-size-list: 390px;
   --fb-size-panel: 300px;
   --fb-size-talk-top: 66px;
   --fb-size-talk-top-wide: 64px;
-  --fb-size-talk-bot: 40px;
-  --fb-size-column: 660px;
-  --fb-size-column-margin: 16px;
-  --fb-size-talk-gap: 12px;
-  --fb-size-balloon-radius: 18px;
-  --fb-size-balloon-corner: 4px;
-  --fb-size-balloon-max: 460px;
-  --fb-size-own-max: 440px;
-  --fb-size-letter-max: 490px;
-  --fb-size-letter-radius: 16px;
+  --fb-size-talk-bot: 43px;
+  --fb-size-column: 710px;
+  --fb-size-column-margin: 15px;
+  --fb-size-talk-gap: 14px;
+  --fb-size-balloon-radius: 20px;
+  --fb-size-balloon-corner: 5px;
+  --fb-size-balloon-max: 710px;
+  --fb-size-own-max: 710px;
+  --fb-size-letter-max: 710px;
+  --fb-size-letter-radius: 17px;
   --fb-size-letter-corner: 5px;
-  --fb-size-letter-fold: 20px;
-  --fb-size-answer: 46px;
-  --fb-size-answer-radius: 12px;
+  --fb-size-letter-fold: 17px;
+  --fb-size-answer: 44px;
+  --fb-size-answer-radius: 14px;
   --fb-size-answer-gap: 8px;
-  --fb-size-field: 54px;
-  --fb-size-field-radius: 27px;
-  --fb-size-send: 44px;
+  --fb-size-field: 50px;
+  --fb-size-field-radius: 26px;
+  --fb-size-send: 36px;
   --fb-size-channel-bot: 36px;
   --fb-size-channel-column: 46px;
-  --fb-size-panel-bot: 76px;
-  --fb-size-panel-row: 50px;
+  --fb-size-panel-bot: 80px;
+  --fb-size-panel-row: 54px;
   --fb-size-standing: 42px;
   --fb-size-standing-wide: 52px;
   --fb-size-border: 1px;
+  --fb-size-list-least: 305px;
+  --fb-size-head-top: 12px;
+  --fb-size-head-side: 14px;
+  --fb-size-list-top: 76px;
+  --fb-size-list-foot: 94px;
+  --fb-size-row-radius: 16px;
+  --fb-size-favorite: 55px;
+  --fb-size-unread-dot: 6px;
+  --fb-size-talk-start: 94px;
+  --fb-size-talk-start-wide: 110px;
+  --fb-size-column-margin-wide: 30px;
+  --fb-size-composer: 730px;
+  --fb-size-tag-radius: 22px;
+  --fb-size-patch-radius: 15px;
+  --fb-size-sheet-corner: 26px;
+  --fb-size-popover-radius: 21px;
+  --fb-size-drawer: 330px;
+  --fb-size-form: 514px;
+  --fb-size-form-start: 79px;
+  --fb-size-form-start-wide: 94px;
+  --fb-size-form-side: 18px;
+  --fb-size-form-side-wide: 32px;
+  --fb-size-form-foot: 105px;
+  --fb-size-form-face: 78px;
+  --fb-size-face-face: 94px;
+  --fb-size-entry: 57px;
+  --fb-size-option: 59px;
+  --fb-size-action: 49px;
+  --fb-size-action-width: 164px;
+  --fb-size-action-radius: 28px;
+  --fb-size-choice-radius: 20px;
 }
 
 :root,
 [data-theme="dark"] {
   color-scheme: only dark;
-  --fb-color-list-background: #17151B;
-  --fb-color-sheet: #25212D;
-  --fb-color-divider: #3B3547;
-  --fb-color-top: #F3EFE6;
-  --fb-color-top-text: #18171A;
-  --fb-color-top-border: #F3EFE6;
-  --fb-color-menu-bottom: #F3EFE6;
-  --fb-color-menu-side: #F3EFE6;
-  --fb-color-menu-border: #F3EFE6;
-  --fb-color-place: #55505C;
-  --fb-color-place-mark-bottom: #DED5C3;
-  --fb-color-place-mark-side: #DED5C3;
-  --fb-color-empty-side: #211E28;
-  --fb-color-text: #ECEAE6;
-  --fb-color-hint-strong: #D2CDD8;
-  --fb-color-hint: #BDB9C1;
-  --fb-color-faint: #A5A1AB;
-  --fb-color-faint-selected: #C2BEC8;
-  --fb-color-hover: #2F2A39;
-  --fb-color-border: #322D3E;
-  --fb-color-new-background: #18171A;
-  --fb-color-new-sign: #F3EFE6;
-  --fb-color-count-background: #BDE384;
-  --fb-color-count-text: #18171A;
-  --fb-color-question: #BDE384;
-  --fb-color-stopped: #EB8080;
-  --fb-color-stopped-talk: #F09A94;
-  --fb-color-finished: #86CFA0;
-  --fb-color-working: #8EC5F0;
-  --fb-color-ring-track: #4F4A5C;
-  --fb-color-focus: #BDE384;
-  --fb-color-focus-top: #18171A;
-  --fb-color-line: #7D7789;
-  --fb-color-plate: #3F394C;
-  --fb-color-veil: #0C0B0FB3;
-  --fb-color-remove-button: #3F394C;
-  --fb-color-toast: #F3EFE6;
-  --fb-color-toast-text: #18171A;
+  --fb-color-list-background: #101012;
+  --fb-color-sheet: #1E1E20;
+  --fb-color-wash: #FFFFFF0B;
+  --fb-color-edge: #D2E4FF1B;
+  --fb-color-glass: #2A2A2ACC;
+  --fb-color-brand: #EEEEFA;
+  --fb-color-brand-text: #141416;
+  --fb-color-divider: #D2E4FF1B;
+  --fb-color-top: #101012;
+  --fb-color-top-text: #F2F5FA;
+  --fb-color-top-border: #101012;
+  --fb-color-menu-bottom: #101012;
+  --fb-color-menu-side: #101012;
+  --fb-color-menu-border: #D2E4FF1B;
+  --fb-color-place: #AFAFB8;
+  --fb-color-place-mark-bottom: #1E1E20;
+  --fb-color-place-mark-side: #1E1E20;
+  --fb-color-empty-side: #141416;
+  --fb-color-text: #F2F5FA;
+  --fb-color-hint-strong: #F2F5FA;
+  --fb-color-hint: #AFAFB8;
+  --fb-color-faint: #8595AA;
+  --fb-color-faint-selected: #AFAFB8;
+  --fb-color-hover: #28282A;
+  --fb-color-border: #D2E4FF1B;
+  --fb-color-new-background: #EEEEFA;
+  --fb-color-new-sign: #141416;
+  --fb-color-count-background: #1E1E20;
+  --fb-color-count-text: #EEEEFA;
+  --fb-color-question: #EEEEFA;
+  --fb-color-stopped: #FFB3B2;
+  --fb-color-stopped-talk: #FFB3B2;
+  --fb-color-finished: #97DABF;
+  --fb-color-working: #EEEEFA;
+  --fb-color-ring-track: #313133;
+  --fb-color-focus: #EEEEFA;
+  --fb-color-focus-top: #EEEEFA;
+  --fb-color-line: #82828D;
+  --fb-color-plate: #313133;
+  --fb-color-veil: #00000055;
+  --fb-color-remove-button: #313133;
+  --fb-color-toast: #F2F5FA;
+  --fb-color-toast-text: #141416;
 }
 
-:root [data-bot="iris"] {
-  --fb-row-selected: #373146;
-  --fb-row-speaker: #B19CED;
-}
-
-:root [data-bot="peach"] {
-  --fb-row-selected: #352B32;
-  --fb-row-speaker: #EE9A6E;
-}
-
-:root [data-bot="mint"] {
-  --fb-row-selected: #2D363E;
-  --fb-row-speaker: #65C5B3;
-}
-
-:root [data-bot="sky"] {
-  --fb-row-selected: #303546;
-  --fb-row-speaker: #7AB8EC;
-}
-
-:root [data-bot="leaf"] {
-  --fb-row-selected: #333638;
-  --fb-row-speaker: #92C481;
-}
-
-:root [data-bot="sun"] {
-  --fb-row-selected: #352E31;
-  --fb-row-speaker: #EDC762;
-}
-
-:root [data-bot="pitanga"] {
-  --fb-row-selected: #3F2F3D;
-  --fb-row-speaker: #EA89A6;
-}
-
-:root [data-bot="sand"] {
-  --fb-row-selected: #3E383F;
-  --fb-row-speaker: #E2D5BA;
-}
-
-:root [data-bot="grape"] {
-  --fb-row-selected: #353340;
-  --fb-row-speaker: #9FABBF;
-}
-
-:root [data-bot="ice"] {
-  --fb-row-selected: #373944;
-  --fb-row-speaker: #ADDADF;
-}
-
+:root [data-bot="iris"],
+:root [data-bot="peach"],
+:root [data-bot="mint"],
+:root [data-bot="sky"],
+:root [data-bot="leaf"],
+:root [data-bot="sun"],
+:root [data-bot="pitanga"],
+:root [data-bot="sand"],
+:root [data-bot="grape"],
+:root [data-bot="ice"],
 :root [data-bot="channel"] {
-  --fb-row-selected: #3A3447;
+  --fb-row-selected: #1E1E20;
+  --fb-row-speaker: #F2F5FA;
 }
 
 :root [data-talk="iris"] {
-  --fb-talk-top: #25212E;
-  --fb-talk-background: #1F1C26;
-  --fb-talk-balloon: #332D40;
-  --fb-talk-own: #B19CED;
-  --fb-talk-own-text: #18171A;
-  --fb-talk-answer: #453E5A;
-  --fb-talk-answer-text: #D4C9F5;
-  --fb-talk-strong: #B19CED;
-  --fb-talk-strong-text: #18171A;
-  --fb-talk-fold: #645984;
-  --fb-talk-letter-title: #D4C9F5;
-  --fb-talk-border: #544C6A;
-  --fb-talk-support: #BBB3CA;
-  --fb-talk-dates: #ACA5BC;
-  --fb-talk-panel: #201D28;
+  --fb-talk-top: #141416;
+  --fb-talk-background: #141416;
+  --fb-talk-balloon: #1E1E20;
+  --fb-talk-own: #353538;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #B19CED;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #B19CED;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #313133;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #EEEEFA;
+  --fb-talk-strong-text: #141416;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #AFAFB8;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #AFAFB8;
+  --fb-talk-dates: #AFAFB8;
+  --fb-talk-panel: #141416;
 }
 
 :root [data-talk="peach"] {
-  --fb-talk-top: #231C20;
-  --fb-talk-background: #1E191E;
-  --fb-talk-balloon: #312931;
-  --fb-talk-own: #EE9A6E;
-  --fb-talk-own-text: #18171A;
-  --fb-talk-answer: #3F2E2A;
-  --fb-talk-answer-text: #F6C7AF;
-  --fb-talk-strong: #EE9A6E;
-  --fb-talk-strong-text: #18171A;
-  --fb-talk-fold: #835845;
-  --fb-talk-letter-title: #F6C7AF;
-  --fb-talk-border: #53434B;
-  --fb-talk-support: #C7B3B0;
-  --fb-talk-dates: #B8A4A3;
-  --fb-talk-panel: #1F1A1E;
+  --fb-talk-top: #141416;
+  --fb-talk-background: #141416;
+  --fb-talk-balloon: #1E1E20;
+  --fb-talk-own: #353538;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #EE9A6E;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #EE9A6E;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #313133;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #EEEEFA;
+  --fb-talk-strong-text: #141416;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #AFAFB8;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #AFAFB8;
+  --fb-talk-dates: #AFAFB8;
+  --fb-talk-panel: #141416;
 }
 
 :root [data-talk="mint"] {
-  --fb-talk-top: #1E2529;
-  --fb-talk-background: #1B1E23;
-  --fb-talk-balloon: #2B313A;
-  --fb-talk-own: #65C5B3;
-  --fb-talk-own-text: #18171A;
-  --fb-talk-answer: #2E4A49;
-  --fb-talk-answer-text: #AADFD5;
-  --fb-talk-strong: #65C5B3;
-  --fb-talk-strong-text: #18171A;
-  --fb-talk-fold: #3E6D67;
-  --fb-talk-letter-title: #AADFD5;
-  --fb-talk-border: #43555D;
-  --fb-talk-support: #ABBBBE;
-  --fb-talk-dates: #9DADB1;
-  --fb-talk-panel: #1C2024;
+  --fb-talk-top: #141416;
+  --fb-talk-background: #141416;
+  --fb-talk-balloon: #1E1E20;
+  --fb-talk-own: #353538;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #65C5B3;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #65C5B3;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #313133;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #EEEEFA;
+  --fb-talk-strong-text: #141416;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #AFAFB8;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #AFAFB8;
+  --fb-talk-dates: #AFAFB8;
+  --fb-talk-panel: #141416;
 }
 
 :root [data-talk="sky"] {
-  --fb-talk-top: #20242E;
-  --fb-talk-background: #1C1D25;
-  --fb-talk-balloon: #2E3040;
-  --fb-talk-own: #7AB8EC;
-  --fb-talk-own-text: #18171A;
-  --fb-talk-answer: #35465A;
-  --fb-talk-answer-text: #B6D8F5;
-  --fb-talk-strong: #7AB8EC;
-  --fb-talk-strong-text: #18171A;
-  --fb-talk-fold: #496784;
-  --fb-talk-letter-title: #B6D8F5;
-  --fb-talk-border: #48526A;
-  --fb-talk-support: #B0B9CA;
-  --fb-talk-dates: #A1AABC;
-  --fb-talk-panel: #1D1F28;
+  --fb-talk-top: #141416;
+  --fb-talk-background: #141416;
+  --fb-talk-balloon: #1E1E20;
+  --fb-talk-own: #353538;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #7AB8EC;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #7AB8EC;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #313133;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #EEEEFA;
+  --fb-talk-strong-text: #141416;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #AFAFB8;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #AFAFB8;
+  --fb-talk-dates: #AFAFB8;
+  --fb-talk-panel: #141416;
 }
 
 :root [data-talk="leaf"] {
-  --fb-talk-top: #222524;
-  --fb-talk-background: #1D1E20;
-  --fb-talk-balloon: #303135;
-  --fb-talk-own: #92C481;
-  --fb-talk-own-text: #18171A;
-  --fb-talk-answer: #3C4A3A;
-  --fb-talk-answer-text: #C3DFBA;
-  --fb-talk-strong: #92C481;
-  --fb-talk-strong-text: #18171A;
-  --fb-talk-fold: #556D4E;
-  --fb-talk-letter-title: #C3DFBA;
-  --fb-talk-border: #4D5452;
-  --fb-talk-support: #B4BBB4;
-  --fb-talk-dates: #A6ADA7;
-  --fb-talk-panel: #1E2021;
+  --fb-talk-top: #141416;
+  --fb-talk-background: #141416;
+  --fb-talk-balloon: #1E1E20;
+  --fb-talk-own: #353538;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #92C481;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #92C481;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #313133;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #EEEEFA;
+  --fb-talk-strong-text: #141416;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #AFAFB8;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #AFAFB8;
+  --fb-talk-dates: #AFAFB8;
+  --fb-talk-panel: #141416;
 }
 
 :root [data-talk="sun"] {
-  --fb-talk-top: #231F1F;
-  --fb-talk-background: #1E1B1D;
-  --fb-talk-balloon: #312B30;
-  --fb-talk-own: #EDC762;
-  --fb-talk-own-text: #18171A;
-  --fb-talk-answer: #3F3628;
-  --fb-talk-answer-text: #F5E0A9;
-  --fb-talk-strong: #EDC762;
-  --fb-talk-strong-text: #18171A;
-  --fb-talk-fold: #826E3F;
-  --fb-talk-letter-title: #F5E0A9;
-  --fb-talk-border: #524949;
-  --fb-talk-support: #C7BCAE;
-  --fb-talk-dates: #B8ADA0;
-  --fb-talk-panel: #1F1C1E;
+  --fb-talk-top: #141416;
+  --fb-talk-background: #141416;
+  --fb-talk-balloon: #1E1E20;
+  --fb-talk-own: #353538;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #EDC762;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #EDC762;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #313133;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #EEEEFA;
+  --fb-talk-strong-text: #141416;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #AFAFB8;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #AFAFB8;
+  --fb-talk-dates: #AFAFB8;
+  --fb-talk-panel: #141416;
 }
 
 :root [data-talk="pitanga"] {
-  --fb-talk-top: #2A1F28;
-  --fb-talk-background: #221B22;
-  --fb-talk-balloon: #392B39;
-  --fb-talk-own: #EA89A6;
-  --fb-talk-own-text: #18171A;
-  --fb-talk-answer: #563845;
-  --fb-talk-answer-text: #F3BECE;
-  --fb-talk-strong: #EA89A6;
-  --fb-talk-strong-text: #18171A;
-  --fb-talk-fold: #814F61;
-  --fb-talk-letter-title: #F3BECE;
-  --fb-talk-border: #61475A;
-  --fb-talk-support: #C6AFBC;
-  --fb-talk-dates: #B8A1AE;
-  --fb-talk-panel: #241C23;
+  --fb-talk-top: #141416;
+  --fb-talk-background: #141416;
+  --fb-talk-balloon: #1E1E20;
+  --fb-talk-own: #353538;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #EA89A6;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #EA89A6;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #313133;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #EEEEFA;
+  --fb-talk-strong-text: #141416;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #AFAFB8;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #AFAFB8;
+  --fb-talk-dates: #AFAFB8;
+  --fb-talk-panel: #141416;
 }
 
 :root [data-talk="sand"] {
-  --fb-talk-top: #292629;
-  --fb-talk-background: #211F23;
-  --fb-talk-balloon: #38333B;
-  --fb-talk-own: #E2D5BA;
-  --fb-talk-own-text: #18171A;
-  --fb-talk-answer: #544F4B;
-  --fb-talk-answer-text: #EFE8D9;
-  --fb-talk-strong: #E2D5BA;
-  --fb-talk-strong-text: #18171A;
-  --fb-talk-fold: #7D756B;
-  --fb-talk-letter-title: #EFE8D9;
-  --fb-talk-border: #5F585F;
-  --fb-talk-support: #C4BFC0;
-  --fb-talk-dates: #B6B0B2;
-  --fb-talk-panel: #232125;
+  --fb-talk-top: #141416;
+  --fb-talk-background: #141416;
+  --fb-talk-balloon: #1E1E20;
+  --fb-talk-own: #353538;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #E2D5BA;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #E2D5BA;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #313133;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #EEEEFA;
+  --fb-talk-strong-text: #141416;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #AFAFB8;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #AFAFB8;
+  --fb-talk-dates: #AFAFB8;
+  --fb-talk-panel: #141416;
 }
 
 :root [data-talk="grape"] {
-  --fb-talk-top: #23232A;
-  --fb-talk-background: #1E1D23;
-  --fb-talk-balloon: #312F3C;
-  --fb-talk-own: #9FABBF;
-  --fb-talk-own-text: #18171A;
-  --fb-talk-answer: #40424C;
-  --fb-talk-answer-text: #CAD1DC;
-  --fb-talk-strong: #9FABBF;
-  --fb-talk-strong-text: #18171A;
-  --fb-talk-fold: #5B606D;
-  --fb-talk-letter-title: #CAD1DC;
-  --fb-talk-border: #504F60;
-  --fb-talk-support: #B7B6C1;
-  --fb-talk-dates: #A9A8B3;
-  --fb-talk-panel: #1F1E25;
+  --fb-talk-top: #141416;
+  --fb-talk-background: #141416;
+  --fb-talk-balloon: #1E1E20;
+  --fb-talk-own: #353538;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #9FABBF;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #9FABBF;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #313133;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #EEEEFA;
+  --fb-talk-strong-text: #141416;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #AFAFB8;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #AFAFB8;
+  --fb-talk-dates: #AFAFB8;
+  --fb-talk-panel: #141416;
 }
 
 :root [data-talk="ice"] {
-  --fb-talk-top: #25272D;
-  --fb-talk-background: #1F1F25;
-  --fb-talk-balloon: #33343F;
-  --fb-talk-own: #ADDADF;
-  --fb-talk-own-text: #18171A;
-  --fb-talk-answer: #445056;
-  --fb-talk-answer-text: #D2EBED;
-  --fb-talk-strong: #ADDADF;
-  --fb-talk-strong-text: #18171A;
-  --fb-talk-fold: #62787D;
-  --fb-talk-letter-title: #D2EBED;
-  --fb-talk-border: #535967;
-  --fb-talk-support: #BAC0C7;
-  --fb-talk-dates: #ABB1B9;
-  --fb-talk-panel: #202127;
+  --fb-talk-top: #141416;
+  --fb-talk-background: #141416;
+  --fb-talk-balloon: #1E1E20;
+  --fb-talk-own: #353538;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #ADDADF;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #ADDADF;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #313133;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #EEEEFA;
+  --fb-talk-strong-text: #141416;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #AFAFB8;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #AFAFB8;
+  --fb-talk-dates: #AFAFB8;
+  --fb-talk-panel: #141416;
 }
 
 :root [data-talk="channel"] {
-  --fb-talk-top: #211E28;
-  --fb-talk-background: #17151B;
-  --fb-talk-balloon: #2B2634;
-  --fb-talk-own: #E2DCCF;
-  --fb-talk-own-text: #18171A;
-  --fb-talk-answer: #3A3545;
-  --fb-talk-answer-text: #F3EFE6;
-  --fb-talk-strong: #F3EFE6;
-  --fb-talk-strong-text: #18171A;
-  --fb-talk-fold: #858381;
-  --fb-talk-letter-title: #F3EFE6;
-  --fb-talk-border: #4A4556;
-  --fb-talk-support: #C8C4C8;
-  --fb-talk-dates: #B9B5BB;
-  --fb-talk-panel: #1E1C21;
+  --fb-talk-top: #141416;
+  --fb-talk-background: #141416;
+  --fb-talk-balloon: #1E1E20;
+  --fb-talk-own: #353538;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #EEEEFA;
+  --fb-talk-send-text: #141416;
+  --fb-talk-action: #EEEEFA;
+  --fb-talk-action-text: #141416;
+  --fb-talk-answer: #313133;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #EEEEFA;
+  --fb-talk-strong-text: #141416;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #AFAFB8;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #AFAFB8;
+  --fb-talk-dates: #AFAFB8;
+  --fb-talk-panel: #141416;
 }
 
 [data-theme="blue"] {
   color-scheme: only dark;
-  --fb-color-list-background: #0F1521;
-  --fb-color-sheet: #1B2537;
-  --fb-color-divider: #33415B;
-  --fb-color-top: #161D2B;
-  --fb-color-top-text: #FFFDF3;
-  --fb-color-top-border: #323F54;
-  --fb-color-menu-bottom: #161D2B;
-  --fb-color-menu-side: #161D2B;
-  --fb-color-menu-border: #323F54;
-  --fb-color-place: #B6C3DB;
-  --fb-color-place-mark-bottom: #2A3C62;
-  --fb-color-place-mark-side: #2A3C62;
-  --fb-color-empty-side: #0F1521;
-  --fb-color-text: #FFFDF3;
-  --fb-color-hint-strong: #D3DDF0;
-  --fb-color-hint: #B6C3DB;
-  --fb-color-faint: #A3B1CB;
-  --fb-color-faint-selected: #C3CFE4;
-  --fb-color-hover: #24314A;
-  --fb-color-border: #323F54;
-  --fb-color-new-background: #A9C0FF;
-  --fb-color-new-sign: #162344;
-  --fb-color-count-background: #A9C0FF;
-  --fb-color-count-text: #162344;
-  --fb-color-question: #BDE384;
-  --fb-color-stopped: #F09A94;
-  --fb-color-stopped-talk: #F09A94;
-  --fb-color-finished: #86CFA0;
-  --fb-color-working: #A9C0FF;
-  --fb-color-ring-track: #48546A;
-  --fb-color-focus: #BDE384;
-  --fb-color-focus-top: #A9C0FF;
+  --fb-color-list-background: #0E1621;
+  --fb-color-sheet: #1A222D;
+  --fb-color-wash: #FFFFFF0B;
+  --fb-color-edge: #D2E4FF1B;
+  --fb-color-glass: #253143CC;
+  --fb-color-brand: #ABCCFF;
+  --fb-color-brand-text: #101824;
+  --fb-color-divider: #D2E4FF1B;
+  --fb-color-top: #0E1621;
+  --fb-color-top-text: #F2F5FA;
+  --fb-color-top-border: #0E1621;
+  --fb-color-menu-bottom: #0E1621;
+  --fb-color-menu-side: #0E1621;
+  --fb-color-menu-border: #D2E4FF1B;
+  --fb-color-place: #A4B0C2;
+  --fb-color-place-mark-bottom: #1A222D;
+  --fb-color-place-mark-side: #1A222D;
+  --fb-color-empty-side: #101824;
+  --fb-color-text: #F2F5FA;
+  --fb-color-hint-strong: #F2F5FA;
+  --fb-color-hint: #A4B0C2;
+  --fb-color-faint: #8595AA;
+  --fb-color-faint-selected: #A4B0C2;
+  --fb-color-hover: #242B36;
+  --fb-color-border: #D2E4FF1B;
+  --fb-color-new-background: #ABCCFF;
+  --fb-color-new-sign: #101824;
+  --fb-color-count-background: #1A222D;
+  --fb-color-count-text: #ABCCFF;
+  --fb-color-question: #ABCCFF;
+  --fb-color-stopped: #FFB3B2;
+  --fb-color-stopped-talk: #FFB3B2;
+  --fb-color-finished: #97DABF;
+  --fb-color-working: #ABCCFF;
+  --fb-color-ring-track: #2D343F;
+  --fb-color-focus: #ABCCFF;
+  --fb-color-focus-top: #ABCCFF;
   --fb-color-line: #7183A6;
-  --fb-color-plate: #2A3C62;
-  --fb-color-veil: #070B13B3;
-  --fb-color-remove-button: #2A3C62;
-  --fb-color-toast: #F3F6FF;
-  --fb-color-toast-text: #18171A;
+  --fb-color-plate: #2D343F;
+  --fb-color-veil: #00000055;
+  --fb-color-remove-button: #2D343F;
+  --fb-color-toast: #F2F5FA;
+  --fb-color-toast-text: #101824;
 }
 
-:root[data-theme="blue"] [data-bot="iris"] {
-  --fb-row-selected: #2F344F;
-  --fb-row-speaker: #B19CED;
-}
-
-:root[data-theme="blue"] [data-bot="peach"] {
-  --fb-row-selected: #2C2E3B;
-  --fb-row-speaker: #EE9A6E;
-}
-
-:root[data-theme="blue"] [data-bot="mint"] {
-  --fb-row-selected: #253A47;
-  --fb-row-speaker: #65C5B3;
-}
-
-:root[data-theme="blue"] [data-bot="sky"] {
-  --fb-row-selected: #27384F;
-  --fb-row-speaker: #7AB8EC;
-}
-
-:root[data-theme="blue"] [data-bot="leaf"] {
-  --fb-row-selected: #2A3A41;
-  --fb-row-speaker: #92C481;
-}
-
-:root[data-theme="blue"] [data-bot="sun"] {
-  --fb-row-selected: #2C323A;
-  --fb-row-speaker: #EDC762;
-}
-
-:root[data-theme="blue"] [data-bot="pitanga"] {
-  --fb-row-selected: #363245;
-  --fb-row-speaker: #EA89A6;
-}
-
-:root[data-theme="blue"] [data-bot="sand"] {
-  --fb-row-selected: #353C48;
-  --fb-row-speaker: #E2D5BA;
-}
-
-:root[data-theme="blue"] [data-bot="grape"] {
-  --fb-row-selected: #2C3649;
-  --fb-row-speaker: #9FABBF;
-}
-
-:root[data-theme="blue"] [data-bot="ice"] {
-  --fb-row-selected: #2E3D4D;
-  --fb-row-speaker: #ADDADF;
-}
-
+:root[data-theme="blue"] [data-bot="iris"],
+:root[data-theme="blue"] [data-bot="peach"],
+:root[data-theme="blue"] [data-bot="mint"],
+:root[data-theme="blue"] [data-bot="sky"],
+:root[data-theme="blue"] [data-bot="leaf"],
+:root[data-theme="blue"] [data-bot="sun"],
+:root[data-theme="blue"] [data-bot="pitanga"],
+:root[data-theme="blue"] [data-bot="sand"],
+:root[data-theme="blue"] [data-bot="grape"],
+:root[data-theme="blue"] [data-bot="ice"],
 :root[data-theme="blue"] [data-bot="channel"] {
-  --fb-row-selected: #2A3A5C;
+  --fb-row-selected: #1A222D;
+  --fb-row-speaker: #F2F5FA;
 }
 
-:root[data-theme="blue"] [data-talk="iris"],
-:root[data-theme="blue"] [data-talk="peach"],
-:root[data-theme="blue"] [data-talk="mint"],
-:root[data-theme="blue"] [data-talk="sky"],
-:root[data-theme="blue"] [data-talk="leaf"],
-:root[data-theme="blue"] [data-talk="sun"],
-:root[data-theme="blue"] [data-talk="pitanga"],
-:root[data-theme="blue"] [data-talk="sand"],
-:root[data-theme="blue"] [data-talk="grape"],
-:root[data-theme="blue"] [data-talk="ice"],
+:root[data-theme="blue"] [data-talk="iris"] {
+  --fb-talk-top: #101824;
+  --fb-talk-background: #101824;
+  --fb-talk-balloon: #1A222D;
+  --fb-talk-own: #263C59;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #B19CED;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #B19CED;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #2D343F;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #ABCCFF;
+  --fb-talk-strong-text: #101824;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #A4B0C2;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #A4B0C2;
+  --fb-talk-dates: #A4B0C2;
+  --fb-talk-panel: #101824;
+}
+
+:root[data-theme="blue"] [data-talk="peach"] {
+  --fb-talk-top: #101824;
+  --fb-talk-background: #101824;
+  --fb-talk-balloon: #1A222D;
+  --fb-talk-own: #263C59;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #EE9A6E;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #EE9A6E;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #2D343F;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #ABCCFF;
+  --fb-talk-strong-text: #101824;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #A4B0C2;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #A4B0C2;
+  --fb-talk-dates: #A4B0C2;
+  --fb-talk-panel: #101824;
+}
+
+:root[data-theme="blue"] [data-talk="mint"] {
+  --fb-talk-top: #101824;
+  --fb-talk-background: #101824;
+  --fb-talk-balloon: #1A222D;
+  --fb-talk-own: #263C59;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #65C5B3;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #65C5B3;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #2D343F;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #ABCCFF;
+  --fb-talk-strong-text: #101824;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #A4B0C2;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #A4B0C2;
+  --fb-talk-dates: #A4B0C2;
+  --fb-talk-panel: #101824;
+}
+
+:root[data-theme="blue"] [data-talk="sky"] {
+  --fb-talk-top: #101824;
+  --fb-talk-background: #101824;
+  --fb-talk-balloon: #1A222D;
+  --fb-talk-own: #263C59;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #7AB8EC;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #7AB8EC;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #2D343F;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #ABCCFF;
+  --fb-talk-strong-text: #101824;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #A4B0C2;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #A4B0C2;
+  --fb-talk-dates: #A4B0C2;
+  --fb-talk-panel: #101824;
+}
+
+:root[data-theme="blue"] [data-talk="leaf"] {
+  --fb-talk-top: #101824;
+  --fb-talk-background: #101824;
+  --fb-talk-balloon: #1A222D;
+  --fb-talk-own: #263C59;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #92C481;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #92C481;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #2D343F;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #ABCCFF;
+  --fb-talk-strong-text: #101824;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #A4B0C2;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #A4B0C2;
+  --fb-talk-dates: #A4B0C2;
+  --fb-talk-panel: #101824;
+}
+
+:root[data-theme="blue"] [data-talk="sun"] {
+  --fb-talk-top: #101824;
+  --fb-talk-background: #101824;
+  --fb-talk-balloon: #1A222D;
+  --fb-talk-own: #263C59;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #EDC762;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #EDC762;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #2D343F;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #ABCCFF;
+  --fb-talk-strong-text: #101824;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #A4B0C2;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #A4B0C2;
+  --fb-talk-dates: #A4B0C2;
+  --fb-talk-panel: #101824;
+}
+
+:root[data-theme="blue"] [data-talk="pitanga"] {
+  --fb-talk-top: #101824;
+  --fb-talk-background: #101824;
+  --fb-talk-balloon: #1A222D;
+  --fb-talk-own: #263C59;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #EA89A6;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #EA89A6;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #2D343F;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #ABCCFF;
+  --fb-talk-strong-text: #101824;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #A4B0C2;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #A4B0C2;
+  --fb-talk-dates: #A4B0C2;
+  --fb-talk-panel: #101824;
+}
+
+:root[data-theme="blue"] [data-talk="sand"] {
+  --fb-talk-top: #101824;
+  --fb-talk-background: #101824;
+  --fb-talk-balloon: #1A222D;
+  --fb-talk-own: #263C59;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #E2D5BA;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #E2D5BA;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #2D343F;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #ABCCFF;
+  --fb-talk-strong-text: #101824;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #A4B0C2;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #A4B0C2;
+  --fb-talk-dates: #A4B0C2;
+  --fb-talk-panel: #101824;
+}
+
+:root[data-theme="blue"] [data-talk="grape"] {
+  --fb-talk-top: #101824;
+  --fb-talk-background: #101824;
+  --fb-talk-balloon: #1A222D;
+  --fb-talk-own: #263C59;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #9FABBF;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #9FABBF;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #2D343F;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #ABCCFF;
+  --fb-talk-strong-text: #101824;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #A4B0C2;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #A4B0C2;
+  --fb-talk-dates: #A4B0C2;
+  --fb-talk-panel: #101824;
+}
+
+:root[data-theme="blue"] [data-talk="ice"] {
+  --fb-talk-top: #101824;
+  --fb-talk-background: #101824;
+  --fb-talk-balloon: #1A222D;
+  --fb-talk-own: #263C59;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #ADDADF;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #ADDADF;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #2D343F;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #ABCCFF;
+  --fb-talk-strong-text: #101824;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #A4B0C2;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #A4B0C2;
+  --fb-talk-dates: #A4B0C2;
+  --fb-talk-panel: #101824;
+}
+
 :root[data-theme="blue"] [data-talk="channel"] {
-  --fb-talk-top: #161D2B;
-  --fb-talk-background: #0F1521;
-  --fb-talk-balloon: #202B3E;
-  --fb-talk-own: #A9C0FF;
-  --fb-talk-own-text: #162344;
-  --fb-talk-answer: #2A3C62;
-  --fb-talk-answer-text: #C6D5FF;
-  --fb-talk-strong: #A9C0FF;
-  --fb-talk-strong-text: #162344;
-  --fb-talk-fold: #455988;
-  --fb-talk-letter-title: #C6D5FF;
-  --fb-talk-border: #48546A;
-  --fb-talk-support: #B6C3DB;
-  --fb-talk-dates: #A3B1CB;
-  --fb-talk-panel: #161D2B;
+  --fb-talk-top: #101824;
+  --fb-talk-background: #101824;
+  --fb-talk-balloon: #1A222D;
+  --fb-talk-own: #263C59;
+  --fb-talk-own-text: #F2F5FA;
+  --fb-talk-send: #ABCCFF;
+  --fb-talk-send-text: #101824;
+  --fb-talk-action: #ABCCFF;
+  --fb-talk-action-text: #101824;
+  --fb-talk-answer: #2D343F;
+  --fb-talk-answer-text: #F2F5FA;
+  --fb-talk-strong: #ABCCFF;
+  --fb-talk-strong-text: #101824;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #A4B0C2;
+  --fb-talk-border: #D2E4FF1B;
+  --fb-talk-support: #A4B0C2;
+  --fb-talk-dates: #A4B0C2;
+  --fb-talk-panel: #101824;
 }
 
 [data-theme="light"] {
   color-scheme: only light;
-  --fb-color-list-background: #EAEBEE;
-  --fb-color-sheet: #FFFFFF;
-  --fb-color-divider: #DDE0E5;
-  --fb-color-top: #EAEBEE;
-  --fb-color-top-text: #1B1C20;
-  --fb-color-top-border: #EAEBEE;
-  --fb-color-menu-bottom: #FFFFFF;
-  --fb-color-menu-side: #EAEBEE;
-  --fb-color-menu-border: #D6D8DD;
-  --fb-color-place: #50545D;
-  --fb-color-place-mark-bottom: #E1E4E9;
-  --fb-color-place-mark-side: #FFFFFF;
-  --fb-color-empty-side: #EAEBEE;
-  --fb-color-text: #1B1C20;
-  --fb-color-hint-strong: #43464E;
-  --fb-color-hint: #50545D;
-  --fb-color-faint: #5F636D;
-  --fb-color-faint-selected: #5F636D;
-  --fb-color-hover: #F1F2F4;
-  --fb-color-border: #D6D8DD;
-  --fb-color-new-background: #1B1C20;
-  --fb-color-new-sign: #FFFFFF;
-  --fb-color-count-background: #1B1C20;
-  --fb-color-count-text: #FFFFFF;
-  --fb-color-question: #3C6611;
-  --fb-color-stopped: #B2322B;
-  --fb-color-stopped-talk: #B2322B;
-  --fb-color-finished: #565A63;
-  --fb-color-working: #3F4550;
-  --fb-color-ring-track: #D3D6DC;
-  --fb-color-focus: #3C6611;
-  --fb-color-focus-top: #3C6611;
-  --fb-color-line: #868B96;
-  --fb-color-plate: #E6E8EC;
-  --fb-color-veil: #1B1C2066;
-  --fb-color-remove-button: #DFE2E8;
-  --fb-color-toast: #1B1C20;
-  --fb-color-toast-text: #FFFFFF;
+  --fb-color-list-background: #F0F3F7;
+  --fb-color-sheet: #EFF1F4;
+  --fb-color-wash: #17253D0B;
+  --fb-color-edge: #23374920;
+  --fb-color-glass: #FFFFFFC9;
+  --fb-color-brand: #224E90;
+  --fb-color-brand-text: #F9FAFC;
+  --fb-color-divider: #23374920;
+  --fb-color-top: #F0F3F7;
+  --fb-color-top-text: #172337;
+  --fb-color-top-border: #F0F3F7;
+  --fb-color-menu-bottom: #F0F3F7;
+  --fb-color-menu-side: #F0F3F7;
+  --fb-color-menu-border: #23374920;
+  --fb-color-place: #526177;
+  --fb-color-place-mark-bottom: #EFF1F4;
+  --fb-color-place-mark-side: #EFF1F4;
+  --fb-color-empty-side: #F9FAFC;
+  --fb-color-text: #172337;
+  --fb-color-hint-strong: #172337;
+  --fb-color-hint: #526177;
+  --fb-color-faint: #526177;
+  --fb-color-faint-selected: #526177;
+  --fb-color-hover: #E6E8EC;
+  --fb-color-border: #23374920;
+  --fb-color-new-background: #224E90;
+  --fb-color-new-sign: #F9FAFC;
+  --fb-color-count-background: #EFF1F4;
+  --fb-color-count-text: #224E90;
+  --fb-color-question: #224E90;
+  --fb-color-stopped: #A8283B;
+  --fb-color-stopped-talk: #A8283B;
+  --fb-color-finished: #146149;
+  --fb-color-working: #224E90;
+  --fb-color-ring-track: #DDE0E4;
+  --fb-color-focus: #224E90;
+  --fb-color-focus-top: #224E90;
+  --fb-color-line: #7A8496;
+  --fb-color-plate: #DDE0E4;
+  --fb-color-veil: #00000055;
+  --fb-color-remove-button: #DDE0E4;
+  --fb-color-toast: #172337;
+  --fb-color-toast-text: #F9FAFC;
 }
 
 :root[data-theme="light"] [data-bot="iris"],
@@ -540,413 +769,515 @@
 :root[data-theme="light"] [data-bot="pitanga"],
 :root[data-theme="light"] [data-bot="sand"],
 :root[data-theme="light"] [data-bot="grape"],
-:root[data-theme="light"] [data-bot="ice"] {
-  --fb-row-selected: #E6E8EC;
-  --fb-row-speaker: #1B1C20;
-}
-
+:root[data-theme="light"] [data-bot="ice"],
 :root[data-theme="light"] [data-bot="channel"] {
-  --fb-row-selected: #E6E8EC;
+  --fb-row-selected: #EFF1F4;
+  --fb-row-speaker: #172337;
 }
 
 :root[data-theme="light"] [data-talk="iris"] {
-  --fb-talk-top: #FFFFFF;
-  --fb-talk-background: #EEF0F3;
-  --fb-talk-balloon: #FFFFFF;
-  --fb-talk-own: #DBD1F7;
-  --fb-talk-own-text: #1B1C20;
-  --fb-talk-answer: #E9E3FA;
-  --fb-talk-answer-text: #1B1C20;
-  --fb-talk-strong: #1B1C20;
-  --fb-talk-strong-text: #FFFFFF;
-  --fb-talk-fold: #B19CED;
-  --fb-talk-letter-title: #4D515A;
-  --fb-talk-border: #C6C9D0;
-  --fb-talk-support: #4D515A;
-  --fb-talk-dates: #5A5E68;
-  --fb-talk-panel: #F6F7F8;
+  --fb-talk-top: #F9FAFC;
+  --fb-talk-background: #F9FAFC;
+  --fb-talk-balloon: #EFF1F4;
+  --fb-talk-own: #E0EBFC;
+  --fb-talk-own-text: #172337;
+  --fb-talk-send: #B19CED;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #B19CED;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #DDE0E4;
+  --fb-talk-answer-text: #172337;
+  --fb-talk-strong: #224E90;
+  --fb-talk-strong-text: #F9FAFC;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #526177;
+  --fb-talk-border: #23374920;
+  --fb-talk-support: #526177;
+  --fb-talk-dates: #526177;
+  --fb-talk-panel: #F9FAFC;
 }
 
 :root[data-theme="light"] [data-talk="peach"] {
-  --fb-talk-top: #FFFFFF;
-  --fb-talk-background: #EEF0F3;
-  --fb-talk-balloon: #FFFFFF;
-  --fb-talk-own: #F7D1BC;
-  --fb-talk-own-text: #1B1C20;
-  --fb-talk-answer: #FAE3D6;
-  --fb-talk-answer-text: #1B1C20;
-  --fb-talk-strong: #1B1C20;
-  --fb-talk-strong-text: #FFFFFF;
-  --fb-talk-fold: #EE9A6E;
-  --fb-talk-letter-title: #4D515A;
-  --fb-talk-border: #C6C9D0;
-  --fb-talk-support: #4D515A;
-  --fb-talk-dates: #5A5E68;
-  --fb-talk-panel: #F6F7F8;
+  --fb-talk-top: #F9FAFC;
+  --fb-talk-background: #F9FAFC;
+  --fb-talk-balloon: #EFF1F4;
+  --fb-talk-own: #E0EBFC;
+  --fb-talk-own-text: #172337;
+  --fb-talk-send: #EE9A6E;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #EE9A6E;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #DDE0E4;
+  --fb-talk-answer-text: #172337;
+  --fb-talk-strong: #224E90;
+  --fb-talk-strong-text: #F9FAFC;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #526177;
+  --fb-talk-border: #23374920;
+  --fb-talk-support: #526177;
+  --fb-talk-dates: #526177;
+  --fb-talk-panel: #F9FAFC;
 }
 
 :root[data-theme="light"] [data-talk="mint"] {
-  --fb-talk-top: #FFFFFF;
-  --fb-talk-background: #EEF0F3;
-  --fb-talk-balloon: #FFFFFF;
-  --fb-talk-own: #B8E4DC;
-  --fb-talk-own-text: #1B1C20;
-  --fb-talk-answer: #D4EFEA;
-  --fb-talk-answer-text: #1B1C20;
-  --fb-talk-strong: #1B1C20;
-  --fb-talk-strong-text: #FFFFFF;
-  --fb-talk-fold: #65C5B3;
-  --fb-talk-letter-title: #4D515A;
-  --fb-talk-border: #C6C9D0;
-  --fb-talk-support: #4D515A;
-  --fb-talk-dates: #5A5E68;
-  --fb-talk-panel: #F6F7F8;
+  --fb-talk-top: #F9FAFC;
+  --fb-talk-background: #F9FAFC;
+  --fb-talk-balloon: #EFF1F4;
+  --fb-talk-own: #E0EBFC;
+  --fb-talk-own-text: #172337;
+  --fb-talk-send: #65C5B3;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #65C5B3;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #DDE0E4;
+  --fb-talk-answer-text: #172337;
+  --fb-talk-strong: #224E90;
+  --fb-talk-strong-text: #F9FAFC;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #526177;
+  --fb-talk-border: #23374920;
+  --fb-talk-support: #526177;
+  --fb-talk-dates: #526177;
+  --fb-talk-panel: #F9FAFC;
 }
 
 :root[data-theme="light"] [data-talk="sky"] {
-  --fb-talk-top: #FFFFFF;
-  --fb-talk-background: #EEF0F3;
-  --fb-talk-balloon: #FFFFFF;
-  --fb-talk-own: #C2DEF6;
-  --fb-talk-own-text: #1B1C20;
-  --fb-talk-answer: #DAEBFA;
-  --fb-talk-answer-text: #1B1C20;
-  --fb-talk-strong: #1B1C20;
-  --fb-talk-strong-text: #FFFFFF;
-  --fb-talk-fold: #7AB8EC;
-  --fb-talk-letter-title: #4D515A;
-  --fb-talk-border: #C6C9D0;
-  --fb-talk-support: #4D515A;
-  --fb-talk-dates: #5A5E68;
-  --fb-talk-panel: #F6F7F8;
+  --fb-talk-top: #F9FAFC;
+  --fb-talk-background: #F9FAFC;
+  --fb-talk-balloon: #EFF1F4;
+  --fb-talk-own: #E0EBFC;
+  --fb-talk-own-text: #172337;
+  --fb-talk-send: #7AB8EC;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #7AB8EC;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #DDE0E4;
+  --fb-talk-answer-text: #172337;
+  --fb-talk-strong: #224E90;
+  --fb-talk-strong-text: #F9FAFC;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #526177;
+  --fb-talk-border: #23374920;
+  --fb-talk-support: #526177;
+  --fb-talk-dates: #526177;
+  --fb-talk-panel: #F9FAFC;
 }
 
 :root[data-theme="light"] [data-talk="leaf"] {
-  --fb-talk-top: #FFFFFF;
-  --fb-talk-background: #EEF0F3;
-  --fb-talk-balloon: #FFFFFF;
-  --fb-talk-own: #CDE4C5;
-  --fb-talk-own-text: #1B1C20;
-  --fb-talk-answer: #E0EEDC;
-  --fb-talk-answer-text: #1B1C20;
-  --fb-talk-strong: #1B1C20;
-  --fb-talk-strong-text: #FFFFFF;
-  --fb-talk-fold: #92C481;
-  --fb-talk-letter-title: #4D515A;
-  --fb-talk-border: #C6C9D0;
-  --fb-talk-support: #4D515A;
-  --fb-talk-dates: #5A5E68;
-  --fb-talk-panel: #F6F7F8;
+  --fb-talk-top: #F9FAFC;
+  --fb-talk-background: #F9FAFC;
+  --fb-talk-balloon: #EFF1F4;
+  --fb-talk-own: #E0EBFC;
+  --fb-talk-own-text: #172337;
+  --fb-talk-send: #92C481;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #92C481;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #DDE0E4;
+  --fb-talk-answer-text: #172337;
+  --fb-talk-strong: #224E90;
+  --fb-talk-strong-text: #F9FAFC;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #526177;
+  --fb-talk-border: #23374920;
+  --fb-talk-support: #526177;
+  --fb-talk-dates: #526177;
+  --fb-talk-panel: #F9FAFC;
 }
 
 :root[data-theme="light"] [data-talk="sun"] {
-  --fb-talk-top: #FFFFFF;
-  --fb-talk-background: #EEF0F3;
-  --fb-talk-balloon: #FFFFFF;
-  --fb-talk-own: #F7E5B7;
-  --fb-talk-own-text: #1B1C20;
-  --fb-talk-answer: #FAEFD3;
-  --fb-talk-answer-text: #1B1C20;
-  --fb-talk-strong: #1B1C20;
-  --fb-talk-strong-text: #FFFFFF;
-  --fb-talk-fold: #EDC762;
-  --fb-talk-letter-title: #4D515A;
-  --fb-talk-border: #C6C9D0;
-  --fb-talk-support: #4D515A;
-  --fb-talk-dates: #5A5E68;
-  --fb-talk-panel: #F6F7F8;
+  --fb-talk-top: #F9FAFC;
+  --fb-talk-background: #F9FAFC;
+  --fb-talk-balloon: #EFF1F4;
+  --fb-talk-own: #E0EBFC;
+  --fb-talk-own-text: #172337;
+  --fb-talk-send: #EDC762;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #EDC762;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #DDE0E4;
+  --fb-talk-answer-text: #172337;
+  --fb-talk-strong: #224E90;
+  --fb-talk-strong-text: #F9FAFC;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #526177;
+  --fb-talk-border: #23374920;
+  --fb-talk-support: #526177;
+  --fb-talk-dates: #526177;
+  --fb-talk-panel: #F9FAFC;
 }
 
 :root[data-theme="light"] [data-talk="pitanga"] {
-  --fb-talk-top: #FFFFFF;
-  --fb-talk-background: #EEF0F3;
-  --fb-talk-balloon: #FFFFFF;
-  --fb-talk-own: #F5C9D6;
-  --fb-talk-own-text: #1B1C20;
-  --fb-talk-answer: #F9DEE6;
-  --fb-talk-answer-text: #1B1C20;
-  --fb-talk-strong: #1B1C20;
-  --fb-talk-strong-text: #FFFFFF;
-  --fb-talk-fold: #EA89A6;
-  --fb-talk-letter-title: #4D515A;
-  --fb-talk-border: #C6C9D0;
-  --fb-talk-support: #4D515A;
-  --fb-talk-dates: #5A5E68;
-  --fb-talk-panel: #F6F7F8;
+  --fb-talk-top: #F9FAFC;
+  --fb-talk-background: #F9FAFC;
+  --fb-talk-balloon: #EFF1F4;
+  --fb-talk-own: #E0EBFC;
+  --fb-talk-own-text: #172337;
+  --fb-talk-send: #EA89A6;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #EA89A6;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #DDE0E4;
+  --fb-talk-answer-text: #172337;
+  --fb-talk-strong: #224E90;
+  --fb-talk-strong-text: #F9FAFC;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #526177;
+  --fb-talk-border: #23374920;
+  --fb-talk-support: #526177;
+  --fb-talk-dates: #526177;
+  --fb-talk-panel: #F9FAFC;
 }
 
 :root[data-theme="light"] [data-talk="sand"] {
-  --fb-talk-top: #FFFFFF;
-  --fb-talk-background: #EEF0F3;
-  --fb-talk-balloon: #FFFFFF;
-  --fb-talk-own: #F2ECDF;
-  --fb-talk-own-text: #1B1C20;
-  --fb-talk-answer: #F7F3EC;
-  --fb-talk-answer-text: #1B1C20;
-  --fb-talk-strong: #1B1C20;
-  --fb-talk-strong-text: #FFFFFF;
-  --fb-talk-fold: #E2D5BA;
-  --fb-talk-letter-title: #4D515A;
-  --fb-talk-border: #C6C9D0;
-  --fb-talk-support: #4D515A;
-  --fb-talk-dates: #5A5E68;
-  --fb-talk-panel: #F6F7F8;
+  --fb-talk-top: #F9FAFC;
+  --fb-talk-background: #F9FAFC;
+  --fb-talk-balloon: #EFF1F4;
+  --fb-talk-own: #E0EBFC;
+  --fb-talk-own-text: #172337;
+  --fb-talk-send: #E2D5BA;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #E2D5BA;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #DDE0E4;
+  --fb-talk-answer-text: #172337;
+  --fb-talk-strong: #224E90;
+  --fb-talk-strong-text: #F9FAFC;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #526177;
+  --fb-talk-border: #23374920;
+  --fb-talk-support: #526177;
+  --fb-talk-dates: #526177;
+  --fb-talk-panel: #F9FAFC;
 }
 
 :root[data-theme="light"] [data-talk="grape"] {
-  --fb-talk-top: #FFFFFF;
-  --fb-talk-background: #EEF0F3;
-  --fb-talk-balloon: #FFFFFF;
-  --fb-talk-own: #D3D8E2;
-  --fb-talk-own-text: #1B1C20;
-  --fb-talk-answer: #E4E7ED;
-  --fb-talk-answer-text: #1B1C20;
-  --fb-talk-strong: #1B1C20;
-  --fb-talk-strong-text: #FFFFFF;
-  --fb-talk-fold: #9FABBF;
-  --fb-talk-letter-title: #4D515A;
-  --fb-talk-border: #C6C9D0;
-  --fb-talk-support: #4D515A;
-  --fb-talk-dates: #5A5E68;
-  --fb-talk-panel: #F6F7F8;
+  --fb-talk-top: #F9FAFC;
+  --fb-talk-background: #F9FAFC;
+  --fb-talk-balloon: #EFF1F4;
+  --fb-talk-own: #E0EBFC;
+  --fb-talk-own-text: #172337;
+  --fb-talk-send: #9FABBF;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #9FABBF;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #DDE0E4;
+  --fb-talk-answer-text: #172337;
+  --fb-talk-strong: #224E90;
+  --fb-talk-strong-text: #F9FAFC;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #526177;
+  --fb-talk-border: #23374920;
+  --fb-talk-support: #526177;
+  --fb-talk-dates: #526177;
+  --fb-talk-panel: #F9FAFC;
 }
 
 :root[data-theme="light"] [data-talk="ice"] {
-  --fb-talk-top: #FFFFFF;
-  --fb-talk-background: #EEF0F3;
-  --fb-talk-balloon: #FFFFFF;
-  --fb-talk-own: #D9EEF0;
-  --fb-talk-own-text: #1B1C20;
-  --fb-talk-answer: #E8F5F6;
-  --fb-talk-answer-text: #1B1C20;
-  --fb-talk-strong: #1B1C20;
-  --fb-talk-strong-text: #FFFFFF;
-  --fb-talk-fold: #ADDADF;
-  --fb-talk-letter-title: #4D515A;
-  --fb-talk-border: #C6C9D0;
-  --fb-talk-support: #4D515A;
-  --fb-talk-dates: #5A5E68;
-  --fb-talk-panel: #F6F7F8;
+  --fb-talk-top: #F9FAFC;
+  --fb-talk-background: #F9FAFC;
+  --fb-talk-balloon: #EFF1F4;
+  --fb-talk-own: #E0EBFC;
+  --fb-talk-own-text: #172337;
+  --fb-talk-send: #ADDADF;
+  --fb-talk-send-text: #131E29;
+  --fb-talk-action: #ADDADF;
+  --fb-talk-action-text: #111C28;
+  --fb-talk-answer: #DDE0E4;
+  --fb-talk-answer-text: #172337;
+  --fb-talk-strong: #224E90;
+  --fb-talk-strong-text: #F9FAFC;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #526177;
+  --fb-talk-border: #23374920;
+  --fb-talk-support: #526177;
+  --fb-talk-dates: #526177;
+  --fb-talk-panel: #F9FAFC;
 }
 
 :root[data-theme="light"] [data-talk="channel"] {
-  --fb-talk-top: #FFFFFF;
-  --fb-talk-background: #EEF0F3;
-  --fb-talk-balloon: #FFFFFF;
-  --fb-talk-own: #D8DCE3;
-  --fb-talk-own-text: #1B1C20;
-  --fb-talk-answer: #E6E8EC;
-  --fb-talk-answer-text: #1B1C20;
-  --fb-talk-strong: #1B1C20;
-  --fb-talk-strong-text: #FFFFFF;
-  --fb-talk-fold: #C6C9D0;
-  --fb-talk-letter-title: #4D515A;
-  --fb-talk-border: #C6C9D0;
-  --fb-talk-support: #4D515A;
-  --fb-talk-dates: #5A5E68;
-  --fb-talk-panel: #F6F7F8;
+  --fb-talk-top: #F9FAFC;
+  --fb-talk-background: #F9FAFC;
+  --fb-talk-balloon: #EFF1F4;
+  --fb-talk-own: #E0EBFC;
+  --fb-talk-own-text: #172337;
+  --fb-talk-send: #224E90;
+  --fb-talk-send-text: #F9FAFC;
+  --fb-talk-action: #224E90;
+  --fb-talk-action-text: #F9FAFC;
+  --fb-talk-answer: #DDE0E4;
+  --fb-talk-answer-text: #172337;
+  --fb-talk-strong: #224E90;
+  --fb-talk-strong-text: #F9FAFC;
+  --fb-talk-fold: #CCDEF6;
+  --fb-talk-letter-title: #526177;
+  --fb-talk-border: #23374920;
+  --fb-talk-support: #526177;
+  --fb-talk-dates: #526177;
+  --fb-talk-panel: #F9FAFC;
 }
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme]) {
     color-scheme: only light;
-    --fb-color-list-background: #EAEBEE;
-    --fb-color-sheet: #FFFFFF;
-    --fb-color-divider: #DDE0E5;
-    --fb-color-top: #EAEBEE;
-    --fb-color-top-text: #1B1C20;
-    --fb-color-top-border: #EAEBEE;
-    --fb-color-menu-bottom: #FFFFFF;
-    --fb-color-menu-side: #EAEBEE;
-    --fb-color-menu-border: #D6D8DD;
-    --fb-color-place: #50545D;
-    --fb-color-place-mark-bottom: #E1E4E9;
-    --fb-color-place-mark-side: #FFFFFF;
-    --fb-color-empty-side: #EAEBEE;
-    --fb-color-text: #1B1C20;
-    --fb-color-hint-strong: #43464E;
-    --fb-color-hint: #50545D;
-    --fb-color-faint: #5F636D;
-    --fb-color-faint-selected: #5F636D;
-    --fb-color-hover: #F1F2F4;
-    --fb-color-border: #D6D8DD;
-    --fb-color-new-background: #1B1C20;
-    --fb-color-new-sign: #FFFFFF;
-    --fb-color-count-background: #1B1C20;
-    --fb-color-count-text: #FFFFFF;
-    --fb-color-question: #3C6611;
-    --fb-color-stopped: #B2322B;
-    --fb-color-stopped-talk: #B2322B;
-    --fb-color-finished: #565A63;
-    --fb-color-working: #3F4550;
-    --fb-color-ring-track: #D3D6DC;
-    --fb-color-focus: #3C6611;
-    --fb-color-focus-top: #3C6611;
-    --fb-color-line: #868B96;
-    --fb-color-plate: #E6E8EC;
-    --fb-color-veil: #1B1C2066;
-    --fb-color-remove-button: #DFE2E8;
-    --fb-color-toast: #1B1C20;
-    --fb-color-toast-text: #FFFFFF;
+    --fb-color-list-background: #F0F3F7;
+    --fb-color-sheet: #EFF1F4;
+    --fb-color-wash: #17253D0B;
+    --fb-color-edge: #23374920;
+    --fb-color-glass: #FFFFFFC9;
+    --fb-color-brand: #224E90;
+    --fb-color-brand-text: #F9FAFC;
+    --fb-color-divider: #23374920;
+    --fb-color-top: #F0F3F7;
+    --fb-color-top-text: #172337;
+    --fb-color-top-border: #F0F3F7;
+    --fb-color-menu-bottom: #F0F3F7;
+    --fb-color-menu-side: #F0F3F7;
+    --fb-color-menu-border: #23374920;
+    --fb-color-place: #526177;
+    --fb-color-place-mark-bottom: #EFF1F4;
+    --fb-color-place-mark-side: #EFF1F4;
+    --fb-color-empty-side: #F9FAFC;
+    --fb-color-text: #172337;
+    --fb-color-hint-strong: #172337;
+    --fb-color-hint: #526177;
+    --fb-color-faint: #526177;
+    --fb-color-faint-selected: #526177;
+    --fb-color-hover: #E6E8EC;
+    --fb-color-border: #23374920;
+    --fb-color-new-background: #224E90;
+    --fb-color-new-sign: #F9FAFC;
+    --fb-color-count-background: #EFF1F4;
+    --fb-color-count-text: #224E90;
+    --fb-color-question: #224E90;
+    --fb-color-stopped: #A8283B;
+    --fb-color-stopped-talk: #A8283B;
+    --fb-color-finished: #146149;
+    --fb-color-working: #224E90;
+    --fb-color-ring-track: #DDE0E4;
+    --fb-color-focus: #224E90;
+    --fb-color-focus-top: #224E90;
+    --fb-color-line: #7A8496;
+    --fb-color-plate: #DDE0E4;
+    --fb-color-veil: #00000055;
+    --fb-color-remove-button: #DDE0E4;
+    --fb-color-toast: #172337;
+    --fb-color-toast-text: #F9FAFC;
   }
 }
 
 .fb-text-space {
   font-family: var(--fb-font-sans);
-  font-size: 1.5625rem;
+  font-size: 1.125rem;
   font-weight: 600;
-  line-height: 1.9375rem;
-  letter-spacing: -0.02em;
+  line-height: 1.625rem;
+  letter-spacing: -0.039em;
+}
+
+.fb-text-role {
+  font-family: var(--fb-font-sans);
+  font-size: 1.4375rem;
+  font-weight: 700;
+  line-height: 1.875rem;
+  letter-spacing: -0.035em;
 }
 
 .fb-text-question {
-  font-family: var(--fb-font-letter);
-  font-size: 1.5rem;
-  font-weight: 800;
-  line-height: 1.625rem;
-  letter-spacing: -0.03em;
+  font-family: var(--fb-font-sans);
+  font-size: 0.9375rem;
+  font-weight: 590;
+  line-height: 1.3125rem;
+  letter-spacing: -0.015em;
 }
 
 .fb-text-empty-side {
   font-family: var(--fb-font-sans);
-  font-size: 1.3125rem;
-  font-weight: 600;
-  line-height: 1.6875rem;
-  letter-spacing: 0;
+  font-size: 1.0625rem;
+  font-weight: 570;
+  line-height: 1.4375rem;
+  letter-spacing: -0.028em;
 }
 
 .fb-text-title {
   font-family: var(--fb-font-sans);
-  font-size: 1.1875rem;
-  font-weight: 600;
-  line-height: 1.5rem;
-  letter-spacing: 0;
+  font-size: 1.0625rem;
+  font-weight: 570;
+  line-height: 1.275rem;
+  letter-spacing: -0.028em;
 }
 
 .fb-text-answered {
   font-family: var(--fb-font-sans);
   font-size: 1.0625rem;
-  font-weight: 600;
-  line-height: 1.3125rem;
-  letter-spacing: 0;
+  font-weight: 570;
+  line-height: 1.375rem;
+  letter-spacing: -0.028em;
 }
 
 .fb-text-strong {
   font-family: var(--fb-font-sans);
-  font-size: 1rem;
-  font-weight: 600;
-  line-height: 1.375rem;
-  letter-spacing: 0;
+  font-size: 0.9375rem;
+  font-weight: 590;
+  line-height: 1.3125rem;
+  letter-spacing: -0.015em;
 }
 
 .fb-text-body {
   font-family: var(--fb-font-sans);
+  font-size: 0.9375rem;
+  font-weight: 400;
+  line-height: 1.3125rem;
+  letter-spacing: -0.015em;
+}
+
+.fb-text-talk {
+  font-family: var(--fb-font-sans);
+  font-size: 0.9375rem;
+  font-weight: 400;
+  line-height: 1.396875rem;
+  letter-spacing: -0.015em;
+}
+
+.fb-text-talk-wide {
+  font-family: var(--fb-font-sans);
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.49rem;
+  letter-spacing: -0.014em;
+}
+
+.fb-text-field {
+  font-family: var(--fb-font-sans);
   font-size: 1rem;
   font-weight: 400;
   line-height: 1.375rem;
-  letter-spacing: 0;
+  letter-spacing: -0.014em;
+}
+
+.fb-text-action {
+  font-family: var(--fb-font-sans);
+  font-size: 0.9375rem;
+  font-weight: 610;
+  line-height: 1.21875rem;
+  letter-spacing: -0.015em;
 }
 
 .fb-text-hint {
   font-family: var(--fb-font-sans);
-  font-size: 0.9375rem;
+  font-size: 0.8125rem;
   font-weight: 400;
-  line-height: 1.3125rem;
-  letter-spacing: 0;
+  line-height: 1.15625rem;
+  letter-spacing: -0.017em;
 }
 
 .fb-text-hint-strong {
   font-family: var(--fb-font-sans);
-  font-size: 0.9375rem;
-  font-weight: 600;
-  line-height: 1.3125rem;
-  letter-spacing: 0;
+  font-size: 0.8125rem;
+  font-weight: 590;
+  line-height: 1.15625rem;
+  letter-spacing: -0.017em;
 }
 
 .fb-text-choice {
   font-family: var(--fb-font-sans);
-  font-size: 0.9375rem;
-  font-weight: 600;
+  font-size: 0.875rem;
+  font-weight: 530;
   line-height: 1.1875rem;
-  letter-spacing: 0;
+  letter-spacing: -0.016em;
 }
 
 .fb-text-group {
   font-family: var(--fb-font-sans);
-  font-size: 0.90625rem;
-  font-weight: 600;
-  line-height: 1.25rem;
-  letter-spacing: 0;
+  font-size: 0.8125rem;
+  font-weight: 520;
+  line-height: 1.15625rem;
+  letter-spacing: -0.017em;
+}
+
+.fb-text-tag {
+  font-family: var(--fb-font-sans);
+  font-size: 0.8125rem;
+  font-weight: 560;
+  line-height: 1.15625rem;
+  letter-spacing: -0.017em;
 }
 
 .fb-text-aside {
   font-family: var(--fb-font-sans);
-  font-size: 0.90625rem;
+  font-size: 0.75rem;
   font-weight: 400;
-  line-height: 1.25rem;
-  letter-spacing: 0;
+  line-height: 1.0625rem;
+  letter-spacing: -0.018em;
 }
 
 .fb-text-situation {
   font-family: var(--fb-font-sans);
-  font-size: 0.875rem;
+  font-size: 0.75rem;
   font-weight: 400;
-  line-height: 1.125rem;
-  letter-spacing: 0;
+  line-height: 1.0625rem;
+  letter-spacing: -0.018em;
 }
 
 .fb-text-strip {
   font-family: var(--fb-font-sans);
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   font-weight: 400;
-  line-height: 1.1875rem;
-  letter-spacing: 0;
+  line-height: 1.15625rem;
+  letter-spacing: -0.017em;
 }
 
 .fb-text-note {
   font-family: var(--fb-font-sans);
-  font-size: 0.84375rem;
+  font-size: 0.75rem;
   font-weight: 400;
-  line-height: 1.3125rem;
-  letter-spacing: 0;
+  line-height: 1.0625rem;
+  letter-spacing: -0.018em;
 }
 
 .fb-text-note-strong {
   font-family: var(--fb-font-sans);
-  font-size: 0.84375rem;
-  font-weight: 600;
-  line-height: 1.3125rem;
-  letter-spacing: 0;
+  font-size: 0.75rem;
+  font-weight: 590;
+  line-height: 1.0625rem;
+  letter-spacing: -0.018em;
 }
 
 .fb-text-clock {
   font-family: var(--fb-font-sans);
-  font-size: 0.8125rem;
+  font-size: 0.6875rem;
   font-weight: 400;
-  line-height: 1.125rem;
-  letter-spacing: 0;
+  line-height: 1rem;
+  letter-spacing: -0.02em;
 }
 
 .fb-text-place {
   font-family: var(--fb-font-sans);
-  font-size: 0.78125rem;
-  font-weight: 600;
-  line-height: 1.125rem;
-  letter-spacing: 0;
+  font-size: 0.9375rem;
+  font-weight: 400;
+  line-height: 1.3125rem;
+  letter-spacing: -0.015em;
 }
 
 .fb-text-count {
   font-family: var(--fb-font-sans);
-  font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1.125rem;
-  letter-spacing: 0;
+  font-size: 0.6875rem;
+  font-weight: 400;
+  line-height: 1rem;
+  letter-spacing: -0.02em;
 }
 
 .fb-text-command {
   font-family: var(--fb-font-mono);
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.2rem;
+  letter-spacing: 0;
+}
+
+.fb-text-code {
+  font-family: var(--fb-font-mono);
   font-size: 0.8125rem;
   font-weight: 400;
-  line-height: 1.1875rem;
+  line-height: 1.3rem;
   letter-spacing: 0;
 }

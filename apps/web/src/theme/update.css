@@ -1,4 +1,4 @@
-/* Updates: the band over everything, the row, the card and its steps. Colours and type are of the pages of devices. */
+/* Updates: the band over everything, the row, the card and its steps. */
 
 /* ---- What is over everything, and the app under it */
 
@@ -21,15 +21,14 @@
   align-items: center;
   gap: 8px 12px;
   padding: calc(9px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 10px calc(16px + env(safe-area-inset-left));
-  border-bottom: 1px solid var(--fb-talk-border);
-  background: var(--fb-talk-balloon);
+  border-bottom: 1px solid var(--fb-color-edge);
+  background: var(--fb-color-sheet);
   color: var(--fb-color-text);
 }
 
 /* The top of the app is no longer the top of the screen. */
-.band ~ .app .top,
-.band ~ .app .conversation-header {
-  padding-top: 0;
+.band ~ .app .top {
+  padding-top: var(--fb-size-head-top);
 }
 
 .band > .dots {
@@ -76,7 +75,7 @@
   min-width: 0;
   min-height: var(--fb-size-touch);
   padding: 4px 12px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--fb-color-plate);
   color: var(--fb-talk-answer-text);
   text-align: center;
@@ -103,7 +102,7 @@
 /* ---- The row in the settings, and the strip */
 
 .setting:has(.setting-aside) {
-  grid-template-columns: 57px minmax(0, 1fr) auto auto;
+  grid-template-columns: 48px minmax(0, 1fr) auto auto;
 }
 
 .setting-aside {
@@ -210,7 +209,7 @@
   column-gap: 11px;
   margin-top: 15px;
   padding: 11px 14px 12px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--fb-talk-background);
 }
 
@@ -362,7 +361,6 @@
   background: currentColor;
 }
 
-/* Little room: the faces go over what is said of them. */
 @media (width < 360px) {
   .at-work {
     grid-template-columns: minmax(0, 1fr);

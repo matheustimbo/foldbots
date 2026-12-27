@@ -16,6 +16,9 @@ final class TalkMemory {
   final filled = <BotRequestId, Filled>{};
   final given = <BotRequestId, Given>{};
 
+  /// The conversation whose profile led to the page that edits its bot, and which that page goes back to.
+  ChannelId? profile;
+
   /// Whether a page that is loaded again, or shut out, loses a text or an answer half filled in. The client knows of the
   /// texts that it was given.
   bool hasUnsent(ClientState state) =>

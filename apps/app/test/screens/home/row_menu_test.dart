@@ -1,6 +1,6 @@
 import 'package:app/routes/route.dart';
 import 'package:app/screens/home/talk_row.dart';
-import 'package:app/ui/menu.dart';
+import 'package:app/ui/menu_row.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -100,7 +100,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(menu(tester), all);
     expect(tester.router.value, FixedRoute.home);
-    expect((menuBox(tester).left, menuBox(tester).bottom), (0, phone.height));
+    final from = tester.getRect(row(talk));
+    expect((menuBox(tester).right, menuBox(tester).top), (phone.width - 12, from.bottom - 8));
   });
 
   testWidgets('held by the mouse opens nothing, and is a press when it is let go', (tester) async {

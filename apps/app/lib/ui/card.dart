@@ -83,8 +83,7 @@ class _PaperCardState extends State<PaperCard> {
         constraints: const BoxConstraints(maxWidth: Sizes.letterMax),
         child: Folded(
           color: talk.balloon,
-          line: talk.border,
-          flap: widget.wrong ? SignColors.stopped : talk.fold,
+          flap: widget.wrong ? SignColors.stopped : null,
           child: Padding(
             padding: EdgeInsets.fromLTRB(18, 16, 18, widget.brief ? 15 : 18),
             child: Column(

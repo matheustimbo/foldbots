@@ -4,20 +4,23 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show TextInputAction;
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldies_flutter/foldies_flutter.dart' show FoldieState, FoldieStill;
 
 import '../../routes/route.dart';
 import '../../routes/router.dart';
-import '../../shell/layout.dart';
 import '../../store/memory.dart';
 import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
+import '../../ui/avatar.dart';
 import '../../ui/card.dart';
+import '../../ui/carry.dart';
 import '../../ui/icon.dart';
 import '../../ui/line_field.dart';
+import '../../ui/moved.dart';
 import '../../ui/page_buttons.dart';
 import '../../ui/page_frame.dart';
-import '../../ui/plate.dart';
+import '../../ui/press.dart';
 import '../../ui/rows.dart';
 import '../../ui/said.dart';
 import '../../ui/toast.dart';
@@ -26,6 +29,7 @@ import '../../words/words.dart';
 import '../edit_bot/bot_pages.dart';
 import '../new_bot/bot_fields.dart';
 import '../new_bot/controls.dart';
+import '../new_bot/make_frame.dart';
 import '../new_bot/making_words.dart';
 import 'folder_trail.dart';
 
@@ -69,11 +73,15 @@ class _Folder extends StatefulWidget {
   State<_Folder> createState() => _FolderState();
 }
 
-class _FolderState extends State<_Folder> {
+class _FolderState extends State<_Folder> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   /// How long the owner stops writing before the path is looked for.
   static const _readAfter = Duration(milliseconds: 450);
 
   final _ground = FocusNode(debugLabel: 'the folders', skipTraversal: true);
+  late final _moves = AnimationController(vsync: this, duration: Motion.folder, value: 1);
+
+  /// The folders come from the end side as one opens, and from the other one on the way up.
+  double _side = 1;
   Timer? _reading;
   late String _text;
   late Written _written;
@@ -91,6 +99,7 @@ class _FolderState extends State<_Folder> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _typed = Typed.of(context);
     final state = ClientScope.of(context).state;
     final pick = widget.moves == null ? state.draft!.folder : state.edit!.changes.folder;
@@ -104,7 +113,12 @@ class _FolderState extends State<_Folder> {
   }
 
   @override
+  void didChangeAccessibilityFeatures() => whenReduced(() => _moves.value = 1);
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _moves.dispose();
     _reading?.cancel();
     _typed.texts
       ..remove(_pathField)
@@ -131,6 +145,8 @@ class _FolderState extends State<_Folder> {
   void _go(FolderPath path) {
     _typed.texts.remove(_pathField);
     _reading?.cancel();
+    if (_written case WrittenPath(path: final from)) _side = path == above(from) ? -1 : 1;
+    if (!Motion.isReduced(context)) unawaited(_moves.forward(from: 0));
     setState(() {
       _text = path.value;
       _written = WrittenPath(path);
@@ -198,7 +214,6 @@ class _FolderState extends State<_Folder> {
 
   Widget _page(BuildContext context, _Shows shows, Place place) {
     final words = t.folders;
-    final side = context.shellWidth.placesAside;
     final usable =
         place.trouble == null &&
         switch (place.state) {
@@ -206,17 +221,23 @@ class _FolderState extends State<_Folder> {
           PlaceKnown(state: FolderStateKnown.free) => shows.existing,
           _ => false,
         };
-    final button = usable
-        ? MainButton(words.use(named(lastName(place.open))), inHeader: side, onPress: () => _use(place))
-        : null;
-    return PageFrame(
+    final button = usable ? MainButton(words.use(named(lastName(place.open))), onPress: () => _use(place)) : null;
+    final state = ClientScope.of(context).state;
+    final edit = state.edit;
+    final look = widget.moves == null ? state.draft?.look : (edit == null ? null : editedOf(state, edit)?.look);
+    final page = PageFrame(
       title: words.title,
-      under: words.where,
+      face: look == null
+          ? null
+          : CarryPoint(
+              id: widget.moves?.value ?? newBotFace,
+              place: FacePlace.part,
+              child: FoldieStill(look: lookOf(look), state: FoldieState.idle, name: '', size: 32, decorative: true),
+            ),
       back: t.newBot.back,
       onBack: RouterScope.of(context).up,
       scrollFocus: _ground,
-      aside: side && !place.noContact ? button : null,
-      foot: side || place.noContact
+      foot: place.noContact
           ? null
           : button ??
                 Text(
@@ -226,27 +247,25 @@ class _FolderState extends State<_Folder> {
                 ),
       child: place.noContact ? _noContact() : _folders(context, shows, place),
     );
+    return look == null ? page : TalkGround(paint: paintOf(look), child: page);
   }
 
   Widget _noContact() {
     final words = t.folders.noContact;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: PaperCard(
-        icon: Pic.network,
-        head: words.head,
-        says: words.says,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(words.what, style: TextStyles.body),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(top: 16),
-            child: MainButton(words.again, onPress: () => ClientScope.of(context).client.forgetFolders()),
-          ),
-        ],
-      ),
+    return PaperCard(
+      icon: Pic.network,
+      head: words.head,
+      says: words.says,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text(words.what, style: TextStyles.body),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 16),
+          child: MainButton(words.again, onPress: () => ClientScope.of(context).client.forgetFolders()),
+        ),
+      ],
     );
   }
 
@@ -260,47 +279,65 @@ class _FolderState extends State<_Folder> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              LineField(
-                label: words.write,
-                placeholder: words.example,
-                value: _text,
-                wrong: trouble == null ? null : _troubleText(trouble, shows.names),
-                capitals: false,
-                corrects: false,
-                action: TextInputAction.done,
-                onChanged: _write,
-                onEnter: () {
-                  _read();
-                  _ground.requestFocus();
-                },
-              ),
-              if (trouble case FolderMissing(:final name, :final make?))
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: SmallButtons(
-                    children: [SmallButton(words.makeWritten(named(name)), onPress: () => _make(make))],
-                  ),
-                ),
-            ],
+          padding: const EdgeInsets.fromLTRB(5, 10, 5, 0),
+          child: Text(words.where, style: small),
+        ),
+        // The field says it.
+        ExcludeSemantics(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(5, 10, 5, 8),
+            child: Text(words.write, style: small),
           ),
         ),
+        LineField(
+          aloud: words.write,
+          placeholder: words.example,
+          value: _text,
+          wrong: trouble == null ? null : _troubleText(trouble, shows.names),
+          capitals: false,
+          corrects: false,
+          color: context.fold.color.glass,
+          height: 48,
+          radius: const BorderRadius.all(Radius.circular(Sizes.fieldRadius)),
+          before: PicIcon(Pic.folder, size: 19, stroke: 1.75, color: context.talk.support),
+          action: TextInputAction.done,
+          onChanged: _write,
+          onEnter: () {
+            _read();
+            _ground.requestFocus();
+          },
+        ),
+        if (trouble case FolderMissing(:final name, :final make?))
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: SmallButtons(children: [SmallButton(words.makeWritten(named(name)), onPress: () => _make(make))]),
+          ),
         Padding(
-          padding: EdgeInsets.fromLTRB(atHome ? 16 : 6, 16, 10, 6),
+          padding: EdgeInsets.fromLTRB(atHome ? 5 : 0, 15, 5, 10),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: Sizes.touch),
             child: Row(
-              spacing: 4,
+              spacing: 5,
               children: [
                 if (!atHome)
-                  IconButtonOf(
-                    Pic.arrowLeft,
-                    label: words.up(deep > 1 ? displayName(lastName(above(open))) : null),
-                    size: 21,
+                  Press(
                     onPress: () => _go(above(open)),
+                    label: words.up(deep > 1 ? displayName(lastName(above(open))) : null),
+                    radius: const BorderRadius.all(Radius.circular(12)),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: Sizes.touch),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 7,
+                          children: [
+                            PicIcon(Pic.arrowLeft, size: 16, color: context.fold.color.brand),
+                            Text(words.above, style: TextStyles.choice.copyWith(color: context.fold.color.brand)),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
                 Expanded(
                   child: DefaultTextStyle.merge(
@@ -312,10 +349,32 @@ class _FolderState extends State<_Folder> {
             ),
           ),
         ),
-        if (deep > 1 && trouble == null)
+        Drawing(
+          listens: _moves,
+          as: (_) {
+            if (!_moves.isAnimating) return null;
+            final left = 1 - Motion.reveal.transform(_moves.value);
+            return (at: Matrix4.translationValues(15 * _side * left, 0, 0), alpha: 1 - 0.65 * left);
+          },
+          child: _inside(context, shows, place),
+        ),
+      ],
+    );
+  }
+
+  /// What the open folder has.
+  Widget _inside(BuildContext context, _Shows shows, Place place) {
+    final words = t.folders;
+    final Place(:open, :trouble, :list, :state) = place;
+    final atHome = open == homeFolder;
+    final small = TextStyles.hint.copyWith(color: context.talk.support);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (namesIn(open).length > 1 && trouble == null)
           if (state case PlaceKnown(state: (FolderStateKnown.holdsBot || FolderStateKnown.openOnly) && final known))
             Padding(
-              padding: const EdgeInsets.fromLTRB(22, 0, 22, 10),
+              padding: const EdgeInsets.fromLTRB(5, 0, 5, 10),
               child: Text(known == FolderStateKnown.holdsBot ? words.inHoldsBot : words.inOpenOnly, style: small),
             ),
         if (list == null)
@@ -323,7 +382,7 @@ class _FolderState extends State<_Folder> {
             container: true,
             liveRegion: true,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 16),
               child: Row(
                 spacing: 12,
                 children: [
@@ -347,14 +406,14 @@ class _FolderState extends State<_Folder> {
                 ),
               if (list.folders.isEmpty && !atHome)
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+                  padding: const EdgeInsets.symmetric(horizontal: SheetRow.side, vertical: 16),
                   child: Text(
                     state != PlaceHere.isNew
                         ? words.noneInside
                         : widget.moves == null
                         ? words.isNew
                         : t.editBot.folder.isNew,
-                    style: TextStyles.hint.copyWith(color: context.fold.color.hint),
+                    style: small,
                   ),
                 ),
               if (!atHome && state != PlaceHere.isNew)
@@ -370,8 +429,8 @@ class _FolderState extends State<_Folder> {
           ),
         if (atHome && list != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(22, 6, 22, 16),
-            child: Text(words.notShown, style: TextStyles.hint.copyWith(color: context.fold.color.hint)),
+            padding: const EdgeInsets.fromLTRB(5, 0, 5, 16),
+            child: Text(words.notShown, style: small),
           ),
       ],
     );
@@ -454,15 +513,10 @@ class _FolderRow extends StatelessWidget {
     return SheetRow(
       dim: closed,
       onPress: closed ? tell : onOpen,
-      face: const Padding(padding: EdgeInsets.only(left: 3), child: Plate(Pic.folder)),
+      face: RowPic(Pic.folder, color: closed ? context.talk.support : null),
       end: Padding(
         padding: const EdgeInsets.only(left: 10),
-        child: PicIcon(
-          closed ? Pic.lock : Pic.chevronRight,
-          size: closed ? 17 : 18,
-          stroke: closed ? 2 : 2.2,
-          color: context.fold.color.faint,
-        ),
+        child: PicIcon(closed ? Pic.lock : Pic.chevronRight, size: 17, color: context.talk.support),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -470,11 +524,12 @@ class _FolderRow extends StatelessWidget {
         children: [
           Said(
             displayName(entry.name.value),
-            style: closed
-                ? TextStyles.body.copyWith(color: context.talk.support)
-                : TextStyles.strong.copyWith(color: context.fold.color.text),
+            style: TextStyles.body.copyWith(
+              color: closed ? context.talk.support : context.fold.color.text,
+              fontWeight: closed ? null : FontWeight.w500,
+            ),
           ),
-          if (note != null) Text(note, style: TextStyles.hint.copyWith(color: context.fold.color.hintStrong)),
+          if (note != null) Text(note, style: TextStyles.hint.copyWith(color: context.talk.support)),
         ],
       ),
     );

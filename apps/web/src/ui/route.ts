@@ -99,21 +99,66 @@ export function useRoute(): Route {
 /** What a history entry holds: the hash of the entry before it, when the app went from there. */
 const cameFrom = () => window.history.state as unknown;
 
+interface ReplacedFrom {
+  readonly backTo: string;
+}
+
+const isReplaced = (state: unknown): state is ReplacedFrom =>
+  typeof state === "object" && state !== null && "backTo" in state && typeof state.backTo === "string";
+
+function cameFromHash(): string | null {
+  const state = cameFrom();
+  if (typeof state === "string" && state !== "") return state;
+  if (isReplaced(state) && state.backTo !== "") return state.backTo;
+  return null;
+}
+
+function isFromHere(route: Route): boolean {
+  const from = cameFromHash();
+  if (from === null) return false;
+  if (route.at === "editChannel" && from === HASHES.home) return true;
+  if (route.at === "look" && from !== HASHES.settings && from !== HASHES.look) return true;
+  return false;
+}
+
+/** Where `goUp` leads from the current route. */
+export function aboveRoute(): Route {
+  const now = routeNow();
+  const from = cameFromHash();
+  if (from !== null && isFromHere(now)) return routeOf(from);
+  return parentOf(now);
+}
+
 function moved() {
   window.dispatchEvent(new PopStateEvent("popstate", { state: cameFrom() }));
 }
 
 /** On a phone a place is a step, which the device's back undoes. Beside the list it is not: `beside` takes the entry's own place. */
 export function goTo(route: Route, beside: boolean) {
-  if (beside) window.history.replaceState(cameFrom(), "", hashOf(route));
-  else window.history.pushState(hashOf(routeOf(window.location.hash)), "", hashOf(route));
+  const from = hashOf(routeOf(window.location.hash));
+  if (beside) {
+    const state = route.at === "look" && from !== HASHES.settings && from !== HASHES.look ? ({ backTo: from } satisfies ReplacedFrom) : cameFrom();
+    window.history.replaceState(state, "", hashOf(route));
+  } else {
+    window.history.pushState(from, "", hashOf(route));
+  }
   moved();
 }
 
-/** Back to the place above, or to the list that the page of a channel was opened from. */
+/** Back to the place above, or to where the page was opened from. */
 export function goUp() {
-  if (routeNow().at === "editChannel" && cameFrom() === HASHES.home) window.history.back();
-  else goToAbove();
+  const now = routeNow();
+  if (isFromHere(now)) {
+    const state = cameFrom();
+    if (isReplaced(state)) {
+      window.history.replaceState(null, "", state.backTo);
+      moved();
+    } else {
+      window.history.back();
+    }
+    return;
+  }
+  goToAbove();
 }
 
 /** To the place above: by the browser's own back when that is the entry before this one. */

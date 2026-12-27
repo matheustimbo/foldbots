@@ -3,11 +3,17 @@ import 'package:app/routes/route.dart';
 import 'package:app/screens/bot_face/bot_face_screen.dart';
 import 'package:app/screens/edit_bot/edit_bot_screen.dart';
 import 'package:app/screens/home/home_screen.dart';
+import 'package:app/screens/home/talk_row.dart';
 import 'package:app/screens/look/look_screen.dart';
 import 'package:app/screens/new_bot/guided_bot.dart';
+import 'package:app/screens/panel/panel_screen.dart';
 import 'package:app/screens/settings/settings_screen.dart';
+import 'package:app/screens/talk/talk_header.dart';
 import 'package:app/screens/talk/talk_screen.dart';
+import 'package:app/shell/menus.dart';
+import 'package:app/shell/places.dart';
 import 'package:app/shell/swipe_back.dart';
+import 'package:app/ui/moved.dart';
 import 'package:app/ui/page_frame.dart';
 import 'package:app/ui/press.dart';
 import 'package:app/ui/scroll_box.dart';
@@ -25,7 +31,7 @@ void main() {
   const iOS = TargetPlatformVariant({TargetPlatform.iOS});
   const others = TargetPlatformVariant({TargetPlatform.android, TargetPlatform.macOS, TargetPlatform.linux});
   const edge = Offset(5, 400);
-  const middle = Offset(120, 600);
+  const inside = Offset(63, 600);
   final iris = botNamed('Íris');
   final editIris = EditBotRoute(EditPart.all, iris);
   final faceOfIris = EditBotRoute(EditPart.face, iris);
@@ -85,10 +91,10 @@ void main() {
       await settles(tester);
     }, variant: iOS);
 
-    testWidgets('past half goes back, by the way of the arrow', (tester) async {
+    testWidgets('past a little more than a quarter goes back, by the way of the arrow', (tester) async {
       final history = await atLook(tester);
       expect(history.length, 3);
-      await letGo(tester, await pull(tester, edge, const Offset(230, 0)));
+      await letGo(tester, await pull(tester, edge, Offset(phone.width * 0.28 + 4, 0)));
       expect(tester.router.value, FixedRoute.look, reason: 'it goes when the page is out of sight');
       await settles(tester);
       expect((tester.router.value, history.length), (FixedRoute.settings, 2));
@@ -96,10 +102,10 @@ void main() {
       expect(left(tester, SettingsScreen), 0);
     }, variant: iOS);
 
-    testWidgets('that ends before half leaves the page as it was, and hides the one below again', (tester) async {
+    testWidgets('that ends before that leaves the page as it was, and hides the one below again', (tester) async {
       await atLook(tester);
       final page = tester.element(find.byType(LookScreen));
-      await letGo(tester, await pull(tester, edge, const Offset(150, 0)));
+      await letGo(tester, await pull(tester, edge, Offset(phone.width * 0.28 - 4, 0)));
       await settles(tester);
       expect(tester.router.value, FixedRoute.look);
       expect(tester.element(find.byType(LookScreen)), same(page));
@@ -107,7 +113,7 @@ void main() {
       expect(find.byType(SettingsScreen), findsNothing);
     }, variant: iOS);
 
-    testWidgets('that is a quick flick goes back from before half, and one the other way stays from after it', (
+    testWidgets('that is a quick flick goes back from before that, and one the other way stays from after it', (
       tester,
     ) async {
       await atLook(tester);
@@ -127,13 +133,15 @@ void main() {
       expect(tester.router.value, FixedRoute.look);
     }, variant: iOS);
 
-    testWidgets('begins inside the content too, and never to the other side', (tester) async {
+    testWidgets('begins near the edge, and never to the other side', (tester) async {
       await atLook(tester);
-      final other = await pull(tester, const Offset(300, 600), const Offset(-200, 0));
-      expect(left(tester, LookScreen), 0);
-      expect(find.byType(SettingsScreen), findsNothing);
-      await letGo(tester, other);
-      await letGo(tester, await pull(tester, middle, const Offset(230, 0)));
+      for (final (from, by) in [(inside, 230.0), (const Offset(300, 600), -200.0), (const Offset(60, 600), -50.0)]) {
+        final other = await pull(tester, from, Offset(by, 0));
+        expect(left(tester, LookScreen), 0, reason: '$from');
+        expect(find.byType(SettingsScreen), findsNothing);
+        await letGo(tester, other);
+      }
+      await letGo(tester, await pull(tester, const Offset(61, 600), const Offset(230, 0)));
       await settles(tester);
       expect(tester.router.value, FixedRoute.settings);
     }, variant: iOS);
@@ -189,16 +197,18 @@ void main() {
     testWidgets('leaves a finger nothing to press until the page is in its place', (tester) async {
       await showApp(tester, client: bento(), at: '#/c/c1', moves: true);
       await settles(tester);
-      final pencil = find.byWidgetPredicate(
-        (widget) => widget is Press && widget.focusNode?.debugLabel == 'the pencil of a conversation',
+      final actions = find.byWidgetPredicate(
+        (widget) => widget is Press && widget.focusNode?.debugLabel == 'the actions of a conversation',
       );
       await letGo(tester, await pull(tester, edge, const Offset(60, 0)));
       await tester.pump(const Duration(milliseconds: 100));
       expect(left(tester, TalkScreen), greaterThan(0));
-      await tester.tap(pencil, warnIfMissed: false);
+      await tester.tap(actions, warnIfMissed: false);
       await settles(tester);
       expect((tester.router.value, left(tester, TalkScreen)), (const TalkRoute(talkId), 0));
-      await tester.tap(pencil);
+      await tester.tap(actions);
+      await settles(tester);
+      await tester.tap(find.text('Editar Bento'));
       await settles(tester);
       expect(tester.router.value, isA<EditBotRoute>());
     }, variant: iOS);
@@ -378,13 +388,13 @@ void main() {
       tester,
     ) async {
       final client = FakeClient(oficina());
-      await showApp(tester, client: client, at: editIris.hash);
+      await showApp(tester, client: client, at: editIris.hash, size: const Size(390, 560));
       ScrollPosition scroll() => tester
           .state<ScrollableState>(
             find.descendant(of: find.byType(EditBotScreen), matching: find.byType(Scrollable)).first,
           )
           .position;
-      await tester.dragFrom(const Offset(8, 600), const Offset(0, -150));
+      await tester.dragFrom(const Offset(8, 400), const Offset(0, -150));
       await tester.pumpAndSettle();
       final was = scroll().pixels;
       expect(was, greaterThan(50));
@@ -431,13 +441,13 @@ void main() {
     }, variant: iOS);
 
     testWidgets('opened anew begins at its start', (tester) async {
-      await showApp(tester, client: FakeClient(oficina()), at: editIris.hash);
+      await showApp(tester, client: FakeClient(oficina()), at: editIris.hash, size: const Size(390, 560));
       ScrollPosition scroll() => tester
           .state<ScrollableState>(
             find.descendant(of: find.byType(EditBotScreen), matching: find.byType(Scrollable)).first,
           )
           .position;
-      await tester.dragFrom(const Offset(8, 600), const Offset(0, -150));
+      await tester.dragFrom(const Offset(8, 400), const Offset(0, -150));
       await tester.pumpAndSettle();
       expect(scroll().pixels, greaterThan(50));
       tester.router.up();
@@ -452,7 +462,7 @@ void main() {
     const its = ChannelId('talk-Íris');
     final talkOfIris = EditBotRoute(EditPart.all, iris, back: its);
     // No text is there, which would take the focus.
-    const header = Offset(150, 12);
+    const header = Offset(55, 12);
     // Every page there is: a new fixed one comes by itself.
     final pages = <AppRoute>[
       for (final place in FixedRoute.values)
@@ -648,7 +658,7 @@ void main() {
       await letGo(tester, await pull(tester, edge, const Offset(230, 0)));
       await tester.pumpAndSettle();
       expect(client.commandsOf<MarkRead>(), hasLength(1));
-      expect(FocusManager.instance.primaryFocus?.debugLabel, 'the pencil of a conversation');
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'the actions of a conversation');
     }, variant: iOS);
   });
 
@@ -717,5 +727,53 @@ void main() {
     swipe.dispose();
     field.dispose();
     text.dispose();
+  }, variant: iOS);
+
+  testWidgets('the list below is not veiled when dragging back after opening by its row', (tester) async {
+    await showApp(tester, client: bento(), moves: true);
+    await tester.tap(find.descendant(of: find.byType(TalkRow), matching: find.text('Bento')));
+    await settles(tester);
+    final finger = await pull(tester, edge, const Offset(150, 0));
+    expect(find.byType(HomeScreen), findsOneWidget);
+    for (final element in find.byType(TalkRow).evaluate()) {
+      final moved = find.descendant(of: find.byWidget(element.widget), matching: find.byType(Moved)).first;
+      expect(moved, isNot(paints..rect()));
+    }
+    await letGo(tester, finger);
+    await settles(tester);
+  }, variant: iOS);
+
+  testWidgets('a drag from the edge closes an open profile and leaves menus alone', (tester) async {
+    await showApp(tester, client: bento(), at: '#/c/c1', moves: true);
+    await settles(tester);
+    final who = find.descendant(of: find.byType(TalkHeader), matching: find.bySemanticsLabel('Sobre Bento'));
+    await tester.tap(who.hitTestable().first);
+    await settles(tester);
+    expect(find.byType(PanelScreen), findsOneWidget);
+
+    // Drag short of 28% keeps the profile open.
+    final short = await pull(tester, edge, Offset(phone.width * 0.28 - 10, 0));
+    expect(left(tester, PanelScreen), greaterThan(0));
+    expect(find.byType(TalkScreen), findsOneWidget);
+    await letGo(tester, short);
+    await settles(tester);
+    expect(find.byType(PanelScreen), findsOneWidget);
+    expect(left(tester, PanelScreen), 0);
+
+    // Drag past 28% closes the profile and stays in the conversation.
+    await letGo(tester, await pull(tester, edge, Offset(phone.width * 0.28 + 10, 0)));
+    await settles(tester);
+    expect(find.byType(PanelScreen), findsNothing);
+    expect(tester.router.value, const TalkRoute(talkId));
+
+    // Menus stay untouched by a drag from the edge.
+    await tester.tap(find.bySemanticsLabel(t.conversation.back));
+    await settles(tester);
+    await tester.tap(find.byType(ActionsButton));
+    await settles(tester);
+    expect(find.byType(ActionsMenu), findsOneWidget);
+    await letGo(tester, await pull(tester, edge, Offset(phone.width * 0.5, 0)));
+    await settles(tester);
+    expect(find.byType(ActionsMenu), findsOneWidget);
   }, variant: iOS);
 }

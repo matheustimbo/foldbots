@@ -1,7 +1,9 @@
 import 'dart:math';
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import 'covered.dart';
 import 'still.dart';
 
 /// The ground of a button that takes the width of its card, for an act that asks before it is done.
@@ -47,10 +49,16 @@ void reveal(BuildContext context) {
   final list = Scrollable.maybeOf(context);
   final (around, view) = (placeOf(context), placeOf(list?.context));
   if (list == null || around == null || view == null) return;
-  final by = around.bottom > view.bottom
-      ? min(around.bottom - view.bottom + _room, around.top - view.top - _roomOver)
-      : around.top < view.top
-      ? around.top - view.top - _roomOver
+  final viewport = RenderAbstractViewport.maybeOf(context.findRenderObject());
+  final (top, foot) = switch (viewport) {
+    final CoveredViewport v => (v.coveredTop, v.coveredFoot),
+    _ => (0.0, 0.0),
+  };
+  final visible = Rect.fromLTRB(view.left, view.top + top, view.right, view.bottom - foot);
+  final by = around.bottom > visible.bottom
+      ? min(around.bottom - visible.bottom + _room, around.top - visible.top - _roomOver)
+      : around.top < visible.top
+      ? around.top - visible.top - _roomOver
       : 0.0;
   if (by == 0) return;
   final at = list.position;
