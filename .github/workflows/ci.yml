@@ -35,6 +35,10 @@ jobs:
         env:
           FOLDBOTS_UNICODE_TABLES_REQUIRED: "1"
       - run: mise run check
+        # Two crates have jobs that run all their tests: central in `central`, the ignored ones too, and
+        # gitferry in `gitferry-git`, on two gits. Clippy still builds their tests here.
+        env:
+          FOLDBOTS_CHECK_TESTS: --exclude central --exclude gitferry
 
   # Runs on every pull request and push, with no path filter: the adapter's behavior also depends
   # on Cargo.lock, the toolchain, and the scripts, and a skipped job would leave a required check
