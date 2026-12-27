@@ -1,0 +1,20 @@
+{
+  "commandId": "7f0d3a51-9f7e-4d26-8f0b-6a2f6f1f3c10",
+  "command": {
+    "type": "createRoutine",
+    "plan": {
+      "name": "Resumo da manhã",
+      "botId": "bot_pipa",
+      "channelId": "ch_pipa",
+      "schedule": {
+        "kind": "weekly",
+        "days": [
+          "monday"
+        ],
+        "hour": 8,
+        "minute": 0,
+        "zone": "America/Sao_Paulo"
+      }
+    }
+  }
+}

@@ -1093,6 +1093,7 @@ pub fn message(
         reply_to: None,
         command_id: command.map(super::command_id),
         failure: (state == MessageState::Failed).then_some(FailureReason::Stopped),
+        routine: None,
         state,
     }
 }

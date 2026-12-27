@@ -1,0 +1,78 @@
+{
+  "commandId": "cmd_read_routines-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "routinesRead",
+    "position": "200",
+    "routines": [
+      {
+        "routineId": "routine_1",
+        "revision": 2,
+        "plan": {
+          "name": "Resumo da manhã",
+          "text": "Resuma o que mudou no projeto desde ontem e diga o que está parado.",
+          "botId": "bot_pipa",
+          "channelId": "ch_pipa",
+          "schedule": {
+            "kind": "weekly",
+            "days": [
+              "monday",
+              "tuesday",
+              "wednesday",
+              "thursday",
+              "friday"
+            ],
+            "hour": 8,
+            "minute": 0,
+            "zone": "America/Sao_Paulo"
+          }
+        },
+        "state": {
+          "state": "active"
+        },
+        "nextAt": "2026-12-29T11:00:00Z",
+        "lastRun": {
+          "runId": "run_28",
+          "routineId": "routine_1",
+          "botId": "bot_gota",
+          "dueAt": "2026-12-28T11:00:00Z",
+          "cause": "schedule",
+          "progress": {
+            "kind": "began",
+            "taskId": "task_28",
+            "channelId": "ch_pipa",
+            "messageId": "m_28",
+            "startedAt": "2026-12-28T11:00:00Z",
+            "state": {
+              "state": "finished"
+            },
+            "outcome": {
+              "how": "done"
+            },
+            "endedAt": "2026-12-28T14:00:00Z",
+            "workedSeconds": 184,
+            "result": "Resumo na conversa"
+          }
+        },
+        "notices": []
+      }
+    ],
+    "hasOlder": true,
+    "zone": "America/Sao_Paulo",
+    "removedBots": [
+      {
+        "botId": "bot_gota",
+        "name": "Gota",
+        "job": "Release",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        }
+      }
+    ]
+  }
+}

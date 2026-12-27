@@ -1,0 +1,491 @@
+{
+  "commandId": "cmd_read_folders-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "foldersRead",
+    "folders": [
+      {
+        "name": "001",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "002",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "003",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "004",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "005",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "006",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "007",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "008",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "009",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "010",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "011",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "012",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "013",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "014",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "015",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "016",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "017",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "018",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "019",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "020",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "021",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "022",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "023",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "024",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "025",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "026",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "027",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "028",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "029",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "030",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "031",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "032",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "033",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "034",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "035",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "036",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "037",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "038",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "039",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "040",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "041",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "042",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "043",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "044",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "045",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "046",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "047",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "048",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "049",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "050",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "051",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "052",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "053",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "054",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "055",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "056",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "057",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "058",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "059",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "060",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "061",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "062",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "063",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "064",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "065",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "066",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "067",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "068",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "069",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "070",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "071",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "072",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "073",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "074",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "075",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "076",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "077",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "078",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "079",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "080",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "081",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "082",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "083",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "084",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "085",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "086",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "087",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "088",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "089",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "090",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "091",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "092",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "093",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "094",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "095",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "..😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "state": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "git": true,
+        "botId": "bot_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    ],
+    "more": true
+  }
+}

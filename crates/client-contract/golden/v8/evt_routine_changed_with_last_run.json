@@ -1,0 +1,58 @@
+{
+  "seq": "180",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "routineChanged",
+    "routine": {
+      "routineId": "routine_1",
+      "revision": 1,
+      "plan": {
+        "name": "Resumo da manhã",
+        "text": "Resuma o que mudou no projeto desde ontem e diga o que está parado.",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "schedule": {
+          "kind": "weekly",
+          "days": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "hour": 8,
+          "minute": 0,
+          "zone": "America/Sao_Paulo"
+        }
+      },
+      "state": {
+        "state": "active"
+      },
+      "nextAt": "2026-12-29T11:00:00Z",
+      "lastRun": {
+        "runId": "run_28",
+        "routineId": "routine_1",
+        "botId": "bot_pipa",
+        "dueAt": "2026-12-28T11:00:00Z",
+        "cause": "schedule",
+        "progress": {
+          "kind": "began",
+          "taskId": "task_28",
+          "channelId": "ch_pipa",
+          "messageId": "m_28",
+          "startedAt": "2026-12-28T13:32:00Z",
+          "lateWhy": "computerOff",
+          "state": {
+            "state": "finished"
+          },
+          "outcome": {
+            "how": "done"
+          },
+          "endedAt": "2026-12-28T14:00:00Z",
+          "workedSeconds": 184
+        }
+      },
+      "notices": []
+    }
+  }
+}

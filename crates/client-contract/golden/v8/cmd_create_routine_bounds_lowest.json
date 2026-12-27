@@ -1,0 +1,19 @@
+{
+  "commandId": "cmd_create_routine_bounds_lowest-0f3a9c2e7b5d",
+  "command": {
+    "type": "createRoutine",
+    "plan": {
+      "name": "Resumo da manhã",
+      "text": "Resuma o que mudou no projeto desde ontem e diga o que está parado.",
+      "botId": "bot_pipa",
+      "channelId": "ch_pipa",
+      "schedule": {
+        "kind": "weekly",
+        "days": [],
+        "hour": 0,
+        "minute": 0,
+        "zone": "Europe/Lisbon"
+      }
+    }
+  }
+}

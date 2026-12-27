@@ -1,3 +1,4 @@
+import 'package:app/screens/new_bot/making_words.dart';
 import 'package:app/words/sentences.dart';
 import 'package:app/words/words.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,6 +23,23 @@ void main() {
         t.devices.noAnswer,
         t.devices.noAnswer,
       ],
+    );
+  });
+
+  test('says of a full space and of full notices what is true where it is said', () {
+    const full = Rejected(CommandRejectionKnown.spaceFull);
+    expect(
+      notSentText(full),
+      'Não enviada. O espaço está cheio. O texto continua aqui para você enviar quando houver lugar.',
+    );
+    expect(whyNot(full), 'O espaço está cheio. Tente de novo quando houver lugar.');
+    const notices = Rejected(CommandRejectionKnown.noticesFull);
+    final edited = failedEditText(const ClientState(), const EditBot(botId: BotId('bot-1')), const Failed(notices));
+    expect(edited.says, 'Há avisos demais deste bot esperando. Dispense alguns em outro aparelho.');
+    expect(whyNot(notices), 'Há avisos demais esperando. Dispense alguns antes.');
+    expect(
+      whyNot(const Rejected(CommandRejectionKnown.botNotInChannel)),
+      'O bot não está nessa conversa, ou ela não existe mais.',
     );
   });
 

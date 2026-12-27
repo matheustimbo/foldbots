@@ -1,0 +1,9 @@
+{
+  "commandId": "cmd_read_folder_notices-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "folderNoticesRead",
+    "botId": "bot_pipa",
+    "notices": []
+  }
+}

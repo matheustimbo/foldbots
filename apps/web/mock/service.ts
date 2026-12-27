@@ -1022,6 +1022,16 @@ export class MockService {
       case "readTask":
       case "cancelTask":
         return rejected(this.#version >= 7 ? "notOffered" : "unknownCommand");
+      case "readRoutines":
+      case "readRoutineRuns":
+      case "createRoutine":
+      case "changeRoutine":
+      case "pauseRoutine":
+      case "resumeRoutine":
+      case "runRoutine":
+      case "removeRoutine":
+      case "dismissRoutineNotice":
+        return rejected(this.#version >= 8 ? "notOffered" : "unknownCommand");
       case "answerAuthorization":
       case "$unknown":
         return rejected("unknownCommand");
@@ -1196,6 +1206,9 @@ export class MockService {
       case "spacesChanged":
       case "updateChanged": // `updater` holds it
       case "taskChanged":
+      case "routineChanged":
+      case "routineRemoved":
+      case "routineRunChanged":
       case "messageAdded":
       case "messageDelta":
       case "taskStateChanged":

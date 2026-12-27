@@ -1,0 +1,28 @@
+{
+  "commandId": "7f0d3a51-9f7e-4d26-8f0b-6a2f6f1f3c10",
+  "at": "2026-12-28T11:00:00Z",
+  "reply": {
+    "type": "routineRunsRead",
+    "routineId": "routine_1",
+    "runs": [
+      {
+        "runId": "run_28",
+        "routineId": "routine_1",
+        "botId": "bot_pipa",
+        "dueAt": "2026-12-28T11:00:00Z",
+        "cause": "schedule",
+        "progress": {
+          "kind": "began",
+          "taskId": "task_28",
+          "channelId": "ch_pipa",
+          "messageId": "m_28",
+          "startedAt": "2026-12-28T11:00:00Z",
+          "state": {
+            "state": "running"
+          }
+        }
+      }
+    ],
+    "hasOlder": false
+  }
+}
