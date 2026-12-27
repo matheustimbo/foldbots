@@ -1018,6 +1018,10 @@ export class MockService {
         return this.#abilities.includes("updates") ? this.updater.answer(command) : rejected("notOffered");
       case "dismissUpdateNotice":
         return this.#version >= 6 ? this.updater.answer(command) : rejected("unknownCommand");
+      case "readTasks":
+      case "readTask":
+      case "cancelTask":
+        return rejected(this.#version >= 7 ? "notOffered" : "unknownCommand");
       case "answerAuthorization":
       case "$unknown":
         return rejected("unknownCommand");
@@ -1191,6 +1195,7 @@ export class MockService {
       case "computerChanged": // `loseComputer` holds it
       case "spacesChanged":
       case "updateChanged": // `updater` holds it
+      case "taskChanged":
       case "messageAdded":
       case "messageDelta":
       case "taskStateChanged":

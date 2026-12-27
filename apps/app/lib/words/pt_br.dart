@@ -128,6 +128,8 @@ class Words {
     .updateOpen => 'O FoldBots já está se atualizando.',
     .updateChanging => 'A troca de versão já começou e não dá mais para cancelar.',
     .needsComputer => 'Essa atualização só pode ser feita no computador.',
+    .taskNotFound => 'Essa tarefa não existe mais.',
+    .taskEnded => 'Essa tarefa já terminou.',
   };
   String get refusalUndecodable => 'O serviço não conseguiu ler o que foi enviado.';
   String get refusalUnknownReply => 'O serviço respondeu algo que esta versão não conhece.';

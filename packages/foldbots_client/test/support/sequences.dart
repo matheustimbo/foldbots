@@ -11,6 +11,15 @@ const _contract = '../../crates/client-contract';
 /// The cases the contract writes for every client.
 Json contractCases() => _read(File('$_contract/cases.json'));
 
+/// The text of every recorded frame of [version] whose name starts with [prefix].
+Map<String, String> frames(int version, String prefix) => {
+  for (final f in Directory(
+    '$_contract/golden/v$version',
+  ).listSync().whereType<File>())
+    if (f.uri.pathSegments.last.startsWith(prefix))
+      f.uri.pathSegments.last: f.readAsStringSync(),
+};
+
 /// By the name of the file.
 Map<String, Json> sequences() {
   final files =
