@@ -643,7 +643,7 @@ async fn an_instance_shows_under_the_name_written_on_it() {
             .await;
         let settings: Value = admin.call(ReadSettings(json!({}))).await.expect("settings");
         let mut instances = settings["providerInstances"].clone();
-        let name = "Lia (FoldBots, só para o bot)";
+        let name = "FoldBots, só para o bot: Lia";
         instances["claude_lab"]["displayName"] = json!(name);
         let named = json!({ "patch": { "providerInstances": instances } });
         admin.call(RawSettings(named)).await.expect("the name");

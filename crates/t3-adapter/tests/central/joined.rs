@@ -428,7 +428,7 @@ async fn a_bot_made_from_the_app_answers_its_first_message_beside_those_of_the_f
     let project = project.expect("a project of its own");
     assert_eq!(project["workspaceRoot"], record["now"]["folder"]);
     let mut own = two.lab.registered(pipa);
-    own["displayName"] = json!("Pipa (FoldBots, só para o bot)");
+    own["displayName"] = json!("FoldBots, só para o bot: Pipa");
     assert_eq!(two.lab.t3.state().instances[&instance(pipa)], own);
 
     // The node was told what is forbidden before anything else, and nothing was asked but this.

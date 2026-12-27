@@ -772,6 +772,15 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   was said there, since the contract has no author for it but the bot.
   (`a_turn_someone_begins_on_another_instance_is_stopped`,
   `a_turn_elsewhere_while_the_server_was_off_is_told`, `a_message_behind_a_turn_elsewhere_is_answered`)
+- **What the gate does of that.** While the thread, a turn under way there or the session that asks is on an
+  instance that is no bot's, the node's gate answers no request, puts none aside, sets no mode and lets
+  nothing go on. Each session in `providerSessions` has its `providerInstanceId`, and a request that is
+  `live` names its session. A stop, an interrupt and a turn taken back pass.
+  (`on_the_owners_own_instance_the_gate_only_stops`)
+- **What the gate cannot keep from it.** The mode and the words left in the thread while it was on the
+  bot's own go along: the owner's instance starts in the thread's mode, `full-access` too, with the whole
+  conversation before the owner's message, as a "context handoff".
+  (`what_is_left_in_a_thread_goes_with_it_to_the_owners_own_instance`)
 - **What a client asks for by name**: a new title, a commit message, a branch name, a review guide,
   a fork. The connector asks for none, and nothing begins them by itself.
 

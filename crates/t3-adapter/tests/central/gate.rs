@@ -4,6 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
+use broker::Provision;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use t3_adapter::engine::shown_as;
@@ -228,6 +229,42 @@ async fn nothing_of_the_owners_own_is_told() {
     assert_eq!(projects, json!({ "projects": [of_lia] }));
 }
 
+/// When what the gate itself asks of T3 Code fails, that call alone does, and nothing of why is told.
+#[tokio::test]
+async fn a_failure_behind_the_gate_ends_one_call_and_tells_nothing() {
+    let lab = Lab::new().await;
+    let mut raw = Raw::open(&lab).await;
+    lab.t3.state().no_projects = true;
+    lab.t3.state().no_settings = true;
+    let none: Result<Value, Value> = Err(json!("FoldbotsGateNoAnswer"));
+    for tag in ["foldbots.projects", "server.getSettings"] {
+        assert_eq!(raw.answer(tag, json!({})).await, none, "{tag}");
+    }
+    let made = raw.commands("thread.create", thread("p", "lia")).await;
+    assert_eq!(made, none);
+    lab.t3.state().no_projects = false;
+    raw.answer("foldbots.projects", json!({}))
+        .await
+        .expect("on the same connection");
+}
+
+/// The node's own calls go on after T3 Code was gone.
+#[tokio::test]
+async fn the_node_connects_again_after_t3_code_was_gone() {
+    let mut lab = Lab::new().await;
+    let registered = async |lab: &Lab| lab.gate.as_ref().expect("the node").registered().await;
+    assert_eq!(registered(&lab).await.expect("read").len(), 2);
+    lab.t3.stop().await;
+    soon(async {
+        while registered(&lab).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    lab.t3.again().await;
+    assert_eq!(registered(&lab).await.expect("read again").len(), 2);
+}
+
 /// What is no frame ends its connection, and only that one. So does more than a caller may ask at once.
 #[tokio::test]
 async fn what_is_no_frame_ends_its_connection_alone() {
@@ -402,13 +439,13 @@ async fn the_central_service_holds_no_key() {
 async fn an_instance_shows_under_its_bots_name() {
     let lab = Lab::new().await;
     let shown = |bot: &str| lab.t3.state().instances[&instance(bot)]["displayName"].clone();
-    assert_eq!(shown("lia"), "lia (FoldBots, só para o bot)");
+    assert_eq!(shown("lia"), "FoldBots, só para o bot: lia");
     let server = lab.server().await;
     let mut owner = Owner::open(server.addr()).await;
     owner.write("lia", "oi").await;
     lab.t3.until_asked(1).await;
     let named = |state: &super::t3::State| {
-        state.instances[&instance("lia")]["displayName"] == "Lia (FoldBots, só para o bot)"
+        state.instances[&instance("lia")]["displayName"] == "FoldBots, só para o bot: Lia"
     };
     lab.t3.until(named).await;
     // It is still the node's, and nothing else of it changed.

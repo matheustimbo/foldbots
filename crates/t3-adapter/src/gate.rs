@@ -12,7 +12,11 @@
 //! - **What passes** is written anew from what was understood of it.
 //! - **What T3 Code answers** goes back whole for a thread of a bot. Of the settings only the bots' own
 //!   instances go back, and of the projects only those of the bots' folders: no title, no project, no
-//!   thread and no provider of the owner's own.
+//!   thread and no provider of the owner's own. When one of those fails, or T3 Code gives no answer, the
+//!   caller is told so and nothing of why.
+//! - **A bot's thread can be on an instance of the owner's own**, when someone picks one there. What asks
+//!   there then has the owner's power, so nothing of it is answered, no mode is set and nothing goes on
+//!   ([`list::is_a_bots`]). It still stops.
 //! - **Each connection has its own to T3 Code**, made with the node's session as it comes and gone with
 //!   it, so either side may stop and start again.
 //!
@@ -187,6 +191,7 @@ async fn accept(listener: UnixListener, behind: Arc<Behind>) {
             continue;
         }
         let Ok(turn) = room.clone().try_acquire_owned() else {
+            behind.say(Refused::Caller);
             continue;
         };
         let behind = behind.clone();
@@ -358,6 +363,13 @@ impl Call {
                 )
             }
             Err(Not::Done(CallError::Failure(cause))) => Told::End(self.id, failure(cause)),
+            Err(Not::Answered) => {
+                let error = json!({ "_tag": NO_ANSWER });
+                Told::End(
+                    self.id,
+                    failure(json!([{ "_tag": "Fail", "error": error }])),
+                )
+            }
             Err(Not::Done(_)) => Told::Gone,
         };
         let _ = self.tell.send(told).await;
@@ -404,9 +416,7 @@ impl Call {
                 payload,
                 first,
             } => {
-                if !self.holds(first).await? {
-                    return Err(Not::Passed(Refused::Place));
-                }
+                self.holds(first).await?;
                 let transport = &self.client.connection.transport;
                 let answer = transport.unary(tag, payload, Slot::untracked()).await;
                 answer.map_err(Not::Done)
@@ -415,15 +425,14 @@ impl Call {
         }
     }
 
-    /// Whether what must be so before the command goes is so.
-    async fn holds(&self, first: First) -> std::result::Result<bool, Not> {
-        match first {
-            First::Nothing => Ok(true),
+    /// Sees that what must be so before the command goes is so.
+    async fn holds(&self, first: First) -> std::result::Result<(), Not> {
+        let (is_so, else_) = match first {
+            First::Nothing => return Ok(()),
             First::ProjectIsOf { project, folder } => {
-                let all = self.projects().await?;
-                Ok(all
-                    .iter()
-                    .any(|p| p.id.as_str() == project && p.workspace_root == folder))
+                let mut all = self.projects().await?.into_iter();
+                let is_so = all.any(|p| p.id.as_str() == project && p.workspace_root == folder);
+                (is_so, Refused::Place)
             }
             First::SessionIsOf { session, thread } => {
                 let work = self
@@ -431,8 +440,25 @@ impl Call {
                     .call(GetThreadWork::new(ThreadId::new(thread)))
                     .await?;
                 let mut open = work.provider_sessions.iter();
-                Ok(open.any(|open| open.id.as_str() == session))
+                let is_so = open.any(|open| open.id.as_str() == session);
+                (is_so, Refused::Place)
             }
+            First::IsABots { thread, of } => {
+                let fields = ["runs", "providerSessions", "runtimeRequests"];
+                let read = json!({ "threadId": thread, "fields": fields });
+                let transport = &self.client.connection.transport;
+                let now = transport.unary(list::READ, read, Slot::untracked()).await;
+                let is_so = match now {
+                    Ok(now) => list::is_a_bots(&now, &of, &self.behind.bots),
+                    Err(CallError::Failure(_)) => false,
+                    Err(gone) => return Err(Not::Done(gone)),
+                };
+                (is_so, Refused::Elsewhere)
+            }
+        };
+        match is_so {
+            true => Ok(()),
+            false => Err(Not::Passed(else_)),
         }
     }
 
@@ -481,15 +507,19 @@ impl Call {
 /// Why a call has no value.
 enum Not {
     Passed(Refused),
+    /// T3 Code's own failure, of a call that goes there as it was asked.
     Done(CallError),
+    /// What the gate itself asked of T3 Code failed. Why can hold what is not the caller's to know.
+    Answered,
 }
 
 impl From<T3Error> for Not {
     fn from(error: T3Error) -> Self {
-        Self::Done(match error {
-            T3Error::Rejected { cause, .. } => CallError::Failure(cause),
-            _ => CallError::Disconnected,
-        })
+        match error {
+            // The caller makes another connection, and hears then that the session is not taken.
+            T3Error::Auth { .. } => Self::Done(CallError::Disconnected),
+            _ => Self::Answered,
+        }
     }
 }
 
@@ -510,6 +540,9 @@ impl Behind {
 /// The error of a call that did not pass.
 const REFUSED: &str = "FoldbotsGateRefused";
 
+/// The error of a call that T3 Code did not do for the gate.
+const NO_ANSWER: &str = "FoldbotsGateNoAnswer";
+
 /// Why there is nothing behind the gate, told in place of all else.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct NoEngine {
@@ -520,6 +553,11 @@ struct NoEngine {
 /// Whether the gate, and not T3 Code, refused the call.
 pub(crate) fn refused(cause: &Value) -> bool {
     cause[0]["error"]["_tag"] == REFUSED
+}
+
+/// Whether T3 Code did not do for the gate what the call needs.
+pub(crate) fn no_answer(cause: &Value) -> bool {
+    cause[0]["error"]["_tag"] == NO_ANSWER
 }
 
 /// Whether T3 Code took no session of the node's, by what a connection ended with.

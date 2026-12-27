@@ -61,6 +61,8 @@ pub struct State {
     pub garbled: Option<String>,
     /// The settings are neither read nor changed: each call for them fails.
     pub no_settings: bool,
+    /// The list of projects fails.
+    pub no_projects: bool,
     /// The turn whose tool was cancelled goes on.
     pub goes_on: bool,
     /// A thread that was deleted still reads, with the time of it.
@@ -449,6 +451,7 @@ impl Shared {
                 "environmentId": "e", "serverVersion": "0.1.17",
                 "orchestrationProtocolVersion": 2
             })),
+            ("GET", "/api/projects") if state.no_projects => Reply::Body(500, Vec::new()),
             ("GET", "/api/projects") => Reply::json(json!({ "projects": state.projects })),
             ("POST", "/api/auth/websocket-ticket/rpc") if state.no_session => {
                 Reply::Body(401, Vec::new())
@@ -570,13 +573,27 @@ impl Shared {
                 let thread = payload["threadId"].as_str().expect("a thread");
                 Some(match state.threads.get(thread) {
                     Some(thread) if !thread.deleted || state.shows_deleted => {
-                        let sessions = thread
-                            .session
+                        // A session is of the instance whose turn began last.
+                        let last = thread.runs.iter().rfind(|run| began(run));
+                        let of =
+                            last.map_or(&thread.about["modelSelection"]["instanceId"], |run| {
+                                &run["providerInstanceId"]
+                            });
+                        let session = |id: Value, status: &str| json!({ "id": id, "status": status, "providerInstanceId": of });
+                        let own = thread.session.iter();
+                        let own = own.map(|n| session(json!(format!("session-{n}")), "ready"));
+                        // The tests name one of their own for what asks. Nothing of it is left to end.
+                        let ways = thread
+                            .requests
                             .iter()
-                            .map(|n| json!({ "id": format!("session-{n}"), "status": "ready" }));
+                            .map(|asked| &asked["responseCapability"]);
+                        let asking = ways.map(|way| way["providerSessionId"].clone());
+                        let asking = asking.filter(|id| !id.is_null());
+                        let sessions = own.chain(asking.map(|id| session(id, "stopped")));
                         Ok(json!({
                             "thread": thread.about, "runs": thread.runs,
-                            "providerSessions": sessions.collect::<Vec<_>>()
+                            "providerSessions": sessions.collect::<Vec<_>>(),
+                            "runtimeRequests": thread.requests
                         }))
                     }
                     held => {

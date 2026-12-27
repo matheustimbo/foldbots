@@ -113,16 +113,26 @@ pub const TESTED_VERSIONS: [&str; 1] = ["0.1.17"];
 pub const ORCHESTRATION_PROTOCOL: u32 = 2;
 
 /// What a bot's instance is called in T3 Code, so that whoever picks one for a thread of their own sees whose
-/// it is. The owner reads it, so it is in their language.
+/// it is. The owner reads it, so it is in their language. That it is a bot's comes first: a name comes from the
+/// central service, and none can push it out of sight, or stand for another instance.
 pub fn shown_as(name: &str) -> String {
-    let plain = |c: char| if c.is_control() { ' ' } else { c };
+    let plain = |c: char| match c.is_alphanumeric() || c.is_ascii_punctuation() {
+        true => c,
+        false => ' ',
+    };
     let name: String = name.chars().map(plain).take(60).collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    format!("{name} (FoldBots, só para o bot)")
+    match name.is_empty() {
+        true => "FoldBots, só para o bot".to_owned(),
+        false => format!("FoldBots, só para o bot: {name}"),
+    }
 }
 
 pub struct T3Engine {
-    client: T3Client,
+    /// The connection every call shares. T3 Code closes it when it stops, and the next call makes another.
+    client: tokio::sync::Mutex<T3Client>,
+    /// Where that one goes, and with what. `None` for an engine that was given its connection alone.
+    again: Option<(Endpoint, SessionToken)>,
     runs_as: HashMap<BotId, ModelSelection>,
     /// The bots registered now, whom the gate lets through.
     bots: Bots,
@@ -136,22 +146,35 @@ impl T3Engine {
     /// `orchestration:operate`.
     pub fn new(client: T3Client, runs_as: HashMap<BotId, ModelSelection>) -> Self {
         Self {
-            client,
+            client: client.into(),
+            again: None,
             runs_as,
             bots: Bots::default(),
             _gate: None,
         }
     }
 
-    /// The same with the gate of the node whose own folder is `run`, for the bots registered here.
+    /// The same with the gate of the node whose own folder is `run`, for the bots registered here. It connects
+    /// again by itself.
     pub(crate) fn with_gate(
         mut self,
         run: &Path,
         endpoint: Endpoint,
         session: SessionToken,
     ) -> Result<Self, SocketError> {
+        self.again = Some((endpoint.clone(), session.clone()));
         self._gate = Some(Gate::open(run, endpoint, session, self.bots.clone())?);
         Ok(self)
+    }
+
+    async fn client(&self) -> Result<T3Client, EngineError> {
+        let mut client = self.client.lock().await;
+        if let Some((endpoint, session)) = self.again.as_ref().filter(|_| !client.is_open()) {
+            *client = T3Client::connect(endpoint, session)
+                .await
+                .map_err(|_| EngineError)?;
+        }
+        Ok(client.clone())
     }
 }
 
@@ -161,8 +184,8 @@ impl Engine for T3Engine {
         project: &broker::ProjectId,
         slot: Slot,
     ) -> Result<Vec<ThreadEntry>, EngineError> {
-        let mut shell = self
-            .client
+        let client = self.client().await?;
+        let mut shell = client
             .subscribe_holding(SubscribeShell {}, slot)
             .await
             .map_err(|_| EngineError)?;
@@ -177,7 +200,7 @@ impl Engine for T3Engine {
         slot: Slot,
     ) -> Result<Option<broker::ProjectId>, EngineError> {
         let request = GetThreadSummary::new(ThreadId::new(thread.as_str()));
-        let Some(summary) = found(self.client.call_holding(request, slot).await)? else {
+        let Some(summary) = found(self.client().await?.call_holding(request, slot).await)? else {
             return Ok(None);
         };
         broker::ProjectId::parse(summary.thread.project_id.as_str())
@@ -191,7 +214,7 @@ impl Engine for T3Engine {
         slot: Slot,
     ) -> Result<Option<ThreadView>, EngineError> {
         let request = GetThreadProjection::messages(ThreadId::new(thread.as_str()));
-        match found(self.client.call_holding(request, slot).await)? {
+        match found(self.client().await?.call_holding(request, slot).await)? {
             Some(projection) => view(projection).map(Some),
             None => Ok(None),
         }
@@ -205,12 +228,13 @@ impl Engine for T3Engine {
     ) -> Result<broker::ThreadId, EngineError> {
         let selection = self.runs_as.get(bot).ok_or(EngineError)?;
         let thread = ThreadId::random();
+        let client = self.client().await?;
         for command in commands(selection, &thread, launch) {
             let dispatch = DispatchCommand {
                 command_id: CommandId::random(),
                 command,
             };
-            self.client
+            client
                 .call_holding(dispatch, slot.clone())
                 .await
                 .map_err(|_| EngineError)?;
@@ -225,7 +249,8 @@ impl Provision for T3Engine {
     }
 
     async fn version(&self) -> Result<EngineVersion, EngineError> {
-        self.client
+        self.client()
+            .await?
             .environment()
             .await
             .map(|environment| known(&environment))
@@ -272,7 +297,7 @@ impl Provision for T3Engine {
             },
             Some(_) => return Err(EngineError),
         };
-        change_one(&self.client, change)
+        change_one(&self.client().await?, change)
             .await
             .map_err(|_| EngineError)?;
         let registered = Registered {
@@ -303,7 +328,7 @@ impl Provision for T3Engine {
         match self.instances().await?.get(&instance_id) {
             None => Ok(()),
             Some(held) if starts(held, start) => change_one(
-                &self.client,
+                &self.client().await?,
                 ProviderInstanceMutation::Remove { instance_id },
             )
             .await
@@ -388,7 +413,8 @@ pub(crate) async fn name_instance(
 impl T3Engine {
     /// Every provider instance in T3 Code's settings.
     async fn instances(&self) -> Result<BTreeMap<ProviderInstanceId, Value>, EngineError> {
-        self.client
+        self.client()
+            .await?
             .call(GetSettings {})
             .await
             .map(|settings| settings.provider_instances)
@@ -508,6 +534,19 @@ mod tests {
     use super::*;
     use crate::ids::ProviderInstanceId;
     use serde_json::{Value, json};
+
+    /// Whose the instance is stands first, and nothing in a name hides it.
+    #[test]
+    fn a_name_cannot_hide_that_an_instance_is_a_bots() {
+        assert_eq!(
+            shown_as("Zé da Loja-2"),
+            "FoldBots, só para o bot: Zé da Loja-2"
+        );
+        let blank = "\u{2800}".repeat(54);
+        let hidden = shown_as(&format!("Claude{blank}\u{202e}\u{200b}\n x"));
+        assert_eq!(hidden, "FoldBots, só para o bot: Claude");
+        assert_eq!(shown_as(&blank), "FoldBots, só para o bot");
+    }
 
     /// A version the contract suite ran confined bots on is tested, any other is not, a nightly of
     /// the same number and a later one among them. Another orchestration protocol is one the

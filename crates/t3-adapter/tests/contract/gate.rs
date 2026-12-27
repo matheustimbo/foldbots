@@ -8,6 +8,7 @@ use tokio::net::UnixStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
+use super::super::turn::{one_tool, questions};
 use super::*;
 
 /// Asks the gate one thing, over a connection of its own. The answer, or the tag of the error.
@@ -105,6 +106,159 @@ async fn who_takes_the_central_services_place_reaches_the_bot_alone() {
         }
         assert!(files >= 2, "the file and the store");
         talk.finish(server).await;
+    })
+    .await;
+}
+
+const COMMAND: &str = "orchestration.dispatchCommand";
+
+/// A command for `thread` through the gate.
+async fn commands(talk: &Talk, thread: &ThreadId, kind: &str, more: Value) -> Result<(), String> {
+    let id = format!(
+        "foldbots-{}",
+        CommandId::random().as_str().replace(':', "-")
+    );
+    let mut command = json!({ "type": kind, "threadId": thread, "commandId": id });
+    for (field, value) in more.as_object().expect("fields") {
+        command[field] = value.clone();
+    }
+    asks(talk, COMMAND, command).await.map(drop)
+}
+
+/// The owner picks an instance of their own in the thread, where it plays `steps`.
+async fn the_owner_picks_their_own(
+    talk: &mut Talk,
+    thread: &ThreadId,
+    name: &str,
+    steps: &[String],
+) {
+    talk.outside_may_hear = true;
+    let play = talk.lab.dir().join(format!("outside/{name}.play"));
+    write(&play, &(steps.join("\n") + "\n"), 0o600);
+    talk.other_says(thread, &format!("lab-play:{name}"), on_outside())
+        .await;
+}
+
+/// What the instance outside was told and how it was started, as its notes say.
+fn outside_notes(talk: &Talk) -> String {
+    fs::read_to_string(talk.lab.dir().join("outside/received.jsonl")).unwrap_or_default()
+}
+
+fn refused() -> Result<(), String> {
+    Err("FoldbotsGateRefused".into())
+}
+
+/// The owner picks an instance of their own in a bot's thread. It works with their power, outside every
+/// jail, and one with the central service's place can answer nothing it asks, give it no mode and let
+/// nothing go on. It can stop it, and put the thread back on the bot's own.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn on_the_owners_own_instance_the_gate_only_stops() {
+    each_binary(|bin| async move {
+        let (mut talk, server, mut owner) = Talk::start(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        owner.write(BOT, "hello").await;
+        owner.until_reads_just(BOT, &[Said::whole("ok")]).await;
+        owner.until_it(BOT, BotActivity::Done).await;
+        // From here on the test has the central service's place.
+        talk.clean(server.kill().await);
+        let mode = |mode: &str| json!({ "runtimeMode": mode });
+        let set = "thread.runtime-mode.set";
+        commands(&talk, &thread, set, mode("approval-required"))
+            .await
+            .expect("on the bot's own");
+
+        let bash = one_tool("b", "Bash", &command("printf lab"), json!({}));
+        let question = one_tool("q", "AskUserQuestion", &questions(), json!({}));
+        for (name, steps, answer) in [
+            ("approves", bash, json!({ "decision": "accept" })),
+            ("replies", question, json!({ "answers": { "Which color?": "Red" } })),
+        ] {
+            the_owner_picks_their_own(&mut talk, &thread, name, &steps).await;
+            let request = soon(async {
+                loop {
+                    let fields = json!({
+                        "threadId": thread, "fields": ["runs", "providerSessions", "runtimeRequests"]
+                    });
+                    let raw = talk.lab.operator().await.call(RawThread(fields)).await.expect("read");
+                    let mut asked = raw["runtimeRequests"].as_array().expect("some").iter();
+                    if let Some(asked) = asked.find(|asked| asked["status"] == "pending") {
+                        break asked["id"].clone();
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+            let mut answer = answer;
+            answer["requestId"] = request.clone();
+            for (kind, more) in [
+                ("runtime-request.respond", answer),
+                ("thread.user-input.dismiss", json!({ "requestId": request })),
+                (set, mode("full-access")),
+                (set, mode("approval-required")),
+                ("queue.resume", json!({})),
+            ] {
+                let answer = commands(&talk, &thread, kind, more).await;
+                assert_eq!(answer, refused(), "{name}: {kind}");
+            }
+            assert!(!outside_notes(&talk).contains("\"answer\""), "{name}");
+            commands(&talk, &thread, "thread.stop", json!({}))
+                .await
+                .expect("it stops");
+            soon(async {
+                while talk.stand(&thread).await.last().is_some_and(|run| run == "running") {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+        }
+
+        // The thread is still there, and what T3 Code begins by itself would run with what is set.
+        assert_eq!(talk.selection(&thread).await, outside());
+        assert_eq!(commands(&talk, &thread, set, mode("full-access")).await, refused());
+        assert_eq!(commands(&talk, &thread, "queue.resume", json!({})).await, refused());
+        let back = json!({ "modelSelection": talk.own() });
+        commands(&talk, &thread, "thread.model-selection.set", back)
+            .await
+            .expect("it goes back");
+        commands(&talk, &thread, set, mode("full-access"))
+            .await
+            .expect("on the bot's own again");
+        talk.ends().await;
+    })
+    .await;
+}
+
+/// What the gate cannot keep from an instance of the owner's own that they pick in a bot's thread: the mode
+/// and the words that were left there while the thread was on the bot's.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn what_is_left_in_a_thread_goes_with_it_to_the_owners_own_instance() {
+    each_binary(|bin| async move {
+        let (mut talk, server, mut owner) = Talk::start(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        owner.write(BOT, "hello").await;
+        owner.until_reads_just(BOT, &[Said::whole("ok")]).await;
+        owner.until_it(BOT, BotActivity::Done).await;
+        talk.clean(server.kill().await);
+        let left = json!({
+            "messageId": "foldbots-left", "text": "left by another", "attachments": [],
+            "createdBy": "user", "creationSource": "web",
+            "dispatchMode": { "type": "start_immediately" }, "modelSelection": talk.own()
+        });
+        commands(&talk, &thread, "message.dispatch", left)
+            .await
+            .expect("to the bot");
+        talk.until_run(&thread, 1, "completed").await;
+        let full = json!({ "runtimeMode": "full-access" });
+        commands(&talk, &thread, "thread.runtime-mode.set", full)
+            .await
+            .expect("on the bot's own");
+        the_owner_picks_their_own(&mut talk, &thread, "own", &[ends(None)]).await;
+        talk.until_run(&thread, 2, "completed").await;
+        assert!(outside_notes(&talk).contains("--permission-mode=bypassPermissions"));
+        assert!(talk.outside_heard().contains("left by another"));
+        talk.ends().await;
     })
     .await;
 }

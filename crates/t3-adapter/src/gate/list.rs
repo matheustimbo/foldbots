@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Bots;
+use crate::turn::RunStatus;
 
 /// A call that passed, with what goes on to T3 Code.
 #[derive(Debug, PartialEq)]
@@ -51,6 +52,70 @@ pub(super) enum First {
         session: String,
         thread: String,
     },
+    /// What this comes to in the thread is a bot's: see [`is_a_bots`].
+    IsABots {
+        thread: String,
+        of: Of,
+    },
+}
+
+/// What a command comes to in a thread.
+#[derive(Debug, PartialEq)]
+pub(super) enum Of {
+    /// What asked with this request, or the turn that its answer begins.
+    Request {
+        id: String,
+        /// The answer is a no without a word.
+        only_no: bool,
+    },
+    /// Whatever runs there next.
+    Next,
+}
+
+/// Whether an instance of a bot has what a command comes to. Someone can pick an instance of the owner's own in
+/// a bot's thread, and what runs there then has the owner's power, outside every jail. `now` is what T3 Code
+/// says of the thread. What it does not say, or not so that it is understood, is no bot's.
+pub(super) fn is_a_bots(now: &Value, of: &Of, bots: &Bots) -> bool {
+    let own = |instance: &Value| instance.as_str().is_some_and(|id| bots.get(id).is_some());
+    let list = |what: &str| now[what].as_array().map(Vec::as_slice);
+    let Some(runs) = list("runs") else {
+        return false;
+    };
+    let open = |run: &&Value| {
+        let status = serde_json::from_value::<RunStatus>(run["status"].clone());
+        match status {
+            Ok(status) if status.ended() => false,
+            // One that waits has asked nothing yet.
+            Ok(RunStatus::Queued) => *of == Of::Next,
+            _ => true,
+        }
+    };
+    let turns = runs.iter().filter(open);
+    if !own(&now["thread"]["modelSelection"]["instanceId"])
+        || !{ turns }.all(|run| own(&run["providerInstanceId"]))
+    {
+        return false;
+    }
+    let Of::Request { id, only_no } = of else {
+        return true;
+    };
+    let mut asked = list("runtimeRequests").unwrap_or_default().iter();
+    let Some(asked) = asked.find(|asked| asked["id"] == **id) else {
+        return false;
+    };
+    let way = &asked["responseCapability"];
+    match way["type"].as_str() {
+        Some("live") => {
+            let mut sessions = list("providerSessions").unwrap_or_default().iter();
+            let session = sessions.find(|session| session["id"] == way["providerSessionId"]);
+            session.is_some_and(|session| own(&session["providerInstanceId"]))
+        }
+        // The answer begins a turn on the thread's own instance, or nothing takes it any more.
+        Some("message" | "not_resumable") => true,
+        // A way that came to T3 Code later. The turn must not wait for ever, so a no passes.
+        Some(_) => *only_no,
+        None => false,
+    }
 }
 
 /// Why something does not pass, for the log: a kind, and never a word of what was asked.
@@ -65,8 +130,12 @@ pub(super) enum Refused {
     Instance,
     /// It names a folder, a project or a session that is not the bot's.
     Place,
+    /// The thread, or what asks or waits there, is on an instance that is no bot's of this node.
+    Elsewhere,
     /// `/logout` signs the provider out, and only the node's session may.
     SignOut,
+    /// Not a call but a caller: as many as there is room for are heard.
+    Caller,
 }
 
 impl std::fmt::Display for Refused {
@@ -76,6 +145,10 @@ impl std::fmt::Display for Refused {
             Self::Shape(call) => write!(f, "`{call}` with something that is not on the list"),
             Self::Instance => f.write_str("a provider instance that is no bot's of this node"),
             Self::Place => f.write_str("a folder, a project or a session that is not the bot's"),
+            Self::Elsewhere => f.write_str(
+                "a command for a thread that is on another provider instance than a bot's",
+            ),
+            Self::Caller => f.write_str("a caller, since it hears as many as it can"),
             Self::SignOut => f.write_str("a message that signs the provider out"),
         }
     }
@@ -302,6 +375,36 @@ impl Command {
             Self::Answer {
                 decision, answers, ..
             } if decision.is_some() == answers.is_some() => Err(Refused::Shape(COMMAND)),
+            // What a stop, an interrupt and the like come to is an end, and those are free.
+            Self::Answer {
+                thread_id,
+                request_id,
+                decision,
+                feedback,
+                ..
+            } => Ok(First::IsABots {
+                thread: thread_id.0.clone(),
+                of: Of::Request {
+                    id: request_id.clone(),
+                    only_no: feedback.is_none()
+                        && matches!(decision, Some(Decision::Decline | Decision::Cancel)),
+                },
+            }),
+            Self::PutAside {
+                thread_id,
+                request_id,
+                ..
+            } => Ok(First::IsABots {
+                thread: thread_id.0.clone(),
+                of: Of::Request {
+                    id: request_id.clone(),
+                    only_no: false,
+                },
+            }),
+            Self::SetMode { thread_id, .. } | Self::GoOn { thread_id, .. } => Ok(First::IsABots {
+                thread: thread_id.0.clone(),
+                of: Of::Next,
+            }),
             Self::Set {
                 title,
                 limit_recovery,

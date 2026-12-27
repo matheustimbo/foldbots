@@ -89,6 +89,11 @@ pub(super) enum Trouble {
     Session,
     #[error("the node service refused {0}. Its terminal says why")]
     NotLet(&'static str),
+    /// The connection is as good as it was.
+    #[error(
+        "T3 Code did not give the node service what it asked for ({0}). This program tries again"
+    )]
+    NoAnswer(&'static str),
     #[error("T3 Code {0} does not work with this program")]
     Incompatible(String),
     #[error(
@@ -155,6 +160,7 @@ impl Trouble {
                 Self::Elsewhere(what)
             }
             T3Error::Rejected { cause, .. } if gate::refused(cause) => Self::NotLet(what),
+            T3Error::Rejected { cause, .. } if gate::no_answer(cause) => Self::NoAnswer(what),
             T3Error::Rejected { .. } => Self::Refused(what),
             T3Error::Defect { defect, .. } if gate::no_session(defect) => Self::Session,
             T3Error::Defect { defect, .. } if gate::no_engine(defect) => {
@@ -1269,7 +1275,8 @@ impl Link {
                 place.attempts().insert(first, n + 1);
                 Ok(())
             }
-            Err(Trouble::Refused(what)) => Err(Trouble::Busy(what)),
+            // The gate lets no mode be set while what waits there is for another instance.
+            Err(Trouble::Refused(what) | Trouble::NotLet(what)) => Err(Trouble::Busy(what)),
             Err(trouble) => Err(trouble),
         }
     }

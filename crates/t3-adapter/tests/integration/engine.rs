@@ -362,7 +362,7 @@ async fn a_launch_whose_thread_is_not_created_sends_no_message() {
 /// fields, a 20-digit integer, a field of a type the adapter's own type would refuse (`enabled`
 /// as a string) and spacing of its own; a bot's instance a node registered earlier; and one named
 /// for a bot with no binary.
-const SETTINGS: &str = r#"{"providerInstances":{"claudeAgent_owner":{"zeta":null,"enabled":"yes","driver":"claudeAgent", "count":12345678901234567890123,"config":{"launchArgs":{"nested":[true,null,1.5]},"binaryPath":"/usr/bin/claude","homePath":null}},"claudeAgent_foldbots_blue":{"driver":"claudeAgent","enabled":true,"displayName":"Azul (FoldBots, só para o bot)","config":{"binaryPath":"/srv/run/blue/provider"}},"claudeAgent_foldbots_nobinary":{"driver":"claudeAgent","enabled":true}},"other":1}"#;
+const SETTINGS: &str = r#"{"providerInstances":{"claudeAgent_owner":{"zeta":null,"enabled":"yes","driver":"claudeAgent", "count":12345678901234567890123,"config":{"launchArgs":{"nested":[true,null,1.5]},"binaryPath":"/usr/bin/claude","homePath":null}},"claudeAgent_foldbots_blue":{"driver":"claudeAgent","enabled":true,"displayName":"FoldBots, só para o bot: Azul","config":{"binaryPath":"/srv/run/blue/provider"}},"claudeAgent_foldbots_nobinary":{"driver":"claudeAgent","enabled":true}},"other":1}"#;
 
 /// A socket that answers `server.getSettings` with `settings`, written as is, and records each
 /// `server.updateSettings` request as the text the adapter sent. `refuse` fails each write.
@@ -466,7 +466,7 @@ async fn registering_sends_the_bots_instance_alone() {
         json!({ "patch": {}, "providerInstanceMutation": {
             "operation": "create",
             "instanceId": "claudeAgent_foldbots_green",
-            "instance": written("/srv/run/green/provider", "green (FoldBots, só para o bot)") } })
+            "instance": written("/srv/run/green/provider", "FoldBots, só para o bot: green") } })
     );
 }
 
@@ -504,7 +504,7 @@ async fn registering_never_overwrites_an_instance_it_cannot_prove_its_own() {
         json!({ "patch": {}, "providerInstanceMutation": {
             "operation": "upsert",
             "instanceId": "claudeAgent_foldbots_blue",
-            "instance": written("/srv/run/blue/provider", "Azul (FoldBots, só para o bot)") } })
+            "instance": written("/srv/run/blue/provider", "FoldBots, só para o bot: Azul") } })
     );
 }
 

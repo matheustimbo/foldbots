@@ -91,27 +91,12 @@ fn what_is_on_the_list_goes_on_as_it_was_asked() {
             "thread.model-selection.set",
             json!({ "modelSelection": of(LIA) }),
         ),
-        command(
-            "thread.runtime-mode.set",
-            json!({ "runtimeMode": "full-access" }),
-        ),
         command("thread.metadata.update", json!({ "title": "Lia" })),
         command("thread.metadata.update", at_limit(json!({}))),
         command("thread.stop", json!({})),
         command("thread.stop", json!({ "reason": "why" })),
-        command("queue.resume", json!({})),
         command("run.interrupt", json!({ "runId": "r" })),
         command("queued-run.cancel", json!({ "runId": "r" })),
-        command(RESPOND, json!({ "requestId": "q", "decision": "accept" })),
-        command(
-            RESPOND,
-            json!({ "requestId": "q", "decision": "decline", "feedback": "no" }),
-        ),
-        command(
-            RESPOND,
-            json!({ "requestId": "q", "answers": { "a": "x", "b": ["y", "z"] } }),
-        ),
-        command("thread.user-input.dismiss", json!({ "requestId": "q" })),
     ];
     let commands = commands.map(|command| (COMMAND, command)).into_iter();
     let calls = [
@@ -164,7 +149,39 @@ fn what_t3_code_must_say_first_is_asked() {
         session: "s".into(),
         thread: "foldbots-t".into(),
     };
-    for (payload, first) in [(thread(), of_lia), (detach, of_the_thread)] {
+    let mode = |mode: &str| command("thread.runtime-mode.set", json!({ "runtimeMode": mode }));
+    let answer = |over: Value| command(RESPOND, with(json!({ "requestId": "q" }), over));
+    let of = |of: Of| First::IsABots {
+        thread: "foldbots-t".into(),
+        of,
+    };
+    let answers = |only_no| {
+        of(Of::Request {
+            id: "q".into(),
+            only_no,
+        })
+    };
+    let asked = || answers(false);
+    let aside = command("thread.user-input.dismiss", json!({ "requestId": "q" }));
+    for (payload, first) in [
+        (thread(), of_lia),
+        (detach, of_the_thread),
+        (mode("full-access"), of(Of::Next)),
+        (mode("approval-required"), of(Of::Next)),
+        (command("queue.resume", json!({})), of(Of::Next)),
+        (answer(json!({ "decision": "accept" })), asked()),
+        (
+            answer(json!({ "decision": "decline", "feedback": "no" })),
+            asked(),
+        ),
+        (
+            answer(json!({ "answers": { "a": "x", "b": ["y", "z"] } })),
+            asked(),
+        ),
+        (aside, asked()),
+        (answer(json!({ "decision": "decline" })), answers(true)),
+        (answer(json!({ "decision": "cancel" })), answers(true)),
+    ] {
         let on = Passed::Once {
             tag: COMMAND,
             payload: payload.clone(),
@@ -368,4 +385,94 @@ fn a_refusal_quotes_nothing() {
     let why = judged(COMMAND, payload).expect_err("refused").to_string();
     assert!(!why.contains("secret"), "{why}");
     assert!(why.contains(COMMAND), "{why}");
+}
+
+/// Someone can pick an instance of the owner's own in a bot's thread. What asks, waits or would begin there is
+/// then no bot's, and neither is what T3 Code does not say.
+#[test]
+fn what_runs_on_another_instance_is_no_bots() {
+    let run =
+        |status: &str, on: &str| json!({ "id": "r", "status": status, "providerInstanceId": on });
+    let now = |thread: &str, runs: Value| {
+        json!({
+            "thread": { "modelSelection": of(thread) }, "runs": runs,
+            "providerSessions": [
+                { "id": "bots", "providerInstanceId": LIA },
+                { "id": "owners", "providerInstanceId": "claudeAgent" },
+                { "id": "unknown" }
+            ],
+            "runtimeRequests": [
+                { "id": "bots", "responseCapability": { "type": "live", "providerSessionId": "bots" } },
+                { "id": "owners", "responseCapability": { "type": "live", "providerSessionId": "owners" } },
+                { "id": "of-an-unknown", "responseCapability": { "type": "live", "providerSessionId": "unknown" } },
+                { "id": "of-none", "responseCapability": { "type": "live", "providerSessionId": "x" } },
+                { "id": "aside", "responseCapability": { "type": "message" } },
+                { "id": "over", "responseCapability": { "type": "not_resumable" } },
+                { "id": "new", "responseCapability": { "type": "carrier_pigeon" } },
+                { "id": "bare" }
+            ]
+        })
+    };
+    let bots = bots();
+    let is = |now: &Value, of: Of| is_a_bots(now, &of, &bots);
+    let asks = |id: &str| Of::Request {
+        id: id.into(),
+        only_no: false,
+    };
+    let no = |id: &str| Of::Request {
+        id: id.into(),
+        only_no: true,
+    };
+
+    let own = now(
+        LIA,
+        json!([run("completed", "claudeAgent"), run("running", LIA)]),
+    );
+    assert!(is(&own, Of::Next));
+    for id in ["bots", "aside", "over"] {
+        assert!(is(&own, asks(id)), "{id}");
+    }
+    for id in [
+        "owners",
+        "of-an-unknown",
+        "of-none",
+        "new",
+        "bare",
+        "nowhere",
+    ] {
+        assert!(!is(&own, asks(id)), "{id}");
+    }
+    // A way to answer that is not known takes a no, where nothing else runs.
+    assert!(is(&own, no("new")));
+    for id in ["owners", "of-an-unknown", "of-none", "bare", "nowhere"] {
+        assert!(!is(&own, no(id)), "{id}");
+    }
+    // A message for the owner's own waits behind the bot's turn: that turn is answered, and nothing goes on.
+    let behind = now(
+        LIA,
+        json!([run("running", LIA), run("queued", "claudeAgent")]),
+    );
+    assert!(is(&behind, asks("bots")));
+    assert!(!is(&behind, Of::Next));
+
+    for (what, elsewhere) in [
+        ("the thread", now("claudeAgent", json!([]))),
+        ("its turn", now(LIA, json!([run("running", "claudeAgent")]))),
+        (
+            "a status not known",
+            now(LIA, json!([run("new", "claudeAgent")])),
+        ),
+        (
+            "a turn on none",
+            now(LIA, json!([{ "id": "r", "status": "running" }])),
+        ),
+        ("no turns told", now(LIA, Value::Null)),
+        ("nothing", json!({})),
+    ] {
+        assert!(!is(&elsewhere, Of::Next), "{what}");
+        for id in ["bots", "owners", "aside"] {
+            assert!(!is(&elsewhere, asks(id)), "{what}: {id}");
+            assert!(!is(&elsewhere, no("new")), "{what}");
+        }
+    }
 }

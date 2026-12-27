@@ -688,6 +688,11 @@ impl Case {
             let Err(error) = sent else {
                 return Ok(Heard::Taken);
             };
+            // The gate says nothing of the request. The thread is read anew, and that tells.
+            let trouble = Trouble::of("the answer to a request", &error);
+            if matches!(trouble, Trouble::NotLet(_) | Trouble::NoAnswer(_)) {
+                return Err(trouble);
+            }
             match RequestRefusal::read(&error) {
                 Some(RequestRefusal::Ended(RequestStatus::Resolved)) => {
                     return Ok(Heard::Gone { answered: true });
@@ -702,7 +707,7 @@ impl Case {
                 Some(RequestRefusal::FeedbackNotTaken) => self.plain = true,
                 Some(RequestRefusal::RefusedBefore) => {}
                 None if matches!(error, T3Error::Rejected { .. }) => {}
-                None => return Err(Trouble::of("the answer to a request", &error)),
+                None => return Err(trouble),
             }
             self.n += 1;
         }
