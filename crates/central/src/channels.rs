@@ -4,11 +4,11 @@
 use crate::changing::end_requests;
 use crate::commands::{accepted, rejected};
 use crate::core::News;
-use crate::engine::{Body, Said, Shared};
+use crate::engine::{Body, Said, Seat, Shared};
 use crate::making;
 use crate::names;
 use crate::reports;
-use crate::space::{OF_CHANNEL, Tx, new_id};
+use crate::space::{OF_CHANNEL, Tx, json, new_id, parse};
 use crate::spaces;
 use client_contract::*;
 use rusqlite::{OptionalExtension, params};
@@ -207,6 +207,39 @@ fn seat(tx: &Tx<'_>, channel: &ChannelId, bots: &[BotId]) -> Sql<()> {
     Ok(())
 }
 
+/// The bot starts over in every channel it is in: it hears nothing of what was said there until now. Gives the
+/// channels, and those it left without its engine having been told.
+pub(crate) fn start_over(tx: &Tx<'_>, bot: &BotId) -> Sql<(Vec<Seat>, Vec<ChannelId>)> {
+    let now = "UPDATE channel_bots SET came =
+                 (SELECT coalesce(max(ord), 0) FROM messages
+                  WHERE messages.channel_id = channel_bots.channel_id)
+               WHERE bot_id = ?1";
+    tx.sql.execute(now, [&bot.0])?;
+    // What waits for it was written before too, and stays without what the others had said.
+    let waiting = "UPDATE deliveries SET body = json_set(body,
+                     '$.Message.shared.others', json('[]'), '$.Message.shared.cut', json('false'))
+                   WHERE bot_id = ?1 AND json_type(body, '$.Message.shared') = 'object'";
+    tx.sql.execute(waiting, [&bot.0])?;
+    let left = "DELETE FROM deliveries WHERE bot_id = ?1 AND json_type(body, '$.Left') IS NOT NULL
+                RETURNING json_extract(body, '$.Left.channel')";
+    let left = tx
+        .sql
+        .prepare(left)?
+        .query_map([&bot.0], |r| Ok(ChannelId(r.get(0)?)))?
+        .collect::<Sql<_>>()?;
+    let seats = "SELECT channel_id, name FROM channels JOIN channel_bots USING (channel_id)
+                 WHERE bot_id = ?1 ORDER BY channels.ord";
+    let read = |r: &rusqlite::Row<'_>| {
+        Ok(Seat {
+            channel: ChannelId(r.get(0)?),
+            name: r.get(1)?,
+        })
+    };
+    let mut seats = tx.sql.prepare(seats)?;
+    let seats = seats.query_map([&bot.0], read)?.collect::<Sql<_>>()?;
+    Ok((seats, left))
+}
+
 /// Takes a bot out of a channel: what it asked and wrote there ends, and what waited for it there is dropped.
 /// The word that it left is a delivery, so no kill keeps it from the engine.
 fn leave(tx: &mut Tx<'_>, bot: &BotId, channel: &ChannelId) -> Sql<()> {
@@ -219,8 +252,35 @@ fn leave(tx: &mut Tx<'_>, bot: &BotId, channel: &ChannelId) -> Sql<()> {
     tx.sql.execute(&waiting, [&bot.0, &channel.0])?;
     let seat = "DELETE FROM channel_bots WHERE channel_id = ?1 AND bot_id = ?2";
     tx.sql.execute(seat, [&channel.0, &bot.0])?;
+    drop_from_moves(tx, bot, channel)?;
     let channel = channel.clone();
     tx.deliver(bot, &Body::Left { channel })
+}
+
+/// Has the bot take nothing along from a channel it left, when the word that it went to another folder still
+/// waits. What it did there in the old one ends all the same.
+fn drop_from_moves(tx: &Tx<'_>, bot: &BotId, channel: &ChannelId) -> Sql<()> {
+    let waiting = "SELECT id, body FROM deliveries
+                   WHERE bot_id = ?1 AND json_type(body, '$.Moved') IS NOT NULL";
+    let waiting = tx
+        .sql
+        .prepare(waiting)?
+        .query_map([&bot.0], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Sql<Vec<(i64, String)>>>()?;
+    for (id, body) in waiting {
+        let Body::Moved(mut moved) = parse(&body)? else {
+            continue;
+        };
+        let seats = moved.channels.len();
+        moved.channels.retain(|seat| seat.channel != *channel);
+        if moved.channels.len() < seats {
+            moved.left.push(channel.clone());
+            let set = "UPDATE deliveries SET body = ?2 WHERE id = ?1";
+            tx.sql
+                .execute(set, params![id, json(&Body::Moved(moved))?])?;
+        }
+    }
+    Ok(())
 }
 
 /// What a message in this channel brings a bot of what was said there to others: all that ended since its last

@@ -36,10 +36,12 @@ pub trait Engine: Send + Sync + 'static {
     ///
     /// Each bot gets its deliveries one at a time: the word that it left a channel, the turns to stop, the word
     /// that it was resumed, then the answers in the order the owner gave them, and then the messages in the order
-    /// the owner wrote them, with each word to go on with a task in its place among them. An answer passes the messages before it, since one of those can wait for the very work that
-    /// waits for the answer. **That order holds within one channel.** What the engine does not take now for one
-    /// channel does not hold back what goes to another, and an answer passes the word that the bot was resumed
-    /// when the engine gave that back: the bot may be at work until it has just that answer. The service
+    /// the owner wrote them, with each word to go on with a task in its place among them. An answer passes the
+    /// messages before it, since one of those can wait for the very work that waits for the answer. **That order
+    /// holds within one channel.** What the engine does not take now for one channel does not hold back what goes
+    /// to another. An answer, a turn to stop and the word that the bot left a channel pass the word that it was
+    /// resumed, or went to another folder, when the engine gave that back: the bot may be at work until it has
+    /// just that. The service
     /// hands a delivery over again after an error, after its own deadline, and after a restart
     /// that came before it recorded the `Ok`: an engine recognizes a repeat by
     /// [`Delivery::id`], which is never used for another delivery, and has the effect once.
@@ -128,7 +130,7 @@ impl Delivery {
             | Body::Answer { channel, .. }
             | Body::GoOn(GoOn { channel, .. })
             | Body::Stop { channel, .. } => Some(channel),
-            Body::Left { .. } | Body::Resumed => None,
+            Body::Left { .. } | Body::Resumed | Body::Moved(_) => None,
         }
     }
 }
@@ -167,6 +169,35 @@ pub enum Body {
     /// messages the engine held back meanwhile go on now, before those that are handed over after this. To a bot
     /// that nothing was held back of it changes nothing.
     Resumed,
+    /// The bot works in another folder now, where it knows nothing of before ([`AppBot::generation`]). What it
+    /// does where it was stops, and what the engine took of the owner's messages there and the bot did not
+    /// answer goes to it where it is now, in order, before those that are handed over after this. Each is still
+    /// the same [`Turn`] there. Of any other turn that was open where it was, the engine reports the end: it goes
+    /// on nowhere. The engine takes this only once that is so.
+    Moved(Moved),
+}
+
+/// Where a bot was before it went to another folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Moved {
+    /// The generation it was in, and its folder there, from the owner's home on.
+    pub generation: u64,
+    pub folder: FolderPath,
+    /// The channels it is in.
+    pub channels: Vec<Seat>,
+    /// Those it left while it was there, which the engine was not told of: nothing goes on for it from these.
+    pub left: Vec<ChannelId>,
+    /// When the owner asked for it, in milliseconds since 1970. What failed or was stopped from then on was cut
+    /// by the move, and was not answered.
+    pub since: i64,
+}
+
+/// A channel a bot is in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Seat {
+    pub channel: ChannelId,
+    /// `None` for the bot's own conversation, where nobody else is.
+    pub name: Option<String>,
 }
 
 /// One time that a bot works on something the owner wrote. What an engine makes of a turn that its own restart

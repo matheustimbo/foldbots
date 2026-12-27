@@ -53,6 +53,12 @@
 //! does not run, `list` says why. What the node has begun to remove (`forgetting`, `undoing`) it
 //! goes on with by itself.
 //!
+//! **Another folder.** A `change` with a `folder` names the generation the bot is to be in: one more than
+//! the one it has, as `make` names the first. Any other is [`No::OtherGeneration`]. The bot is then `changing`
+//! in the new one, with nothing of what it remembered, and `keep` names that one. `takeBack` names the one the
+//! bot goes back to, so it is right also when the `change` never came: a bot that is still there is answered
+//! as done. Refused, the bot is as it was, in its folder, and runs. The old folder and what is in it stay.
+//!
 //! # What no answer holds
 //!
 //! No real path of the computer, no credential, and no words of the node's: a refusal is one of
@@ -104,7 +110,7 @@
 //!    | `inFile` | Final | Does not come | The owner's file has the id, and will the next time too. It is no `IsThere`: the service would send `stop` for the file's bot |
 //!    | `unreadable` | Final | Does not come | The same until the owner mends the record, and it says no state for an `IsThere` |
 //!    | `noApp` | `Away` | `Away` | This node takes no bot at all. `forbid` is answered so already, so the computer never comes near |
-//!    | `notOffered` | Final | Does not come | It lasts as long as this node runs. Today only `change` with a folder gets it, which the port has not |
+//!    | `notOffered` | Final | Does not come | It lasts as long as this node runs. No question of this page gets it today |
 //!    | `notUnderstood` | Final | Final | The same line is not understood the next time. The adapter keeps a generation over 9999 from being asked for |
 //!
 //!    At `keep`, `takeBack` and `stop` each of these but `notStarted` and `noApp` is `Cannot`.
@@ -179,7 +185,8 @@ pub enum Question {
         folder: Choice,
         publishes: Publishes,
     },
-    /// What is absent stays as it is. No node changes a folder yet: it answers [`No::NotOffered`].
+    /// What is absent stays as it is. With a `folder` the bot goes there, in the generation `at` names: see
+    /// "Another folder" above.
     Change {
         #[serde(flatten)]
         at: BotAt,

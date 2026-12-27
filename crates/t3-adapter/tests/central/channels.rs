@@ -15,7 +15,7 @@ const SEND: &str = "message.dispatch";
 const DETACH: &str = "provider-session.detach";
 
 impl With {
-    async fn makes(&mut self, name: &str, bots: &[&str]) -> String {
+    pub async fn makes(&mut self, name: &str, bots: &[&str]) -> String {
         let space = self.owner.client.state().await.spaces.expect("spaces")[0]
             .space_id
             .clone();
@@ -30,7 +30,7 @@ impl With {
         }
     }
 
-    async fn puts(&mut self, channel: &str, bots: &[&str]) {
+    pub async fn puts(&mut self, channel: &str, bots: &[&str]) {
         let edit = EditChannel {
             channel_id: ch(channel),
             name: None,
@@ -40,7 +40,7 @@ impl With {
     }
 
     /// The owner writes in the channel, to these bots alone.
-    async fn says(&mut self, channel: &str, words: &str, to: &[&str]) {
+    pub async fn says(&mut self, channel: &str, words: &str, to: &[&str]) {
         let Command::PostMessage(post) = owner::client::post(channel, words) else {
             unreachable!("a message")
         };
@@ -53,7 +53,7 @@ impl With {
     }
 
     /// The thread with this title.
-    fn titled(&self, title: &str) -> String {
+    pub fn titled(&self, title: &str) -> String {
         let state = self.t3().state();
         let mut threads = state.threads.iter();
         let thread = threads.find(|(_, thread)| thread.about["title"] == title);
@@ -61,7 +61,7 @@ impl With {
     }
 
     /// The `n`th turn of the thread, from 1, stands so now.
-    fn stands(&self, title: &str, n: usize, status: &str) {
+    pub fn stands(&self, title: &str, n: usize, status: &str) {
         let thread = self.titled(title);
         let mut run = self.t3().state().threads[&thread].runs[n - 1].clone();
         run["status"] = json!(status);
@@ -69,7 +69,7 @@ impl With {
     }
 
     /// The bot says this in the `n`th turn, and is done.
-    fn answers(&self, title: &str, n: usize, words: &str) {
+    pub fn answers(&self, title: &str, n: usize, words: &str) {
         let thread = self.titled(title);
         self.stands(title, n, "running");
         let said = json!({
@@ -82,7 +82,7 @@ impl With {
     }
 
     /// How each turn of the thread stands, and whether T3 Code holds it.
-    fn runs(&self, title: &str) -> Vec<(String, bool)> {
+    pub fn runs(&self, title: &str) -> Vec<(String, bool)> {
         let thread = self.titled(title);
         let runs = self.t3().state().threads[&thread].runs.clone();
         runs.iter()

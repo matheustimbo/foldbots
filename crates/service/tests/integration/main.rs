@@ -5,6 +5,7 @@ mod support;
 
 mod app;
 mod app_folders;
+mod app_moves;
 mod claude_login;
 mod fairness;
 mod forbid;

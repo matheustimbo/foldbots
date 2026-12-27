@@ -472,6 +472,48 @@ impl Link {
         }
     }
 
+    async fn go_to(self: Arc<Self>, to: Make) -> Result<Result<Made, NotChanged>, Away> {
+        let bot = to.at.bot.clone();
+        let (Some(at), Some(folder), Some(publishes)) = (
+            self.at(&to.at, "change"),
+            choice(to.folder),
+            publishes(&to.publishes),
+        ) else {
+            return Ok(Err(NotChanged::Cannot));
+        };
+        let question = Question::Change {
+            at,
+            folder: Some(folder),
+            publishes: Some(publishes),
+        };
+        let begun = Instant::now();
+        let no = match self.clone().step(bot.clone(), question).await? {
+            Answer::Placed(placed) => return self.placed(&bot, placed.folder).map(Ok),
+            Answer::No { why } => why,
+            _ => return Err(Away),
+        };
+        Ok(Err(match no {
+            No::NotStarted => {
+                self.say(&bot, "change", &no);
+                sleep_until(begun + NOT_STARTED_EVERY).await;
+                return Err(Away);
+            }
+            no if is_away(&no) => return Err(Away),
+            No::Folder { problem: why, bot } => NotChanged::Folder {
+                problem: problem(why),
+                bot: bot.map(BotId),
+            },
+            No::LoginMayNotPublish => NotChanged::LoginMayNotPublish,
+            No::Full => NotChanged::Full,
+            // Whoever asks has it as it was first, and asks again.
+            No::InState { .. } | No::OtherSettings => NotChanged::Cannot,
+            no => {
+                self.say(&bot, "change", &no);
+                NotChanged::Cannot
+            }
+        }))
+    }
+
     /// `at` as the node counts. One it cannot have is told, and never asked for as another.
     fn at(&self, at: &BotAt, to: &str) -> Option<node_protocol::BotAt> {
         let fits = u32::try_from(at.generation).ok();
@@ -566,6 +608,7 @@ impl Computer for Node {
             Ability::PauseBots,
             Ability::RemoveBots,
             Ability::AsksFirst,
+            Ability::ChangeFolder,
         ]
     }
 
@@ -599,6 +642,10 @@ impl Computer for Node {
 
     fn change(&self, bot: BotAt, to: Publishes) -> Asked<'_, Result<(), NotChanged>> {
         boxed(self.link.clone().change(bot, publishes(&to)))
+    }
+
+    fn go_to(&self, to: Make) -> Asked<'_, Result<Made, NotChanged>> {
+        boxed(self.link.clone().go_to(to))
     }
 
     fn forget(&self, bot: BotAt) -> Asked<'_, Result<(), Cannot>> {

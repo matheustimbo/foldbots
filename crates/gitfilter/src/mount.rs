@@ -92,6 +92,14 @@ pub fn check(settings: &Settings) -> Result<Backing, StartError> {
     let project = Root::new(&settings.project, Side::Project).map_err(project_err)?;
     let project_at = canonical(&settings.project)
         .map_err(|err| StartError::Project(settings.project.clone(), err))?;
+    // The checks below look at the project by its path, and hold for the folder opened.
+    let there = std::fs::metadata(&project_at)
+        .map_err(|err| StartError::Project(settings.project.clone(), err))?;
+    let opened = project.key();
+    if (there.dev(), there.ino()) != (opened.dev, opened.ino) {
+        let changed = io::Error::other("changed while the filter started");
+        return Err(StartError::Project(settings.project.clone(), changed));
+    }
     exact_names(&project, "project folder", &settings.project)?;
     let owner_git = owner_git_dirs(&project_at)
         .map_err(|err| StartError::ProjectGit(project_at.join(".git"), err))?;

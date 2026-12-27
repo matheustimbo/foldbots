@@ -25,7 +25,7 @@ pub(crate) fn leave(
     (client, device_name): (&ClientId, &str),
     folder: &FolderName,
 ) -> Sql<Result<(), Full>> {
-    if count(tx, bot)? >= FOLDER_NOTICES_MAX {
+    if is_full(tx, bot)? {
         return Ok(Err(Full));
     }
     tx.sql.execute(
@@ -41,6 +41,10 @@ pub(crate) fn leave(
         ],
     )?;
     Ok(Ok(()))
+}
+
+pub(crate) fn is_full(tx: &Tx<'_>, bot: &BotId) -> Sql<bool> {
+    Ok(count(tx, bot)? >= FOLDER_NOTICES_MAX)
 }
 
 fn count(tx: &Tx<'_>, bot: &BotId) -> Sql<usize> {
