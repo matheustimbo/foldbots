@@ -77,6 +77,10 @@ The page of a task, the list and the strip are late already: the source maps sho
 Tried, and not kept: the app without `TaskWatch`, which says what came of a cancelling on whatever page is open, is 360 bytes
 smaller; the list and the page of a task as one part instead of two, 170 bytes.
 
+With who answers in a channel beside the tasks, on 27/12/2026: the app at 905,380, and its limit at 907,000. Over the tasks
+that work weighs 2,842 and not the 443 that it shows without them: alone, it moves code of the contract out of the first part,
+and the tasks need that code there.
+
 - **Deferred parts cost before they pay.** `main.dart.wasm` is 562 KB with
   `--enable-wasm-deferred-loading` and 522 KB without it (gzip -9). Splitting pays once the deferred screens
   weigh more than about 40 KB together. They are empty today.
