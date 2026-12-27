@@ -2821,7 +2821,9 @@ pub fn replay(steps: &[Value]) -> Value {
                     Reply::CommandRejected(r) => {
                         format!("rejected {}", wire(&r.reason).as_str().unwrap_or_default())
                     }
-                    Reply::Unknown(_) => "answered".into(),
+                    Reply::TasksRead(_) | Reply::TaskRead(_) | Reply::Unknown(_) => {
+                        "answered".into()
+                    }
                 };
                 commands.insert(id, json!(outcome));
             }
@@ -3126,6 +3128,7 @@ fn apply(
         | Event::MessageDelta(_)
         | Event::TaskStateChanged(_)
         | Event::AuthorizationPending(_)
+        | Event::TaskChanged(_)
         | Event::Unknown(_) => {}
     }
 }

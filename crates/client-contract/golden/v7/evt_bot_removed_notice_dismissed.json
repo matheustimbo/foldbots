@@ -1,0 +1,32 @@
+{
+  "seq": "149",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "botRemoved",
+    "bot": {
+      "botId": "bot_gota",
+      "name": "Gota",
+      "job": "Release",
+      "look": {
+        "shape": "cat",
+        "color": "peach",
+        "eyes": "sparkle",
+        "mouth": "double",
+        "cheek": "freckles",
+        "temperament": "calm"
+      },
+      "spaceId": "sp_lume",
+      "channelId": "ch_gota",
+      "removedAt": "2026-12-23T09:45:00Z",
+      "lastMessage": {
+        "messageId": "m_gota_9",
+        "author": {
+          "kind": "bot",
+          "botId": "bot_gota"
+        },
+        "sentAt": "2026-12-21T07:44:00Z",
+        "text": "The HEIC test failed on Linux with a 64-bit ARM processor."
+      }
+    }
+  }
+}

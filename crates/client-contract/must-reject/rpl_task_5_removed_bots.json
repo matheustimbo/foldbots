@@ -1,0 +1,97 @@
+{
+  "commandId": "cmd_1",
+  "at": "2026-12-28T10:30:00Z",
+  "reply": {
+    "type": "taskRead",
+    "position": "1",
+    "task": {
+      "taskId": "task_1",
+      "botId": "bot_pipa",
+      "channelId": "ch_pipa",
+      "messageId": "m_40",
+      "origin": {
+        "kind": "message"
+      },
+      "title": "Links dos documentos",
+      "state": {
+        "state": "finished"
+      },
+      "steps": [
+        {
+          "text": "Ler os documentos",
+          "doneAt": "2026-12-28T10:02:00Z"
+        }
+      ],
+      "attempt": 1,
+      "createdAt": "2026-12-28T10:00:00Z",
+      "since": "2026-12-28T10:30:00Z",
+      "outcome": {
+        "how": "failed",
+        "why": "botFailed"
+      }
+    },
+    "request": "Arrume os links.",
+    "removedBots": [
+      {
+        "botId": "bot_1",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        }
+      },
+      {
+        "botId": "bot_2",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        }
+      },
+      {
+        "botId": "bot_3",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        }
+      },
+      {
+        "botId": "bot_4",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        }
+      },
+      {
+        "botId": "bot_5",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        }
+      }
+    ]
+  }
+}

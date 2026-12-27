@@ -14,6 +14,7 @@ import {
   DeviceLinkId,
   MessageId,
   PersonId,
+  TaskId,
   Timestamp,
   decodeCommandEnvelope,
   decodeServiceFrame,
@@ -34,6 +35,14 @@ import { describe, expect, it } from "vitest";
 import { noteLink, noteMade, recorded, recordedNames, sequences } from "../../mock/sequences.ts";
 import { aftermath } from "./devices.ts";
 import { ENDED_HELD, MESSAGES_HELD, disconnected, endedBefore, endedLines, initialState, linkTimeOver, newcomers, received, refused, sent, shownHistory, shutOut, type ClientState, type LinkEnding } from "./model.ts";
+
+const ofTasks = import.meta.glob<string>("../../../../crates/client-contract/golden/v7/*_task*.json", { query: "?raw", import: "default", eager: true });
+/** The recorded frames of version 7 whose names start so. */
+const frames = (prefix: string): [name: string, text: string][] =>
+  Object.entries(ofTasks).flatMap(([path, text]) => {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    return name.startsWith(prefix) ? [[name, text] satisfies [string, string]] : [];
+  });
 
 const outcome = (reply: Reply): string =>
   reply.type === "commandAccepted" ? (reply.alreadyApplied ? "alreadyApplied" : "accepted") : reply.type === "commandRejected" ? `rejected ${encodeCommandRejection(reply.reason)}` : "answered";
@@ -150,6 +159,28 @@ describe("events", () => {
     const unknown = event(before, { type: "$unknown", raw: { type: "botWaved" } });
     expect(unknown).toEqual({ ...before, position: 11n });
     expect(event(before, { type: "messageDelta", messageId: MessageId("m-1"), delta: "?" })).toEqual({ ...before, position: 11n });
+  });
+
+  it("changes nothing but the position for a task, whatever it holds", () => {
+    const before = page(live(), [message("m-1")]);
+    const tasks = frames("evt_task_changed");
+    expect(tasks.map(([name]) => name)).toContain("evt_task_changed_unknown.json");
+    for (const [name, text] of tasks) {
+      const frame = decodeServiceFrame(text);
+      if (!("event" in frame)) throw new Error(`${name} is no event`);
+      expect(frame.event.type).toBe("taskChanged");
+      expect(event(before, frame.event), name).toEqual({ ...before, position: 11n });
+    }
+  });
+
+  it("holds nothing of a read of tasks, which is answered", () => {
+    const before = page(live(), [message("m-1")]);
+    for (const [name, text] of [...frames("rpl_tasks_read"), ...frames("rpl_task_read")]) {
+      const frame = decodeServiceFrame(text);
+      if (!("reply" in frame)) throw new Error(`${name} is no reply`);
+      const asked: Command = frame.reply.type === "taskRead" ? { type: "readTask", taskId: TaskId("t-1") } : { type: "readTasks", ended: false };
+      expect(ask(before, asked, frame.reply), name).toEqual(before);
+    }
   });
 
   it("owes the state for a bot, a channel or a request it should hold and does not", () => {

@@ -996,6 +996,8 @@ export const ptBR = {
     updateOpen: "O FoldBots já está se atualizando.",
     updateChanging: "A troca de versão já começou e não dá mais para cancelar.",
     needsComputer: "Essa atualização só pode ser feita no computador.",
+    taskNotFound: "Essa tarefa não existe mais.",
+    taskEnded: "Essa tarefa já terminou.",
     undecodable: "O serviço não conseguiu ler o que foi enviado.",
     unknownReply: "O serviço respondeu algo que esta versão não conhece.",
   } satisfies Record<Known<CommandRejection> | "undecodable" | "unknownReply", string>,

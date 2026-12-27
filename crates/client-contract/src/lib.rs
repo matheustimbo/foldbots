@@ -43,7 +43,7 @@
 //! | Segment | An engine conversation that holds one stretch of a channel. A channel moves to a new segment when the model's context fills up. A client never sees the move: a channel reads as one history. |
 //! | Source | Where a message or an attachment lives in the engine. The bot sees a short reference, and the service resolves it. |
 //! | Note | A preference or a correction a bot saved. The service stamps its date and source and puts it in front of every new session. |
-//! | Task | Autonomous work in steps that must finish even if the machine running it dies. An ordinary reply in a channel is not a task. |
+//! | Task | Autonomous work in steps that must finish even if the machine running it dies. An ordinary reply in a channel is not a task. It becomes one, from version 7, when the bot says its steps. |
 //! | EffectDestination | An outside system a task changes. Each one is classed by how it recognizes a repeated effect. |
 //! | Authorization | A one-time permission from a person, bound to a bot, a conversation, an operation, and a value, with an expiry. |
 //! | Request | Something a bot asks its owner and waits on: a permission or questions. It names the answers it takes. The first answer wins, from any client or from the engine's own app. |
@@ -69,6 +69,7 @@ mod open;
 mod reply;
 mod request;
 mod scalar;
+mod task;
 mod update;
 
 pub use blank::{BLANK, is_blank};
@@ -86,11 +87,12 @@ pub use open::UnknownMember;
 pub use reply::*;
 pub use request::*;
 pub use scalar::*;
+pub use task::*;
 pub use update::*;
 
 /// The version of this contract. It grows by one whenever the recorded fixtures change, and
 /// every older version's fixtures must still decode. See the crate's `README.md`.
-pub const CONTRACT_VERSION: u32 = 6;
+pub const CONTRACT_VERSION: u32 = 7;
 
 /// The JSON Schema of the contract, as committed in `schema.json`. TypeScript and Dart are
 /// generated from it.
@@ -144,6 +146,8 @@ fn unknown_bound(union: &str) -> bounds::UnknownBound {
         "Reply" => UNKNOWN_REPLY,
         "Author" => UNKNOWN_AUTHOR,
         "TaskState" => UNKNOWN_TASK_STATE,
+        "TaskOrigin" => UNKNOWN_TASK_ORIGIN,
+        "TaskOutcome" => UNKNOWN_TASK_OUTCOME,
         "Resolution" => UNKNOWN_RESOLUTION,
         "RequestDetail" => UNKNOWN_REQUEST_DETAIL,
         "RequestReply" => UNKNOWN_REQUEST_REPLY,

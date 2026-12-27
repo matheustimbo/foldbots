@@ -132,6 +132,7 @@ List<Ability>? takes(Command command) {
     CommandLookForUpdate() ||
     StartUpdate() ||
     LeaveUpdate() => [AbilityKnown.updates],
+    ReadTasks() || ReadTask() || CancelTask() => [AbilityKnown.tasks],
     PostMessage(:final to?) when to.isNotEmpty => [],
     _ => null,
   };
@@ -143,6 +144,7 @@ int since(Command command) => switch (command) {
   StartUpdate() ||
   LeaveUpdate() ||
   DismissUpdateNotice() => 6,
+  ReadTasks() || ReadTask() || CancelTask() => 7,
   _ => 5,
 };
 

@@ -1161,6 +1161,31 @@ async fn a_client_of_version_six_hears_that_nothing_of_it_works() {
     assert_eq!(client.state().await.position, state.position);
 }
 
+/// A service that keeps no tasks lists no such ability, and speaks no newer version for a client built from 7.
+/// Every command about a task gets `notOffered`, with the same id again too, and the connection stays.
+#[tokio::test]
+async fn a_client_of_version_seven_hears_that_no_task_is_offered() {
+    let world = World::new().await;
+    let mut client = world.stranger("new").await;
+    let Reply::Welcome(w) = client.ask(hello(7)).await else {
+        panic!("not welcomed");
+    };
+    assert_eq!(w.contract_version, 5);
+    let state = client.state().await;
+    let abilities = state.abilities.expect("abilities");
+    assert!(!abilities.contains(&Ability::Tasks));
+    let commands = commands_added_by(7, 3);
+    for (n, command) in commands.into_iter().enumerate() {
+        let shown = format!("{command:?}");
+        let envelope = with_id(&format!("task{n}"), command);
+        for _ in 0..2 {
+            let refused = client.ask_with(&envelope).await;
+            assert_eq!(refused, rejected(Why::NotOffered), "{shown}");
+        }
+    }
+    assert_eq!(client.state().await.position, state.position);
+}
+
 fn post_to(channel: &str, to: Vec<BotId>) -> Command {
     let Command::PostMessage(message) = post(channel, "hi") else {
         panic!("not a message");

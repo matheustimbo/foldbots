@@ -207,6 +207,8 @@ open_enum!(
         /// `lookForUpdate`, `startUpdate`, and `leaveUpdate`: the computer has an updater, and it
         /// answers. From version 6.
         Updates = "updates",
+        /// `readTasks`, `readTask`, and `cancelTask`. From version 7.
+        Tasks = "tasks",
     }
 );
 
