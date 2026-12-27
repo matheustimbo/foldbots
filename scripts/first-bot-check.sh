@@ -586,6 +586,32 @@ setup_refuses_a_page_its_build_did_not_make() {
 }
 
 
+# Flutter deletes the file that says its version when it sets itself up, and writes it at the end. mise takes one that was
+# cut in between for installed, so nobody but the build puts it right.
+setup_mends_a_flutter_whose_first_run_was_cut() {
+  local sdk="$at/flutter" pinned
+  pinned="$(sed -n 's/.*"flutter": *"\([^"]*\)".*/\1/p' "$root/.fvmrc")"
+  mkdir -p "$sdk/bin/cache"
+  printf '#!/bin/bash\n[ "$*" = --version ] || exit 1\n[ ! -e %q ] || { echo "no network" >&2; exit 1; }\necho ran >>%q\nprintf %q >%q\n' \
+    "$at/orders/no-network" "$at/orders/flutter" "{ \"frameworkVersion\": \"$pinned\" }" "$sdk/bin/cache/flutter.version.json" >"$sdk/bin/flutter"
+  chmod 755 "$sdk/bin/flutter"
+  finds() {
+    code=0
+    said="$(env -i PATH="$sdk/bin:/usr/bin:/bin" HOME="$at" bash -c 'set -euo pipefail; source "$1"; command -v flutter' - "$root/apps/app/tool/flutter.sh" 2>&1)" || code=$?
+  }
+  touch "$at/orders/no-network"
+  finds
+  is 1
+  says "no network"
+  rm "$at/orders/no-network"
+  finds
+  is 0
+  says "$sdk/bin/flutter"
+  finds
+  is 0
+  [ "$(cat "$at/orders/flutter")" = ran ] || die "it sets up a Flutter that is whole"
+}
+
 setup_takes_no_program_but_claude_code() {
   local leads_to
   for leads_to in "/usr/bin/env A=1 claude" "$node /a/cli.js"; do
@@ -1544,7 +1570,7 @@ while [ -e "$orders/build-waits" ]; do sleep 0.05; done
 mkdir -p "${CARGO_TARGET_DIR:-target}"
 [ ! -e "$orders/build-fails" ] || { echo "error: made up: it does not compile: /home/planted/main.rs"; exit 1; }
 out="${CARGO_TARGET_DIR:-target}/release" tag="$(cat tag)"
-mkdir -p "$out" apps/app/build/web
+mkdir -p "$out" apps/app/build/web .cache/fallback-fonts
 echo "the page of $tag" >apps/app/build/web/index.html
 for name in foldbots-launch foldbots-gitfilter jail-entry; do cp /usr/bin/true "$out/$name"; done
 for role in node server; do
