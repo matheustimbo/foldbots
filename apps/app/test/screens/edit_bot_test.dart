@@ -681,7 +681,22 @@ void main() {
       served.refuse<EditBot>(CommandRejectionKnown.folderRefused, problem: FolderProblemKnown.takenByBot, bot: 'Vega');
       await settle(tester, served);
       expect(isOpen(tester, folderRow), isTrue);
-      sees(tester, 'Vega já trabalha nesta pasta. Escolha outra.');
+      sees(tester, 'Vega entrou em “cartazes” antes de você salvar. Escolha outra pasta.');
+      sees(tester, 'Nada foi salvo ainda.');
+      seesNot(tester, 'As outras mudanças');
+    });
+
+    testWidgets('refused by the computer says that the other changes are still there', (tester) async {
+      final (served, _) = await open(tester);
+      await rename(tester);
+      await moves(tester, served);
+      await tester.does(button('Salvar'));
+      await tester.armed();
+      await tester.does(button('Confirmar: trocar a pasta'));
+      served.refuse<EditBot>(CommandRejectionKnown.folderRefused, problem: FolderProblemKnown.takenByBot, bot: 'Vega');
+      await settle(tester, served);
+      sees(tester, 'Nada foi salvo ainda. As outras mudanças continuam aqui.');
+      expect(writtenIn(tester, 'Função'), newJob);
     });
 
     testWidgets('is not moved when the bot starts to work between the two presses', (tester) async {

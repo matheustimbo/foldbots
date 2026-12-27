@@ -556,12 +556,17 @@ class _EditingState extends State<_Editing> {
     if (isAtWork(shows.bot)) return _lock(shows, BotPart.folder, isSet: changes.folder != null);
     final words = t.editBot.folder;
     final name = isolate(shows.bot.name);
-    final refused = failed?.field == BotField.folder ? failed!.says : null;
+    final refused = failed?.field == BotField.folder ? failed?.says : null;
     if (changes.folder case final folder?) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (refused != null) Padding(padding: const EdgeInsets.only(bottom: 7), child: Trouble(refused)),
+          if (refused != null) ...[
+            Trouble(refused),
+            const SizedBox(height: 7),
+            Hint(failed!.what),
+            const SizedBox(height: 7),
+          ],
           Hint(words.noWayBack, first: words.willForget(name)),
           const SizedBox(height: 7),
           Hint(words.stays),
