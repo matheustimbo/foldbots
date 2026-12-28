@@ -115,6 +115,11 @@ extends = "web-tools"
 description = "The rehearsal of docs/first-bot.md, setup to clean: the pinned T3 Code, a copy of the installed Claude Code in the jail, a fake model on loopback, and headless Chromium. Local only"
 run = "scripts/first-bot-rehearsal.sh"
 
+[tasks.first-bot-no-wall]
+extends = "web-tools"
+description = "The rehearsal of `setup --no-wall`, setup to clean, with one short conversation: as mise run first-bot, but on a computer where no jail can start too. Local only"
+run = "scripts/first-bot-rehearsal.sh --no-wall"
+
 [tasks.foldies]
 extends = "web-tools"
 description = "Foldies: install from the lockfile, type check, unit tests, and the gallery build"
