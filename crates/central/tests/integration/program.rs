@@ -102,10 +102,12 @@ async fn a_configuration_that_is_not_safe_and_whole_stops_the_program() {
         // The lab shortens the life of a link, and gives none more than the owner's five minutes.
         &["--lab", "--lab-link-life", "0"],
         &["--lab", "--lab-link-life", "301"],
+        &["--lab-tasks", "20"],
+        &["--lab", "--lab-tasks", "0"],
     ] {
         let (ok, said) = install.refused(args).await;
         assert!(!ok && said.contains("usage:"), "{args:?}: {said}");
-        let lab = "[--lab [--lab-kill-at <step>] [--lab-link-life <seconds, 1 to 300>]]";
+        let lab = "[--lab [--lab-kill-at <step>] [--lab-link-life <seconds, 1 to 300>] [--lab-tasks <milliseconds>]]";
         assert!(said.contains(lab), "{args:?}: {said}");
     }
 }
@@ -324,7 +326,8 @@ async fn a_second_open_in_one_process_lets_no_third_from_another_in() {
 #[tokio::test]
 async fn a_full_space_is_said_once_and_the_program_serves_on() {
     let install = Install::new();
-    let small = config(&install, |c| c["storedBytes"] = json!(300_000));
+    // An empty store takes some 340 kB of it.
+    let small = config(&install, |c| c["storedBytes"] = json!(400_000));
     install.write_config(&small, 0o600);
     let mut child = install
         .command(&["--lab", "--lab-kill-at", "18446744073709551615"])

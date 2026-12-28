@@ -4,14 +4,16 @@ use crate::changing::{self, Goes};
 use crate::channels;
 use crate::core::News;
 use crate::devices::{self, NoLink, Removal};
-use crate::engine::{self, Body, Key};
+use crate::engine::{self, Body, Key, Turn};
 use crate::limits::{Limits, Timing};
 use crate::making;
 use crate::notices;
 use crate::removed;
 use crate::roll::Authorised;
+use crate::routines;
 use crate::space::{Tx, digest, fits, json, named, new_id, parse, signed, word};
 use crate::spaces;
+use crate::tasks;
 use crate::updates::{self, Heeded};
 use client_contract::*;
 use rusqlite::{OptionalExtension, params};
@@ -24,6 +26,10 @@ pub const OLDEST_VERSION: u32 = 2;
 pub const SERVED_VERSION: u32 = 5;
 /// The one a service with an updater speaks, whether or not the updater is there now.
 pub const UPDATES_VERSION: u32 = 6;
+/// The one a service speaks that keeps tasks, with an updater or without.
+pub const TASKS_VERSION: u32 = 7;
+/// The one a service speaks that keeps routines too.
+pub const ROUTINES_VERSION: u32 = 8;
 /// The least characters of a command id. The contract leaves this check to the service.
 const COMMAND_ID_MIN: usize = 22;
 
@@ -224,10 +230,18 @@ pub(crate) fn answer(
             | Command::MakeSpace(_)
             | Command::RenameSpace(_)
             | Command::StartUpdate(_)
+            | Command::CreateRoutine(_)
+            | Command::ChangeRoutine(_)
+            | Command::PauseRoutine(_)
+            | Command::ResumeRoutine(_)
+            | Command::RunRoutine(_)
     );
     let made = matches!(
         reply,
-        Reply::DeviceLinkMade(_) | Reply::ChannelMade(_) | Reply::SpaceMade(_)
+        Reply::DeviceLinkMade(_)
+            | Reply::ChannelMade(_)
+            | Reply::SpaceMade(_)
+            | Reply::RoutineCreated(_)
     );
     let applied = made || reply == accepted(false);
     done(if remembered || !twice || !applied {
@@ -307,7 +321,10 @@ fn outcome(reply: &Reply) -> Sql<String> {
 /// Keeps an answer that its outcome does not say all of: what was made, or what was in the way.
 fn keep_whole(tx: &Tx<'_>, client: &ClientId, command: &CommandId, reply: &Reply) -> Sql<()> {
     let says_more = match reply {
-        Reply::BotMade(_) | Reply::ChannelMade(_) | Reply::SpaceMade(_) => true,
+        Reply::BotMade(_)
+        | Reply::ChannelMade(_)
+        | Reply::SpaceMade(_)
+        | Reply::RoutineCreated(_) => true,
         Reply::CommandRejected(r) => r.folder_problem.is_some() || r.bot_id.is_some(),
         _ => false,
     };
@@ -374,6 +391,8 @@ fn apply(
         } else {
             Reply::Welcome(Welcome {
                 contract_version: match tx.facts.updater {
+                    _ if tx.facts.routines => ROUTINES_VERSION,
+                    _ if tx.facts.tasks => TASKS_VERSION,
                     None => SERVED_VERSION,
                     Some(_) => UPDATES_VERSION,
                 },
@@ -449,6 +468,22 @@ fn apply(
         Command::MakeSpace(make) if offers_spaces => spaces::make(tx, make),
         Command::RenameSpace(rename) if offers_spaces => spaces::rename(tx, rename),
         Command::RemoveSpace(remove) if offers_spaces => spaces::remove(tx, remove),
+        Command::ReadTasks(read) if tx.facts.tasks => tasks::read_page(tx, read),
+        Command::ReadTask(read) if tx.facts.tasks => tasks::read_one(tx, read),
+        Command::CancelTask(cancel) if tx.facts.tasks => tasks::cancel(tx, cancel),
+        Command::ReadRoutines(read) if tx.facts.routines => routines::read_page(tx, read),
+        Command::ReadRoutineRuns(read) if tx.facts.routines => routines::read_runs(tx, read),
+        Command::CreateRoutine(create) if tx.facts.routines => routines::create(tx, device, create),
+        Command::ChangeRoutine(change) if tx.facts.routines => {
+            routines::change(tx, limits, device, change)
+        }
+        Command::PauseRoutine(pause) if tx.facts.routines => routines::pause(tx, pause),
+        Command::ResumeRoutine(resume) if tx.facts.routines => routines::resume(tx, resume),
+        Command::RunRoutine(run) if tx.facts.routines => routines::run(tx, limits, run),
+        Command::RemoveRoutine(remove) if tx.facts.routines => routines::remove(tx, remove),
+        Command::DismissRoutineNotice(seen) if tx.facts.routines => {
+            routines::dismiss(tx, client, seen)
+        }
         // Each takes an ability that no state of this service lists, or not now.
         Command::ReadFolders(_)
         | Command::MakeBot(_)
@@ -478,7 +513,14 @@ fn apply(
         Command::DismissUpdateNotice(seen) if tx.facts.updater.is_some() => {
             updates::dismiss(tx, client, seen)
         }
-        // Version 6, which only a service with an updater serves. `answer` has its `leaveUpdate`.
+        // A service that keeps tasks knows version 6 also without an updater, and has no notice to dismiss.
+        Command::LookForUpdate | Command::StartUpdate(_) | Command::LeaveUpdate(_)
+            if tx.facts.tasks =>
+        {
+            Ok(rejected(CommandRejection::NotOffered))
+        }
+        Command::DismissUpdateNotice(_) if tx.facts.tasks => Ok(accepted(true)),
+        // Version 6, which another service serves only with an updater. `answer` has its `leaveUpdate`.
         Command::LookForUpdate
         | Command::StartUpdate(_)
         | Command::LeaveUpdate(_)
@@ -584,21 +626,36 @@ fn post_message(
         failure: None,
         routine: None,
     };
+    put(tx, message, &bots)?;
+    tx.tell_full(limits.stored_bytes)?;
+    Ok(accepted(false))
+}
+
+/// Writes a message of the owner's or of a routine, and hands it to these bots of its channel.
+pub(crate) fn put(tx: &mut Tx<'_>, message: Message, bots: &[BotId]) -> Sql<()> {
+    let routine = match (&message.author, &message.routine) {
+        (Author::Routine(author), Some(mark)) => Some(json(&(&author.routine_id, mark))?),
+        _ => None,
+    };
     tx.sql.execute(
-        "INSERT INTO messages (message_id, channel_id, sent_at, text, length, state, command_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'complete', ?6)",
+        "INSERT INTO messages (message_id, channel_id, sent_at, text, length, state, command_id, routine)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'complete', ?6, ?7)",
         params![
             message.message_id.0,
             message.channel_id.0,
             message.sent_at.0,
             message.text.as_str(),
             message.text.chars().count() as i64,
-            id.0
+            message.command_id.as_ref().map(|id| &id.0),
+            routine
         ],
     )?;
+    let channel = message.channel_id.clone();
     let ord = tx.sql.last_insert_rowid();
-    for bot in &bots {
-        let shared = channels::hears(tx, bot, &post.channel_id)?;
+    let turn = Turn::first(message.message_id.clone());
+    for bot in bots {
+        tasks::expect(tx, bot, &channel, &turn)?;
+        let shared = channels::hears(tx, bot, &channel)?;
         tx.deliver(
             bot,
             &Body::Message {
@@ -612,12 +669,10 @@ fn post_message(
     let seq = signed(tx.emit(Event::MessageCreated(MessageCreated { message }))?);
     let whole = "UPDATE messages SET ended_seq = ?2 WHERE ord = ?1";
     tx.sql.execute(whole, [ord, seq])?;
-    for bot in &bots {
-        channels::heard(tx, bot, &post.channel_id, seq)?;
+    for bot in bots {
+        channels::heard(tx, bot, &channel, seq)?;
     }
-    tx.preview_changed(&post.channel_id, ord)?;
-    tx.tell_full(limits.stored_bytes)?;
-    Ok(accepted(false))
+    tx.preview_changed(&channel, ord)
 }
 
 fn mark_read(tx: &mut Tx<'_>, mark: &MarkRead) -> Sql<Reply> {
@@ -790,6 +845,9 @@ fn answer_request(tx: &mut Tx<'_>, client: &ClientId, sent: &AnswerBotRequest) -
         |r| r.get(0),
     )?;
     let key: Key = named(&key)?;
+    if answer == engine::Answer::CancelTask {
+        tasks::stopped(tx, &request.bot_id, &request.channel_id)?;
+    }
     end_request(
         tx,
         &request.request_id,
@@ -818,16 +876,17 @@ pub(crate) fn end_request(
     channel_id: &ChannelId,
     resolution: Resolution,
 ) -> Sql<()> {
-    tx.sql.execute(
-        "UPDATE requests SET request = NULL, resolution = ?2 WHERE request_id = ?1",
+    let bot = tx.sql.query_row(
+        "UPDATE requests SET request = NULL, resolution = ?2 WHERE request_id = ?1 RETURNING bot_id",
         [&request_id.0, &json(&resolution)?],
+        |r| Ok(BotId(r.get(0)?)),
     )?;
     tx.emit(Event::BotRequestResolved(BotRequestResolved {
         request_id: request_id.clone(),
         channel_id: channel_id.clone(),
         resolution,
-    }))
-    .map(drop)
+    }))?;
+    tasks::settle(tx, &bot, Some(channel_id))
 }
 
 /// Whether there is one reply per question, and each fits its question: options it has, no more

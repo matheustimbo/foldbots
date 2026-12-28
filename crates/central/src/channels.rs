@@ -8,8 +8,10 @@ use crate::engine::{Body, Said, Seat, Shared};
 use crate::making;
 use crate::names;
 use crate::reports;
+use crate::routines;
 use crate::space::{OF_CHANNEL, Tx, json, new_id, parse};
 use crate::spaces;
+use crate::tasks;
 use client_contract::*;
 use rusqlite::{OptionalExtension, params};
 
@@ -133,6 +135,7 @@ pub(crate) fn edit(tx: &mut Tx<'_>, edit: &EditChannel) -> Sql<Reply> {
     let came: Vec<_> = after.iter().filter(|bot| !before.contains(bot)).collect();
     for bot in &left {
         leave(tx, bot, channel)?;
+        routines::lose(tx, channel, Some(bot), &PauseReason::BotLeftChannel)?;
     }
     if *after != before {
         seat(tx, channel, after)?;
@@ -157,6 +160,7 @@ pub(crate) fn remove(tx: &mut Tx<'_>, remove: &RemoveChannel) -> Sql<Reply> {
     for bot in &bots {
         leave(tx, bot, channel)?;
     }
+    routines::lose(tx, channel, None, &PauseReason::ChannelRemoved)?;
     let gone = "UPDATE channels SET gone = TRUE WHERE channel_id = ?1";
     tx.sql.execute(gone, [&channel.0])?;
     tx.emit(Event::ChannelRemoved(ChannelRemoved {
@@ -241,8 +245,9 @@ pub(crate) fn start_over(tx: &Tx<'_>, bot: &BotId) -> Sql<(Vec<Seat>, Vec<Channe
 }
 
 /// Takes a bot out of a channel: what it asked and wrote there ends, and what waited for it there is dropped.
-/// The word that it left is a delivery, so no kill keeps it from the engine.
+/// Its task there is cancelled. The word that it left is a delivery, so no kill keeps it from the engine.
 fn leave(tx: &mut Tx<'_>, bot: &BotId, channel: &ChannelId) -> Sql<()> {
+    tasks::leave(tx, bot, Some(channel))?;
     end_requests(tx, bot, Some(channel))?;
     reports::stop_writing(tx, bot, Some(channel))?;
     let waiting = format!(
@@ -340,11 +345,13 @@ pub(crate) fn sweep(tx: &Tx<'_>) -> Sql<()> {
     let gone = "SELECT channel_id FROM channels WHERE gone ORDER BY ord LIMIT 1";
     let gone: Option<String> = tx.sql.query_row(gone, [], |r| r.get(0)).optional()?;
     let Some(gone) = gone else { return Ok(()) };
-    tx.sql.execute(
-        "DELETE FROM writings WHERE message_ord IN
-           (SELECT ord FROM messages WHERE channel_id = ?1 ORDER BY ord LIMIT ?2)",
-        params![gone, PIECE],
-    )?;
+    for of_messages in ["writings", "tasks"] {
+        let piece = format!(
+            "DELETE FROM {of_messages} WHERE message_ord IN
+               (SELECT ord FROM messages WHERE channel_id = ?1 ORDER BY ord LIMIT ?2)"
+        );
+        tx.sql.execute(&piece, params![gone, PIECE])?;
+    }
     let mut left = false;
     for table in ["messages", "requests"] {
         let piece = format!(

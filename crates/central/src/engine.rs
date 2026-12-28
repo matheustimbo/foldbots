@@ -61,7 +61,8 @@ pub trait Engine: Send + Sync + 'static {
     /// **Each message, and each [`Body::GoOn`], is a [`Turn`].** The engine says when it begins, which steps the bot
     /// gives in it, and how it ends ([`Report::Began`], [`Report::Steps`], [`Report::Ended`]), each at least once.
     /// An engine that starts, or lost sight of a bot, says so of what happened meanwhile too:
-    /// [`Reports::open_turns`](crate::Reports::open_turns) has the turns whose end the service did not hear.
+    /// [`Reports::open_turns`](crate::Reports::open_turns) has the turns whose end the service did not hear. The service
+    /// gives it a minute for that before it makes a new try of one.
     fn deliver(&self, delivery: Delivery) -> impl Future<Output = Result<(), EngineError>> + Send;
 
     /// Tells the engine of a bot made from the app: of each at the start of the service, of a new one as
@@ -372,7 +373,11 @@ pub enum Report {
     RequestEnded { request: Key, how: Ended },
     /// The bot is doing something else now.
     Activity(BotActivity),
-    /// The bot began this turn. Once more for the same one, it changes nothing.
+    /// The bot began this turn. Once more for a turn that is at work, it changes nothing.
+    ///
+    /// **After [`TurnEnd::Cut`], [`TurnEnd::Limit`] or [`TurnEnd::LimitHeld`] it means that the bot went on with the turn
+    /// by itself**, and it calls off the new try. So an engine that starts does not say it again of a turn that stands
+    /// still.
     Began { turn: Turn },
     /// The bot gave the steps of what it does in this turn: all of them, in place of those it gave before.
     Steps {
@@ -398,12 +403,24 @@ pub enum TurnEnd {
     Completed,
     /// It failed, as when the bot's process ended.
     Failed,
-    /// Something outside the bot cut it, as a restart of the engine, and the engine does not go on with it.
+    /// Something outside the bot cut it, as a restart of the engine, and the engine does not seem to go on with it. When
+    /// it does after all, it says so of the same turn, which counts until the service has made a new try. The service
+    /// tells the engine to [stop](Body::Stop) this turn just before that.
+    ///
+    /// This says by itself that the turn had begun. An engine that starts and finds a turn so says no
+    /// [`Report::Began`] before.
+    ///
+    /// An engine does not say this of a turn that it knows will go on. It waits a while first, 30 seconds from each
+    /// connection in the one there is. When the turn goes on later than that, this is said and [`Report::Began`]
+    /// follows. Of a turn with no steps the service has let go by then, and what the owner asked in it never becomes
+    /// a task.
     Cut,
     /// Somebody stopped it: [`Body::Stop`], a pause, the owner's answer to a request, or a person in the engine's
     /// own app.
     Stopped,
-    /// The login the bot works on is at its usage limit. The engine does not go on after it by itself.
+    /// The login the bot works on is at its usage limit. The service makes a new try of a task after a while, and
+    /// tells the engine to [stop](Body::Stop) this turn just before. An engine that goes on with it by itself until
+    /// then says that it [began](Report::Began) again, and there is no new try.
     Limit,
     /// It is **not over**: the bot did not begin it, and the engine holds it with all that waits there until
     /// [`Body::Resumed`]. Then it begins as the same turn.
@@ -576,7 +593,7 @@ pub enum Refused {
     /// was denied.
     #[error("denied: {0}")]
     Denied(Denial),
-    /// An activity or an answer the service does not know.
+    /// An activity or an answer the service does not know, or steps that no client could show.
     #[error("a value the service does not know")]
     Invalid,
     /// The space holds as many bytes as it may, so the service takes no more text and no new

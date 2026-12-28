@@ -1,6 +1,6 @@
 //! The central service: it owns the durable state of the owner's spaces, and serves the client contract
-//! (`crates/client-contract`, version 5, or 6 [with an updater](#updates), and from 2 up) to the owner's
-//! devices over a WebSocket. It can serve the files of the web app too, over HTTP on the same port. The system
+//! (`crates/client-contract`, version 5, 6 [with an updater](#updates), 7 [with tasks](#tasks), or 8
+//! [with routines](#routines), and from 2 up) to the owner's devices over a WebSocket. It can serve the files of the web app too, over HTTP on the same port. The system
 //! that runs the bots stays behind a port ([`engine`]), so this crate names none, and so do the computer they
 //! work on ([`computer`]) and what brings a newer version ([`updater`]). Of the computer it has one real end,
 //! [`node`], which speaks to our own node service.
@@ -220,8 +220,9 @@
 //! in [`Engine::deliver`](engine::Engine::deliver). The others are not there:
 //!
 //! - `publishOnItsOwn`: the rule has no effect on the computer yet.
-//! - `tasks`: this service keeps none, and the three commands of version 7 are `notOffered`.
-//! - `routines`: this service keeps none, and the nine commands of version 8 are `notOffered`.
+//! - `tasks`, without [`Options::tasks`]: the three commands of version 7 are `notOffered`. See [Tasks](#tasks).
+//! - `routines`, without [`Options::routines`]: the nine commands of version 8 are `notOffered`. See
+//!   [Routines](#routines).
 //!
 //! `foldbots-central` has no computer to ask ([`computer::OutOfReach`]), and neither has a program whose
 //! `prepare` names no node service ([`Prepared::node`]), as when that one's file takes no bots from the app. The
@@ -383,6 +384,137 @@
 //! is deleted after that, 500 of each at every tick, and a kill only delays the rest. Its text can stay in the
 //! list of recent events until those are dropped.
 //!
+//! # Tasks
+//!
+//! **Off unless [`Options::tasks`] says that the engine tells of turns.** Then the state lists the ability `tasks`,
+//! `welcome` says version 7, and what follows holds. Without it the service writes down none of it, answers
+//! `notOffered` to the three commands, and refuses each [`Began`](engine::Report::Began),
+//! [`Steps`](engine::Report::Steps) and [`Ended`](engine::Report::Ended) as `Unknown`.
+//!
+//! **A message becomes a task** when the bot gives steps in its turn. The service writes down a turn for each bot
+//! that a message goes to, in the unit of work that takes the message, and for each new try, with the delivery of it.
+//! The turn goes once its end is heard. So whatever is said later of an old try, or twice, changes nothing.
+//!
+//! | The turn of the task | What the service does | A try the owner sees |
+//! |---|---|---|
+//! | `Completed`, with no step undone | `done` | |
+//! | `Completed`, with steps undone | Waits for the owner (`stepsLeft`). The turn of the next message they write there goes on with the task, also when the bot gives no steps in it | No |
+//! | `Failed`, `Cut` | A new try after 1 minute, and after the second one that ends so, after 5 (`task_tries`). After the third the task `failed`: `botFailed` or `interrupted`, by how the last one ended | Yes |
+//! | `Failed`, `Cut`, with the computer out of reach | A new try once it is back (`serverOffline`) | No |
+//! | Any of those or `Stopped`, of a bot that was paused in it, or that the computer was asked to change | A new try once the bot may work | No |
+//! | `Stopped` otherwise | `cancelled`: somebody stopped it on the computer | |
+//! | `Limit` | A new try after 1 hour (`task_limit`) | No |
+//! | `LimitHeld` | Nothing: the engine goes on with the turn by itself, and says `Began` then. A `Limit` after it begins the hour | No |
+//! | `Held` | The word that the bot may work ([`Body::Resumed`](engine::Body::Resumed)), unless the owner paused it. So it is for what the owner writes after the bot left steps. The turn goes on being the same | |
+//!
+//! **A new try** is a [`Body::GoOn`](engine::Body::GoOn), with the number after the last one used. There is none before
+//! the end of the try before it was heard, so no two are at work. Each wait is written down, is by the space's
+//! [age](#what-it-promises), and goes on after a restart. It counts only while the service runs.
+//!
+//! **A turn that was cut** stays until its new try is made, or the task ends: an engine can go on with it by itself after
+//! all. When it says so before that, by `Began`, by steps the service does not have, or by an end, the new try is called
+//! off, and the turn is the try that was announced. Otherwise the turn is stopped in the unit of work that makes the try,
+//! as one at the usage limit is. A turn counts one try at most, however often it is cut.
+//!
+//! **The usage limit.** Some engines go on by themselves after it. So the turn stays until the hour is over. When the
+//! engine says meanwhile that the turn began again, holds it (`LimitHeld`), or ended, there is no new try. Steps alone
+//! do not say that it goes on, because an engine that starts gives them once more. Otherwise the service stops
+//! that turn ([`Body::Stop`](engine::Body::Stop)) in the same unit of work that makes the try, and hands the stop over
+//! first. The hour of a turn begins once, also when the engine says
+//! again that it began.
+//!
+//! **After a start, and once the computer is back,** the engine has 1 minute (`task_heard`) to say what became of such a
+//! turn meanwhile, before its new try.
+//!
+//! **A bot that moves** has its task go on in the new folder. What the bot had not answered goes along, and is the same
+//! turn there. So a turn that ends on the way in any way but `Completed` stays, as one that was cut, counts no try, and
+//! has the same minute once the bot is there. When nothing is heard of it, it is stopped, and then comes the new try.
+//!
+//! **One at a time.** While a task of the bot in a channel did not end, the steps it gives there in the turn of another
+//! message are taken and change nothing: that is no task, and the try that waits still comes. So a task ends as `done`
+//! only by a turn of its own. The turn of what the owner wrote after the bot left steps is one.
+//!
+//! **Steps that are refused**, as `Invalid` or because the space is full, change nothing of the turn. It goes on, and
+//! its end counts.
+//!
+//! **Cancelled**, a task ends at once. Its turn is stopped or taken back, what the bot asked there ends as
+//! `taskCancelled`, and an approval on its way is dropped. An answer in the owner's own words is not: it goes to the
+//! bot, as with a pause. What another message has the bot do there goes on. The owner's answer
+//! [`CancelTask`](engine::Answer::CancelTask) to a request cancels the task that asked. So do the bot's leaving the
+//! channel and its removal, before any client hears of those.
+//!
+//! # Routines
+//!
+//! **Off unless [`Options::routines`] is set, and [`Options::tasks`] with it.** Then the state lists the ability
+//! `routines`, `welcome` says version 8, and what follows holds. A store that has routines keeps them while they are
+//! off, and the times that pass meanwhile are found as missed ones.
+//!
+//! **A run** is a message with the routine as its author and a [task](#tasks) with the routine as its origin, there from
+//! the start with the routine's name as its title. Both are written in one unit of work with the run and with the day it
+//! uses up. So a kill leaves a time that did not begin, or the whole of its run. The engine gets the message as it gets
+//! one of the owner's. A turn that ends as `Completed` ends the task as `done`, also with steps undone: nobody may be
+//! there to say go on.
+//!
+//! **The clock.** Times are those of a wall in the zone of the schedule, from the zones of the system, and from those in
+//! this program when the system has none of that name. The service looks every 10 seconds (`Timing::tick`). It writes
+//! down the next time of each routine, and what the clock said when it reckoned it.
+//!
+//! | What happens to the clock | What the service does |
+//! |---|---|
+//! | A time passed while the service was off or the computer asleep, or out of reach, or under an update | The latest one runs. Those before it are in the history as `computerOff`, as many as it keeps |
+//! | It goes forward over the time | The first moment after, also when that is on the next day, which it then uses up |
+//! | The time happens twice | The first |
+//! | It is set back | The days from there on are to come once more. What did not run on them is no history for now. What ran stays, and neither its moment nor its day gets another run of the schedule |
+//! | It is where it was again | The times until there are over, and what did not run is history again |
+//! | It was N days ahead for N days, or stays N days behind | Each of those days had its run, so the routine rests for about N days. Then it goes on by itself, and `nextAt` says the true date meanwhile |
+//!
+//! Nothing says whether a clock that was set back was ahead before or is behind now, so both hold. One that was ahead for
+//! a moment leaves every real day to run. One that is behind for a moment repeats none, and brings back no time from
+//! before the routine was made or from within a pause, also when it moves more than once. When the clock was ahead and the service sees it right only days
+//! later, the times until then did not run.
+//!
+//! **What keeps a run**, the first that holds: the bot is paused, the space is full, the computer is out of reach, a
+//! task of the bot waits at the usage limit, the bot is busy, two runs are at work or about to be. A run whose task stands still, for the owner, a paused bot, the usage limit
+//! or the computer, is not among the two, and one that waits for a new try is. So when several go on again at once, more
+//! than two can be at work. At its time, a paused bot or a full
+//! space ends it as `didNotRun`. With the others it waits, until the day in its zone is over, and then it did not run. A
+//! run that waits already goes on waiting when the bot is paused or the space is full. A time that comes while the run
+//! before is open did not run: `lastRunAwaitsOwner` when that one waits for the owner's answer, `lastRunOpen` otherwise.
+//! Those that wait begin in the order they were due.
+//!
+//! A bot is busy with any turn of its own that did not end, with a task that did not end, and with a change asked of the
+//! computer. **A task that waits for the owner's word on the steps left keeps it only in its own channel,** because a
+//! bot has one open task at most in each. It keeps the routine there for as long as the owner says nothing.
+//!
+//! **Which reason a run gives.** One that begins more than a minute late says what kept it first (`lateWhy`). One that did
+//! not run says what kept it last.
+//!
+//! **After a start, and once the computer is back,** a time that finds the run before open waits 1 minute (`task_heard`),
+//! in which the engine can say that it ended.
+//!
+//! **Three failures of the schedule in a row** pause the routine, and `done` counts from none again. A run that was
+//! cancelled, and one the owner began, count as neither. When the owner resumes it, it counts from none.
+//!
+//! **"Run now"** works while the routine is paused, waits for what the others wait for, and uses up no day. While
+//! a run is open it is `routineRunOpen`, and in a full space `spaceFull`. So is a new routine there. A change, a pause, its
+//! end and a removal are taken.
+//!
+//! **The words of a run** (`result`) are the first line that is not blank of the last message the bot ended in the
+//! turns of the run's own task, cut at 120 characters. What it answered the owner between two of them is not.
+//!
+//! **Its place.** When the bot leaves the channel or the channel is removed, the routine is paused in the same unit of
+//! work, and takes another place. The routines of a bot go before it when it is removed. A removed routine goes with its
+//! history, and a run of it that began goes on as a task.
+//!
+//! **When its bot goes to [another folder](#another-folder),** a time that comes meanwhile waits as `botBusy`, until the
+//! bot is there or the day is over. A run that rests goes on in the new folder and has one end, and the move is no
+//! failure of it. One that waits for the owner's answer keeps the bot at work, so the edit is `botWorking`. The owner
+//! gets out of that with an answer, by cancelling the task, or by pausing the bot, whose run goes on in the new folder
+//! once it is resumed.
+//!
+//! The history keeps the last 100 runs of each routine. The days of its last 100 runs by the schedule are known apart from
+//! it, so a clock that goes over more days than that has no day run twice. Nothing removes a routine but the owner.
+//!
 //! # The order of a start
 //!
 //! 1. The configuration is read and judged, the engine is prepared, and the web app is read whole. A refusal here
@@ -526,11 +658,11 @@
 //! | How a client connects | WebSocket at `/service`, one contract frame in each text message, with the subprotocols the contract gives. An upgrade at `/`, where every client of this repository connected before, opens the same. Before, an upgrade at any path opened; another path now gets HTTP 404 |
 //! | Who a client is | A device the owner let in. The service stores the SHA-256 of its key and of its credential. On the loopback neither opens anything alone: 401. By the outside name the credential does. A device let in again with the same key keeps its `clientId` |
 //! | Which origins connect | With `web`, that of the service's own page by the name it was called, compared whole. Without it, none. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and brings its credential in `Authorization` |
-//! | Versions served | From 2 up. Every client is told the service speaks 5, or 6 with an `update` section, also when no computer or no updater can be asked: what is closed is said by `abilities`, which changes with them, and not by the version. What takes an ability that the state does not list is `notOffered`. A second `hello` is welcomed again. An older client is sent the same frames: what it does not know, it ignores |
+//! | Versions served | From 2 up. Every client is told the service speaks 5, 6 with an `update` section, 7 with [tasks](#tasks), or 8 with [routines](#routines), also when no computer or no updater can be asked: what is closed is said by `abilities`, which changes with them, and not by the version. What takes an ability that the state does not list is `notOffered`. A second `hello` is welcomed again. An older client is sent the same frames: what it does not know, it ignores |
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
-//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, looks for an update and leaves one, answers requests, and removes a channel or a space. None of these does more when it comes twice, so they apply without being remembered: sent again, an answer finds `requestEnded` in place of `alreadyApplied`, and the removal of a channel or a space `notFound`. A post, a new name, a new bot, an edit, a pause and its end, a new channel or space and the start of an update are `busy`, until the oldest commands are forgotten |
+//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, cancels a task, looks for an update and leaves one, answers requests, dismisses the notice of a routine, and removes a channel, a space or a routine. None of these does more when it comes twice, so they apply without being remembered: sent again, an answer finds `requestEnded` in place of `alreadyApplied`, and the removal of a channel or a space `notFound`. A post, a new name, a new bot, an edit, a pause and its end, a new channel or space, the start of an update, and a routine that is made, changed, paused, resumed or run are `busy`, until the oldest commands are forgotten |
 //! | A resent read | Read again, now |
 //! | The id of a read or a ping, used again for another command | Not noticed, and the contract allows it: neither is remembered, since neither changes anything, so nothing can take effect twice. The other command applies |
 //! | A resent command that was rejected | The same rejection |
@@ -550,7 +682,7 @@
 //! | A paused bot | It shows as `paused`, whatever its engine reports. The text of a turn that ends late is still taken |
 //! | A role, when the job changes | The role goes with it when the two were the same text, and stays when it was another |
 //! | An approval token | 48 bytes: a random nonce, and an HMAC of it with the request's and the client's ids under the store's own key. The service keeps none, and each works until its request ends |
-//! | The notice after time away | Made when the first client is welcomed after none was connected for 30 minutes and something happened. It counts the bots' messages, requests, and failures since, and replaces the one before. Dismissing another notice, or one dismissed already, is accepted as `alreadyApplied` |
+//! | The notice after time away | Made when the first client is welcomed after none was connected for 30 minutes and something happened. It counts the bots' messages, the tasks done, requests, and failures since, those of messages and of tasks together, and replaces the one before. Dismissing another notice, or one dismissed already, is accepted as `alreadyApplied` |
 //! | Version 1's `answerAuthorization` | `notFound`: no bot opens one |
 //! | An event no client was there for | Never sent later. A client that connects reads the state. The store keeps the newest 10,000 for its own record |
 //! | A reply the store could not record | `busy` |
@@ -1001,7 +1133,9 @@
 //! - A bot does not write to another: what one says waits until the owner writes to the other.
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.
-//! - It has no tasks, no routines, and no push notifications.
+//! - No engine it runs with turns its [tasks](#tasks) on yet.
+//! - No program turns its [routines](#routines) on yet, and it has no push notifications.
+//! - It reads the usage limit only off the tasks of the bot itself, and not off its login.
 //! - It is reached from another device through Tailscale alone, by one address, and only a service with `web`
 //!   has the page a link opens.
 
@@ -1041,11 +1175,14 @@ mod queue;
 mod removed;
 mod reports;
 mod roll;
+mod routines;
 mod running;
 mod server;
 mod space;
 mod spaces;
 mod store;
+mod tasks;
+mod times;
 mod update_files;
 pub mod updater;
 mod updates;
@@ -1054,7 +1191,9 @@ mod web;
 pub use crate::core::Step;
 pub use bots::{BadBots, Bots, DeclaredBot};
 pub use clock::Clock;
-pub use commands::{OLDEST_VERSION, SERVED_VERSION, UPDATES_VERSION};
+pub use commands::{
+    OLDEST_VERSION, ROUTINES_VERSION, SERVED_VERSION, TASKS_VERSION, UPDATES_VERSION,
+};
 pub use config::{Config, ConfigError, EngineSection, UpdateSection};
 pub use courier::Reports;
 pub use limits::{Limits, Timing};
