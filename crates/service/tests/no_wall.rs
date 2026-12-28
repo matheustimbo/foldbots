@@ -211,7 +211,8 @@ fn works(lab: &Lab, program: &Path, folder: &Path) {
             "hello\n"
         );
         assert_eq!(session.say("leave-one"), "left");
-        assert!(labelled(lab).len() >= 3, "the control");
+        // A process shows no environment for the moment in which it becomes another program.
+        assert!(within(HANG_ON, || labelled(lab).len() >= 3), "the control");
         session.signal(signal);
         assert!(
             within(HANG_ON, || labelled(lab).is_empty()),
