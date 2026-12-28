@@ -826,8 +826,8 @@ mod tests {
                 offset: 0,
                 text: "late".into(),
             };
-            let limits = crate::limits::Limits::default();
-            let took = crate::reports::take(&mut tx, &limits, &bot, &wrote);
+            let (limits, timing) = Default::default();
+            let took = crate::reports::take(&mut tx, (&limits, &timing), &bot, &wrote);
             assert_eq!(took.expect("no failure"), comes_to);
             let written = "SELECT count(*) FROM messages WHERE channel_id = ?1";
             let written: i64 = tx

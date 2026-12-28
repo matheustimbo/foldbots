@@ -33,6 +33,8 @@ fn together() -> usize {
 /// not acknowledged.
 struct Owner {
     install: Install,
+    /// What every start of the service has beside the lab and the step.
+    args: &'static [&'static str],
     service: Process,
     /// None after the connection broke, until the service is back.
     client: Option<Client>,
@@ -48,15 +50,28 @@ struct Owner {
 
 struct Lost;
 
+fn lab<'a>(args: &[&'a str], kill_at: &'a str) -> Vec<&'a str> {
+    [&["--lab", "--lab-kill-at", kill_at], args].concat()
+}
+
 impl Owner {
     async fn new(kill_at: &str, kill_after_frames: Option<usize>) -> Self {
+        Self::with(&[], kill_at, kill_after_frames).await
+    }
+
+    async fn with(
+        args: &'static [&'static str],
+        kill_at: &str,
+        kill_after_frames: Option<usize>,
+    ) -> Self {
         let install = Install::new();
         // The store is made before the service runs: the steps that a test counts are the service's own.
         drop(central::Store::open(&install.store(), central::Clock::system()).expect("a store"));
         support::device::authorise(&install.store(), &["owner"]);
-        let service = install.start(&["--lab", "--lab-kill-at", kill_at]).await;
+        let service = install.start(&lab(args, kill_at)).await;
         let mut owner = Self {
             install,
+            args,
             service,
             client: None,
             client_id: None,
@@ -131,7 +146,7 @@ impl Owner {
         assert!(!status.success(), "it stopped on its own");
         self.crashes += 1;
         self.client = None;
-        self.service = self.install.start(&["--lab", "--lab-kill-at", NEVER]).await;
+        self.service = self.install.start(&lab(self.args, NEVER)).await;
         assert!(self.greet().await.is_ok(), "it does not come back");
         let Ok(Reply::StateRead(state)) = self.exchange(&envelope(Command::ReadState)).await else {
             panic!("no state after a crash");
@@ -362,7 +377,13 @@ impl Owner {
         ] {
             assert_eq!(count(sql), expected, "{at}: {what}");
         }
-        // What the client was told is what the store says happened.
+        self.judge_told(at);
+        self.crashes == 1
+    }
+
+    /// What the client was told is what the store says happened.
+    fn judge_told(&self, at: &str) {
+        let store = self.install.store();
         let sql = rusqlite::Connection::open(&store).expect("the store");
         for (seq, seen) in &self.seen {
             let (at_time, event): (String, String) = sql
@@ -388,6 +409,114 @@ impl Owner {
                 .unwrap_or_else(|e| panic!("{at}: a command is gone: {e}"));
             assert_eq!(outcome, "accepted", "{at}");
         }
+    }
+
+    // ---------- tasks ----------
+
+    /// The tasks of the bot that ended, or that did not, the oldest first.
+    async fn tasks(&mut self, ended: bool) -> Vec<Task> {
+        let read = Command::ReadTasks(ReadTasks {
+            bot_id: None,
+            ended,
+            before: None,
+        });
+        match self.read(read).await {
+            Reply::TasksRead(page) => page.tasks.to_vec(),
+            other => panic!("not a page of tasks: {other:?}"),
+        }
+    }
+
+    /// Reads until so many tasks ended.
+    async fn ended(&mut self, count: usize) {
+        while self.tasks(true).await.len() < count {
+            if self.next().await.is_err() {
+                self.recover().await;
+            }
+        }
+    }
+
+    /// Every way a task of the lab goes.
+    async fn run_tasks(&mut self) {
+        let scripts = ["task", "task-cut", "task-limit", "task-fail"];
+        for (ended, script) in (1..).zip(scripts) {
+            self.command(post("ch_bento", script)).await;
+            self.ended(ended).await;
+        }
+        for (ended, script) in (5..).zip(["task-left", "task-hold"]) {
+            self.command(post("ch_bento", script)).await;
+            let task = loop {
+                let left = suspended_for(SuspendReason::StepsLeft);
+                match &self.tasks(false).await[..] {
+                    [task] if script == "task-hold" || task.state == left => {
+                        break task.task_id.clone();
+                    }
+                    _ => {}
+                }
+                if self.next().await.is_err() {
+                    self.recover().await;
+                }
+            };
+            self.command(Command::CancelTask(CancelTask { task_id: task }))
+                .await;
+            self.ended(ended).await;
+        }
+    }
+
+    async fn judge_tasks(mut self, at: &str) -> bool {
+        let tasks = self.tasks(true).await;
+        let ends: Vec<_> = tasks
+            .iter()
+            .map(|task| {
+                let done = task.steps.iter().filter(|s| s.done_at.is_some()).count();
+                (task.attempt, done, task.outcome.clone().expect("ended"))
+            })
+            .collect();
+        let failed = TaskOutcome::Failed(FailedTask {
+            why: TaskFailure::BotFailed,
+            said_why: Some(false),
+        });
+        let expected = [
+            (1, 4, TaskOutcome::Done),
+            (2, 4, TaskOutcome::Done),
+            (1, 4, TaskOutcome::Done),
+            (3, 2, failed),
+            (1, 2, TaskOutcome::Cancelled),
+            (1, 0, TaskOutcome::Cancelled),
+        ];
+        assert_eq!(ends, expected, "{at}");
+        assert_eq!(self.tasks(false).await, [], "{at}");
+        // The engine takes the last word to stop.
+        loop {
+            self.stop().await;
+            let store = self.install.store();
+            if count(&store, "SELECT count(*) FROM deliveries") == 0 {
+                break;
+            }
+            self.service = self.install.start(&lab(self.args, NEVER)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(self.crashes <= 1, "{at}: it crashed on its own");
+        let store = self.install.store();
+        for (what, sql, expected) in [
+            ("no turn without an end", "SELECT count(*) FROM turns", 0),
+            // One reply for each of the four that did not fail and were not held, one cut by the kill included.
+            (
+                "no work twice",
+                "SELECT count(*) FROM messages WHERE text LIKE 'I did %'",
+                4,
+            ),
+            // The new tries are one of the cut one, one of the limited one, and two of the failed one.
+            ("each try once", "SELECT sum(turns) FROM tasks", 6 + 4),
+            (
+                "one end each",
+                "SELECT count(*) FROM events WHERE event ->> '$.type' = 'taskChanged'
+                   AND event ->> '$.task.state.state' = 'finished'",
+                6,
+            ),
+        ] {
+            assert_eq!(count(&store, sql), expected, "{at}: {what}");
+        }
+        self.judge_told(at);
         self.crashes == 1
     }
 }
@@ -439,6 +568,26 @@ async fn a_kill_from_outside_after_any_frame_loses_nothing_and_repeats_nothing()
     .await;
     println!("{crashed} kills from outside");
     assert!(crashed >= 40, "only {crashed} kills");
+}
+
+fn suspended_for(reason: SuspendReason) -> TaskState {
+    TaskState::Suspended(Suspension { reason })
+}
+
+/// Each wait of a task is short, so that the service makes every try by itself.
+const TASKS: &[&str] = &["--lab-tasks", "20"];
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "hundreds of processes: run it with `mise run central`"]
+async fn a_kill_at_any_step_leaves_each_task_done_once_and_with_an_end() {
+    let crashed = until_none(|step| async move {
+        let mut owner = Owner::with(TASKS, &step.to_string(), None).await;
+        owner.run_tasks().await;
+        owner.judge_tasks(&format!("step {step}")).await
+    })
+    .await;
+    println!("{crashed} kill points of tasks");
+    assert!(crashed >= 200, "only {crashed} kill points");
 }
 
 // ---------- devices ----------

@@ -31,6 +31,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/010.sql"),
     include_str!("schema/011.sql"),
     include_str!("schema/012.sql"),
+    include_str!("schema/013.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -1080,6 +1081,7 @@ mod tests {
                     10,
                     "SELECT paused FROM bots JOIN live_channels JOIN changes",
                 ),
+                (13, "SELECT turn, began FROM tasks JOIN turns"),
             ] {
                 let made = sql.prepare(made).is_ok();
                 assert_eq!(made, version >= step, "step {at}: half a step stayed");
@@ -1123,6 +1125,7 @@ mod tests {
             (8, "CREATE TABLE updates"),
             (9, "CREATE TABLE spaces"),
             (10, "CREATE VIEW removed_bots"),
+            (13, "CREATE TABLE tasks"),
         ] {
             assert!(MIGRATIONS[number - 1].contains(makes), "{number}: {makes}");
         }

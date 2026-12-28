@@ -1850,7 +1850,8 @@ async fn step(app: &App, node: &mut Node<LabEngine>, step: &str) -> Result<(), N
         }
         "keep move" => node.keep("c", 2).await,
         "sweep" => {
-            while app.places("c").join("g1").exists() {
+            // The places are gone before the removal is over. Only after it does the record let the folder go.
+            while app.places("c").join("g1").exists() || !app.read("c")["left"].is_null() {
                 node.go_on().await;
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }

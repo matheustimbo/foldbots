@@ -15,6 +15,7 @@ use crate::removed;
 use crate::reports;
 use crate::roll::Authorised;
 use crate::space::{Tx, is_one_line, json, parse, signed, word};
+use crate::tasks;
 use client_contract::*;
 use rusqlite::{OptionalExtension, params};
 
@@ -132,6 +133,7 @@ pub(crate) fn pause(tx: &mut Tx<'_>, bot: &BotId, paused: bool) -> Sql<Reply> {
     if let Some(bot) = tx.bot(bot)? {
         tx.emit(Event::BotChanged(BotChanged { bot }))?;
     }
+    tasks::paused(tx, bot, paused)?;
     tell_engine(tx, bot)?;
     settle_down(tx, bot)?;
     Ok(accepted(false))
@@ -417,6 +419,7 @@ pub(crate) fn ask(
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![bot.0, device.client.0, id.0, json(command)?, tx.now.0],
     )?;
+    tasks::excuse(tx, bot)?;
     let errand = errand(tx, bot, command)?;
     tx.errands.extend(errand);
     Ok(())
@@ -571,6 +574,9 @@ pub(crate) fn undone(tx: &mut Tx<'_>, change: i64) -> Sql<bool> {
     // The word wakes who hands over what waited for the change too. A paused bot gets nothing before it resumes.
     if stops && !is_paused(tx, &gone.bot)? {
         tx.deliver(&gone.bot, &Body::Resumed)?;
+        if tx.facts.tasks {
+            tasks::go_on(tx)?;
+        }
     }
     Ok(true)
 }
@@ -618,6 +624,7 @@ pub(crate) fn remove(tx: &Tx<'_>, remove: &RemoveBot) -> Sql<Reply> {
 /// Takes a stopped bot out of the space, for good. What it wrote stays, and what waited for it is dropped.
 fn take_out(tx: &mut Tx<'_>, bot: &BotId) -> Sql<()> {
     let (app, at) = (app_bot(tx, bot)?, kept(tx, bot)?);
+    tasks::leave(tx, bot, None)?;
     end_requests(tx, bot, None)?;
     reports::stop_writing(tx, bot, None)?;
     let waiting = "DELETE FROM deliveries WHERE bot_id = ?1";

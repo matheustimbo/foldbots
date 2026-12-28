@@ -49,6 +49,8 @@ pub(crate) struct Facts {
     pub abilities: Vec<Ability>,
     /// What is known of the updater. None for a service that has none. Only a commit changes it.
     pub updater: Option<Watch>,
+    /// The engine tells of turns, so the service keeps [tasks](crate::tasks).
+    pub tasks: bool,
     /// The computer is within reach.
     pub near: bool,
     /// Where another device opens a link.
@@ -505,6 +507,9 @@ impl<'a> Tx<'a> {
         if self.watch().is_some_and(|updater| updater.there) {
             abilities.push(Ability::Updates);
         }
+        if self.facts.tasks {
+            abilities.push(Ability::Tasks);
+        }
         let state = StateRead {
             position: Uint64(position),
             space: SpaceProfile {
@@ -686,10 +691,16 @@ impl<'a> Tx<'a> {
         };
         let count = |sql: &str| self.sql.query_row(sql, [seq], |r| r.get::<_, u32>(0));
         let ended = "SELECT count(*) FROM messages WHERE bot_id IS NOT NULL AND ended_seq > ?1";
+        let tasks =
+            "SELECT count(*) FROM tasks WHERE ended_seq > ?1 AND json_extract(outcome, '$.how')";
         let counts = [
             (
                 AwayKind::Messages,
                 count(&format!("{ended} AND state = 'complete'"))?,
+            ),
+            (
+                AwayKind::TasksFinished,
+                count(&format!("{tasks} = 'done'"))?,
             ),
             (
                 AwayKind::Requests,
@@ -697,7 +708,8 @@ impl<'a> Tx<'a> {
             ),
             (
                 AwayKind::Failures,
-                count(&format!("{ended} AND state = 'failed'"))?,
+                count(&format!("{ended} AND state = 'failed'"))?
+                    .saturating_add(count(&format!("{tasks} = 'failed'"))?),
             ),
         ];
         let counts: Vec<AwayCount> = counts
@@ -1042,6 +1054,7 @@ impl Store {
                     opened: (r.get(3)?, self.clock.steady()),
                     abilities: vec![],
                     updater: None,
+                    tasks: false,
                     near: false,
                     owner: PersonId(r.get(0)?),
                     machine: r.get(1)?,

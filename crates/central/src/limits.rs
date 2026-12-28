@@ -261,6 +261,14 @@ pub struct Timing {
     /// another order takes the place of that one. The updater needs seconds, and minutes when the update before
     /// was killed. Whoever said yes is no longer there to see everything stop hours later.
     pub update_taken_within: Duration,
+    /// How long a task waits for its next try after one that failed or was cut: before the second try, before the
+    /// third, and so on, counted while the service runs. A task has one try more than there are waits here.
+    pub task_tries: Vec<Duration>,
+    /// How long it waits after the usage limit, counted while the service runs. That is no try.
+    pub task_limit: Duration,
+    /// How long an engine has after a start of the service to say what became of the turns meanwhile, before a task
+    /// that waited for the usage limit gets a new try: it may have gone on by itself.
+    pub task_heard: Duration,
 }
 
 impl Default for Timing {
@@ -289,6 +297,9 @@ impl Default for Timing {
             update_again: Duration::from_secs(5),
             update_begins_within: Duration::from_secs(120),
             update_taken_within: Duration::from_secs(600),
+            task_tries: vec![Duration::from_secs(60), Duration::from_secs(300)],
+            task_limit: HOUR,
+            task_heard: Duration::from_secs(60),
         }
     }
 }

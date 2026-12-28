@@ -897,6 +897,53 @@ async fn a_stop_that_waits_for_the_move_ends_its_turn() {
     with.end().await;
 }
 
+/// The bot's thread is stopped for the move just as a turn begins, and that is told as its end before the word of the
+/// move comes. The message goes along all the same, and begins the same turn there. The service then has that stopped
+/// before the new try: the bot does not do the two beside each other.
+#[tokio::test]
+async fn a_turn_whose_end_was_told_before_the_move_is_stopped_there_before_its_new_try() {
+    // The service still has the turn open, or made the new try already.
+    for is_open in [true, false] {
+        let mut with = Goes::new().await;
+        let since = now();
+        let first = with.write("tidy the notes").await;
+        with.t3().run(1, "running");
+        with.t3().run(1, "interrupted");
+        let told = [began(&first), ended(&first, TurnEnd::Stopped)];
+        with.ear.hears(&told).await;
+        if is_open {
+            with.ear.waits_for(&[&first]);
+        }
+        with.goes();
+        assert_eq!(with.moved(since).await, Ok(()));
+        assert_eq!(with.asked(1), ["tidy the notes"]);
+        with.run_in(1, 1, "running");
+        // The service hands it over until it is taken, and the new try waits for that.
+        owner::soon(async {
+            while with.stop(&first).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        let ends = with.t3().done(INTERRUPT);
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        assert_eq!(ends[0]["threadId"], with.threads()[1].as_str());
+        let turn = Turn {
+            message: first.message,
+            attempt: 2,
+        };
+        let task = GoOn {
+            channel: with.channel.clone(),
+            turn,
+            request: "tidy the notes".into(),
+            steps: vec![],
+        };
+        assert_eq!(with.deliver(Body::GoOn(task)).await, Ok(()));
+        assert_eq!(with.asked(1).len(), 2);
+        with.end().await;
+    }
+}
+
 /// The new try of a turn that was cut before goes to the thread where the bot is, with its request and steps.
 #[tokio::test]
 async fn a_new_try_after_the_move_goes_where_the_bot_is() {

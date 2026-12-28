@@ -35,6 +35,8 @@ pub struct Held {
     pub computer: Option<ComputerState>,
     /// What it was last told of the updates, and the version it first heard of.
     pub update: Option<Update>,
+    /// Every task it heard of on this connection.
+    pub tasks: BTreeMap<String, Task>,
     first: Option<RunningVersionId>,
     reads: BTreeMap<String, Option<String>>,
     /// Nothing arrived since the last ping, for so long.
@@ -540,6 +542,7 @@ impl Held {
             }
             Event::ComputerChanged(e) => self.computer = Some(e.computer.clone()),
             Event::UpdateChanged(e) => self.updates(Some(&e.update)),
+            Event::TaskChanged(e) => self.task(&e.task),
             Event::SpaceFullChanged(e) => self.space_full = Some(e.full),
             // The recorded states hold no list of spaces.
             Event::SpacesChanged(_) => {}
@@ -554,6 +557,29 @@ impl Held {
             }
             other => panic!("not an event this version knows: {other:?}"),
         }
+    }
+
+    /// Takes a task, and holds the service to what no decoder checks.
+    fn task(&mut self, task: &Task) {
+        let is_over = |task: &Task| task.state == TaskState::Finished;
+        assert_eq!(is_over(task), task.outcome.is_some(), "{task:?}");
+        if let Some(before) = self.tasks.insert(task.task_id.0.clone(), task.clone()) {
+            assert!(!is_over(&before), "it ended before: {before:?}, {task:?}");
+            assert_ne!(before, *task, "nothing changed");
+            let same = |a: &Task, b: &Task| {
+                (&a.created_at, &a.message_id, &a.bot_id)
+                    == (&b.created_at, &b.message_id, &b.bot_id)
+            };
+            assert!(same(&before, task), "{before:?}, {task:?}");
+            assert!(before.attempt <= task.attempt, "{before:?}, {task:?}");
+        }
+        let place = |task: &Task| (task.bot_id.clone(), task.channel_id.clone());
+        let mut open = self.tasks.values().filter(|one| !is_over(one));
+        assert!(
+            open.all(|one| one.task_id == task.task_id || place(one) != place(task)),
+            "two open in one channel: {:?}",
+            self.tasks
+        );
     }
 
     /// The state in the form `sequences/` records it.

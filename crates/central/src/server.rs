@@ -78,6 +78,9 @@ pub struct Options {
     /// What brings a newer version when a device asks for it. Without one no client hears of version 6 of the
     /// contract, and of nothing it added.
     pub updater: Option<Box<dyn Updater>>,
+    /// The engine says of each turn when it begins, which steps the bot gives in it, and how it ends. **This alone
+    /// turns tasks on**: without it the service keeps none, and no client hears of version 7 of the contract.
+    pub tasks: bool,
     pub limits: Limits,
     pub timing: Timing,
     /// Called on the core's thread at each step of each unit of work, for tests of crashes.
@@ -93,6 +96,7 @@ impl Options {
             bots: None,
             computer: Arc::new(OutOfReach),
             updater: None,
+            tasks: false,
             limits: Limits::default(),
             timing: Timing::default(),
             on_step: None,
@@ -193,6 +197,7 @@ pub(crate) async fn serve_on<E: Engine>(
         bots,
         computer,
         updater,
+        tasks,
         limits,
         timing,
         on_step,
@@ -207,7 +212,7 @@ pub(crate) async fn serve_on<E: Engine>(
     let core = Core::start(
         store,
         bots.as_ref(),
-        (abilities(&*computer), updater),
+        (abilities(&*computer), updater, tasks),
         address,
         (limits, timing),
         Around { errands, news },

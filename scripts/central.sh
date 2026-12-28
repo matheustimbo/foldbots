@@ -25,7 +25,7 @@ fail() {
 command -v node >/dev/null || fail "the central service's tests need Node. Run them with: mise run central"
 
 # The suite must not pass by running nothing: it lists at least this many tests.
-MIN_TESTS=597
+MIN_TESTS=690
 
 # SQLite counts the memory of its whole process under one lock, which every allocation of every store
 # takes. The program holds one store. The tests hold dozens at once in one process, and on many cores
