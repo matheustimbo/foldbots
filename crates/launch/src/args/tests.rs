@@ -43,6 +43,7 @@ fn own() -> Own {
     Own {
         servers: object(json!({"own": {"type": "http", "url": "http://127.0.0.1:1/mcp"}})),
         settings: object(json!({"ours": true})),
+        ..Own::default()
     }
 }
 
@@ -64,6 +65,25 @@ fn refused(more: &[&str]) -> Rule {
         "{refusal}"
     );
     refusal.rule
+}
+
+/// With no wall the owner's own servers load, so the flag that shuts them out goes, the engine's
+/// own word of it too. By default it is always there.
+#[test]
+fn others_servers_load_only_when_asked() {
+    let strict = |more: &[&str], own: &Own| {
+        let args = list(&[&LINES, more].concat());
+        let out = provider(&args, own).unwrap_or_else(|refusal| panic!("{refusal}"));
+        out.iter().any(|arg| arg == "--strict-mcp-config")
+    };
+    let others = Own {
+        others: true,
+        ..Own::default()
+    };
+    for more in [&[][..], &["--strict-mcp-config"]] {
+        assert!(strict(more, &Own::default()), "{more:?}");
+        assert!(!strict(more, &others), "{more:?}");
+    }
 }
 
 #[test]

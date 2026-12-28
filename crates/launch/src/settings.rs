@@ -99,18 +99,7 @@ pub const LABEL_ENV: &str = "FOLDBOTS_LAUNCH_LABEL";
 
 impl Settings {
     pub fn load(path: &Path) -> Result<Settings, Error> {
-        let cannot = |e| error!("cannot read the settings {}: {e}", path.display());
-        let mut text = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|file| file.take(SETTINGS_BYTES + 1).read_to_end(&mut text))
-            .map_err(cannot)?;
-        if text.len() as u64 > SETTINGS_BYTES {
-            return Err(error!(
-                "the settings {} are larger than {SETTINGS_BYTES} bytes",
-                path.display()
-            ));
-        }
-        let settings: Settings = serde_json::from_slice(&text)
+        let settings: Settings = serde_json::from_slice(&read_settings(path)?)
             .map_err(|e| error!("the settings {} are not valid: {e}", path.display()))?;
         settings.check()?;
         Ok(settings)
@@ -190,28 +179,7 @@ impl Settings {
                 "protect names {path:?}, which is not a plain path relative to the project"
             ));
         }
-        let meta = std::fs::symlink_metadata(&self.private)
-            .map_err(|e| error!("the launcher's folder {}: {e}", self.private.display()))?;
-        if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
-            return Err(error!(
-                "the launcher's folder {} must be a folder this user owns",
-                self.private.display()
-            ));
-        }
-        if meta.mode() & 0o077 != 0 {
-            return Err(error!(
-                "the launcher's folder {} must be private to its owner (mode 0700)",
-                self.private.display()
-            ));
-        }
-        let private = canonical(&self.private)?;
-        if private != self.private {
-            return Err(error!(
-                "the launcher's folder {} must be named as it resolves, {}",
-                self.private.display(),
-                private.display()
-            ));
-        }
+        let private = private_folder(&self.private)?;
         let socket_dir = self
             .socket
             .parent()
@@ -281,6 +249,47 @@ pub fn apart_on_disk(private: &Path, other: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// The text of the settings at `path`, [`SETTINGS_BYTES`] at most.
+pub(crate) fn read_settings(path: &Path) -> Result<Vec<u8>, Error> {
+    let cannot = |e| error!("cannot read the settings {}: {e}", path.display());
+    let mut text = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(SETTINGS_BYTES + 1).read_to_end(&mut text))
+        .map_err(cannot)?;
+    if text.len() as u64 > SETTINGS_BYTES {
+        return Err(error!(
+            "the settings {} are larger than {SETTINGS_BYTES} bytes",
+            path.display()
+        ));
+    }
+    Ok(text)
+}
+
+/// The launcher's folder at `path`: this user's, private, and named as it resolves.
+pub(crate) fn private_folder(path: &Path) -> Result<PathBuf, Error> {
+    let at = path.display();
+    let meta =
+        std::fs::symlink_metadata(path).map_err(|e| error!("the launcher's folder {at}: {e}"))?;
+    if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err(error!(
+            "the launcher's folder {at} must be a folder this user owns"
+        ));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(error!(
+            "the launcher's folder {at} must be private to its owner (mode 0700)"
+        ));
+    }
+    let private = canonical(path)?;
+    if private != path {
+        return Err(error!(
+            "the launcher's folder {at} must be named as it resolves, {}",
+            private.display()
+        ));
+    }
+    Ok(private)
+}
+
 fn canonical(path: &Path) -> Result<PathBuf, Error> {
     path.canonicalize()
         .map_err(|e| error!("cannot resolve {}: {e}", path.display()))
@@ -317,6 +326,12 @@ impl Private<'_> {
     /// take it ([`crate::queue`]).
     pub fn waiting(&self, place: usize) -> PathBuf {
         self.0.join(format!("waiting-{place}"))
+    }
+
+    /// There once a session of a bot with no wall began ([`crate::open`]). One with a wall has
+    /// [`Private::git`] by then.
+    pub fn ran(&self) -> PathBuf {
+        self.0.join("ran")
     }
 
     /// What was refused, and why ([`crate::refused`]).

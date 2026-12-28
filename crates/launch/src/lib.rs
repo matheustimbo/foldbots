@@ -1,5 +1,8 @@
 //! Starts a bot's provider in the jail, over the `.git` filter's view of its project.
 //!
+//! `foldbots-launch open` starts one with no wall at all, for an owner who chose that: [`open`] says what
+//! is left then. All that follows is of `run`.
+//!
 //! `foldbots-launch run SETTINGS [--] ARGS...` reads a bot's settings ([`settings::Settings`],
 //! a JSON file the caller writes), then:
 //!
@@ -424,10 +427,12 @@ pub fn say(message: &str) {
 pub mod args;
 pub mod asks;
 pub mod botgit;
+pub mod cli;
 pub mod handoff;
 pub mod inner;
 pub mod input;
 pub mod mounts;
+pub mod open;
 pub mod owner;
 pub mod protected;
 pub mod pump;
