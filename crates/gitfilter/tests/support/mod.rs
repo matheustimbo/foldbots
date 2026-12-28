@@ -93,6 +93,13 @@ impl Lab {
         for d in [&lab.mnt, &lab.home, &lab.source, &lab.root.join("tmp")] {
             fs::create_dir_all(d).unwrap();
         }
+        // Git 2.56 starts maintenance in the background after a commit, which takes
+        // `objects/maintenance.lock` while a test snapshots the owner's git.
+        fs::write(
+            lab.home.join(".gitconfig"),
+            "[maintenance]\n\tauto = false\n",
+        )
+        .unwrap();
         match shape {
             Shape::Repo => lab.new_repo(&lab.project),
             Shape::LinkedWorktree => {
