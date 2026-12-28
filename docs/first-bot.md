@@ -440,11 +440,11 @@ scripts/first-bot.sh update
 
 1. **It prepares the new version, and everything goes on working.** The first time takes as long as the first `setup`, and later times less. You can close the terminal: it goes on. To end it, press Ctrl-C or run `stop` (which also stops the test). Nothing changed then.
 2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. The page connects by itself, and loads itself again. If you wrote something and did not send it, the page waits, and says so. A bot that is at work stops in the middle, and what becomes of that depends on what it was doing:
-   - **It was at a task.** The task goes on by itself in the new version, from the step it was at. What you asked for in a version from before there were tasks goes on too, and is not in `Tarefas`.
+   - **It was at a task.** The task goes on by itself in the new version, from the step it was at, whatever the bot was doing in it. Do not ask it again, or the work is done twice. What you asked for in a version from before there were tasks goes on too, and is not in `Tarefas`.
    - **It was writing an answer.** It goes on by itself in the new version: the half answer stays on the page, and the whole one comes after it.
-   - **It waited for a permission.** What it was doing ends there and does not go on. Ask it again.
+   - **It waited for a permission.** The card closes, and nothing of what it asked for is done. A task then goes on by itself, as above. What was no task does not go on: ask it again.
    - **It waited for your answer to a question.** The question still waits, and it goes on when you answer.
-   - **It had not begun to answer your message.** That message waits until you write another one.
+   - **It had not begun to answer your message.** That message waits until you write another one. If it was your answer to a task that had steps left, it goes on by itself.
 
 At the end the terminal says `Updated: version 2, of ...`. No device needs a new link.
 
