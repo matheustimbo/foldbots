@@ -18,6 +18,7 @@ To port a screen, read this page and the React screen.
 | `tool/pair_loop.sh <program>` | A desktop build of `test/demo/pair_loop.dart`: comes in by a link, opens again, is removed, has nothing left |
 | `tool/mac_trial.sh` | On a Mac: builds the app from this checkout and puts it at `~/Applications/FoldBots.app`, to try it. With `--beside`, next to the one there |
 | `tool/iphone_trial.sh` | On a Mac: builds the app and puts it on the owner's paired iPhone. Needs their Apple team |
+| `tool/ios_archive.sh` | On a Mac: the iOS release that nobody signed. CI makes it, and signs and sends it elsewhere: [docs/testflight.md](testflight.md) |
 | `tool/mac_trial_check.sh` | On a Mac: the cases of the two above, with stand-ins for Flutter, the signing and the iPhone |
 | `tool/keyring.sh` | Linux only: the safe place against a real keyring of its own, open and locked, and against none. With a command, runs it there |
 | `dart run tool/shots.dart <build> <folder> '#/' ...` | Pictures of a web build at four widths in three themes. `SIZES=320x568,1060x780` takes other windows |
@@ -103,6 +104,9 @@ on a device. An iOS simulator has a Keychain only for a build that is signed to 
 --simulator` does with no team. With `--no-codesign` the app says that it has no safe place.
 
 ### Trying it on a Mac and an iPhone
+
+After each merge the app goes to the owner's iPhone and iPad through TestFlight: [docs/testflight.md](testflight.md). What
+follows is for a checkout that is not in `main`.
 
 To try the Mac app with a real service, `git pull` and run `apps/app/tool/mac_trial.sh`. It makes a profile build. The app
 that is there stays until the new one is built, and one that is running is not replaced: quit it first. `--beside` leaves
