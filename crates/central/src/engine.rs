@@ -401,8 +401,10 @@ pub enum Report {
 /// goes on after a cut or a limit has a later one from then on, and the same report once more has the same.
 ///
 /// **By this alone the service knows which of two turns was later.** It can hear of them in any order, and of an old one
-/// again. `None` is one that the engine does not know, or of a turn that did not begin. Then the service takes it as the
-/// latest it heard of. When the clock is set back, a turn can seem earlier than it was.
+/// again. `None` is one that the engine does not know, or of a turn that did not begin. It is before any that is known.
+/// An engine that never says when is taken at the order it tells in. A [`TurnEnd::Cut`] with `None`, of a turn that was not
+/// said to have begun, is of one that the bot never came to. When the clock is set back, a turn can seem earlier than it
+/// was.
 pub type BeganAt = Option<i64>;
 
 /// One step, in the bot's own words. That it is done is the bot's word too.

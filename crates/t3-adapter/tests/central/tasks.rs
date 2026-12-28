@@ -425,3 +425,33 @@ async fn an_earlier_answer_that_ended_badly_while_the_program_was_down_is_not_do
     });
     futures_util::future::join_all(each).await;
 }
+
+/// The owner wrote more answers to the step left, and the bot is at the first as somebody deletes the conversation in
+/// T3 Code. It never came to the others, so that costs the task one try, and the next one goes to a new conversation.
+#[tokio::test]
+async fn a_deleted_conversation_costs_one_try_however_many_answers_wait_there() {
+    let each = [1, 2, 3].map(async |answers: usize| {
+        let lab = Lab::new().await;
+        let (server, mut owner) = lab.at_work().await;
+        gives(&lab.t3, 1, 1);
+        owner.until_stands("lia", TaskState::Running).await;
+        lab.t3.run(1, "completed");
+        owner.until_stands("lia", left_steps()).await;
+        for n in 0..answers {
+            owner.write("lia", &format!("answer {n}")).await;
+        }
+        lab.t3.until_asked(1 + answers).await;
+        lab.t3.run(2, "running");
+        owner.until_stands("lia", TaskState::Running).await;
+        lab.t3.delete(&lab.t3.thread());
+        let waits = owner.until_stands("lia", TaskState::Waiting).await;
+        assert_eq!(waits.attempt, 2, "{answers}");
+        // What is still said of the others comes in this time.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let (open, over) = owner.all_tasks("lia").await;
+        assert_eq!((open.len(), over.len()), (1, 0), "{answers}");
+        assert_eq!(open[0].attempt, 2, "{answers}");
+        clean(server.stop().await);
+    });
+    futures_util::future::join_all(each).await;
+}

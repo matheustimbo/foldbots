@@ -513,7 +513,7 @@ fn obstacle(tx: &Tx<'_>, held: &Held) -> Sql<Option<RunObstacle>> {
         return Ok(Some(RunObstacle::UsageLimit));
     }
     // There is one open task at most of a bot in a channel, also one that waits for the owner's word on its steps.
-    if is("SELECT 1 FROM turns WHERE bot_id = ?1 AND ?2 = ?2")?
+    if is("SELECT 1 FROM turns WHERE bot_id = ?1 AND ?2 = ?2 AND NOT over")?
         || is("SELECT 1 FROM tasks WHERE bot_id = ?1 AND ended_seq IS NULL
                  AND (channel_id = ?2 OR wait IS NOT 'steps')")?
         || is("SELECT 1 FROM changes WHERE bot_id = ?1 AND ?2 = ?2")?

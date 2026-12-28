@@ -57,13 +57,18 @@ struct Open {
     hour: Option<i64>,
     /// The task it is for: the one whose left steps waited for the owner as they wrote this, or whose new try it is.
     for_task: Option<i64>,
-    /// When the bot last came to it.
+    /// When the bot last came to it. One that is not known is before any that is, so it takes nothing from that.
     place: BeganAt,
+    /// Of a new try: the latest place of its task as the service made it.
+    later_than: BeganAt,
 }
 
-/// Whether one place is before another. One that is not known is before none, and none is before it.
-fn is_before(one: BeganAt, other: BeganAt) -> bool {
-    one.zip(other).is_some_and(|(one, other)| one < other)
+impl Open {
+    /// The place of work in this turn that began then. The service knows of a new try that it is later than all before it,
+    /// also when the engine's clock was set back in between.
+    fn place_of(&self, at: BeganAt) -> BeganAt {
+        at.max(self.later_than.map(|before| before + 1))
+    }
 }
 
 // ---------- the turns ----------
@@ -101,7 +106,8 @@ pub(crate) fn open_turns(sql: &Connection, bot: &BotId, channel: &ChannelId) -> 
 fn open(tx: &Tx<'_>, bot: &BotId, turn: &Turn) -> Sql<Option<Open>> {
     tx.sql
         .query_row(
-            "SELECT ord, channel_id, began, paused, counted, hour, for_task, place FROM turns
+            "SELECT ord, channel_id, began, paused, counted, hour, for_task, place, later_than
+             FROM turns
              WHERE bot_id = ?1 AND message_id = ?2 AND attempt = ?3",
             params![bot.0, turn.message.0, turn.attempt],
             |r| {
@@ -115,6 +121,7 @@ fn open(tx: &Tx<'_>, bot: &BotId, turn: &Turn) -> Sql<Option<Open>> {
                     hour: r.get(5)?,
                     for_task: r.get(6)?,
                     place: r.get(7)?,
+                    later_than: r.get(8)?,
                 })
             },
         )
@@ -130,9 +137,25 @@ fn close(tx: &Tx<'_>, turn: i64) -> Sql<()> {
 
 /// Ends the turn of a task from this side: the engine is not to begin it, or is to stop it.
 fn call_off(tx: &mut Tx<'_>, held: &mut Held) -> Sql<()> {
-    let Some(ord) = held.turn.take() else {
-        return Ok(());
-    };
+    match held.turn.take() {
+        Some(ord) => stop(tx, held, ord),
+        None => Ok(()),
+    }
+}
+
+/// Stops the turns of the task that are over, but for an engine that goes on with them late.
+fn stop_over(tx: &mut Tx<'_>, held: &Held) -> Sql<()> {
+    let over = "SELECT ord FROM turns WHERE for_task = ?1 AND over ORDER BY ord";
+    let over = tx
+        .sql
+        .prepare(over)?
+        .query_map([held.ord], |r| r.get(0))?
+        .collect::<Sql<Vec<_>>>()?;
+    over.into_iter().try_for_each(|turn| stop(tx, held, turn))
+}
+
+/// Stops this turn of the task, and hears no more of it.
+fn stop(tx: &mut Tx<'_>, held: &Held, ord: i64) -> Sql<()> {
     let turn = tx.sql.query_row(
         "SELECT message_id, attempt FROM turns WHERE ord = ?1",
         [ord],
@@ -150,10 +173,10 @@ fn call_off(tx: &mut Tx<'_>, held: &mut Held) -> Sql<()> {
            AND json_extract(body, '$.GoOn.turn.attempt') = ?3",
         params![bot.0, turn.message.0, turn.attempt],
     )?;
-    close(tx, ord)?;
     let channel = held.task.channel_id.clone();
     // Also when it was not handed over: an engine may have it, and its answer was lost.
-    tx.deliver(&bot, &Body::Stop { channel, turn })
+    tx.deliver(&bot, &Body::Stop { channel, turn })?;
+    close(tx, ord)
 }
 
 // ---------- a task in the store ----------
@@ -321,8 +344,9 @@ fn save(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
     }
 }
 
-/// The end of a task, for good.
+/// The end of a task, for good. The engine is to go on with no turn of it.
 fn finish(tx: &mut Tx<'_>, mut held: Held, outcome: TaskOutcome) -> Sql<()> {
+    stop_over(tx, &held)?;
     held.task.outcome = Some(outcome);
     (held.turn, held.wait, held.due) = (None, None, None);
     save(tx, held)
@@ -347,9 +371,9 @@ enum Known {
     Later,
 }
 
-/// The bot is at this turn, or was, and `at` is when it came to it. The place of a turn only grows: what is told of
-/// earlier work in it once more leaves that.
-fn begin(tx: &Tx<'_>, bot: &BotId, open: &mut Open, at: BeganAt, known: Known) -> Sql<()> {
+/// The bot is at this turn, or was, and came to it at `place`. That only grows: what is told of earlier work in it once
+/// more leaves it.
+fn begin(tx: &Tx<'_>, bot: &BotId, open: &mut Open, place: BeganAt, known: Known) -> Sql<()> {
     let said = known == Known::Said;
     if !open.began {
         let paused = is_paused(tx, bot)?;
@@ -359,23 +383,26 @@ fn begin(tx: &Tx<'_>, bot: &BotId, open: &mut Open, at: BeganAt, known: Known) -
         tx.sql.execute(began, params![open.ord, paused, said])?;
     }
     if said {
-        rests(tx, open, false)?;
+        stands(tx, open, false, false)?;
     }
-    moves_up(tx, open, at)
+    moves_up(tx, open, place)
 }
 
-fn moves_up(tx: &Tx<'_>, open: &mut Open, at: BeganAt) -> Sql<()> {
-    open.place = open.place.max(at);
+fn moves_up(tx: &Tx<'_>, open: &mut Open, place: BeganAt) -> Sql<()> {
+    open.place = open.place.max(place);
     let place = "UPDATE turns SET place = ?2 WHERE ord = ?1";
     tx.sql
         .execute(place, params![open.ord, open.place])
         .map(drop)
 }
 
-/// Whether the engine holds the turn at the usage limit, to go on with it by itself.
-fn rests(tx: &Tx<'_>, open: &Open, rests: bool) -> Sql<()> {
-    let sql = "UPDATE turns SET rests = ?2 WHERE ord = ?1";
-    tx.sql.execute(sql, params![open.ord, rests]).map(drop)
+/// Whether the engine holds the turn at the usage limit, to go on with it by itself, and whether it is over, but for an
+/// engine that goes on with it later than it should.
+fn stands(tx: &Tx<'_>, open: &Open, rests: bool, over: bool) -> Sql<()> {
+    let sql = "UPDATE turns SET rests = ?2, over = ?3 WHERE ord = ?1";
+    tx.sql
+        .execute(sql, params![open.ord, rests, over])
+        .map(drop)
 }
 
 impl Held {
@@ -396,7 +423,7 @@ impl Held {
     /// the same once more, and is called off. And when it gives steps in it (`gives`), the turn that had the task and
     /// began before is over, though its end is still to be told. Of two with one place, the one at work keeps it.
     fn takes(&mut self, tx: &mut Tx<'_>, open: &Open, gives: bool) -> Sql<bool> {
-        if !self.is_for(open) || is_before(open.place, self.place) {
+        if !self.is_for(open) || open.place < self.place {
             return Ok(false);
         }
         if self.wait.is_none() {
@@ -417,12 +444,12 @@ impl Held {
     }
 
     /// The turn that has the task is over for it, or rests. The task goes on with the next one of the owner's word that
-    /// the bot came to already, if there is one that was not stopped with the bot. One that the engine holds at the
-    /// usage limit is still to go on, whatever its place, but one that rests itself does not give way to it.
+    /// the bot came to already and that is not told as over, if there is one. One that the engine holds at the usage limit
+    /// is still to go on, whatever its place, but one that rests itself does not give way to it.
     fn hands_on(&mut self, tx: &mut Tx<'_>, rests: bool) -> Sql<bool> {
         let next = "SELECT ord FROM turns
-                    WHERE for_task = ?1 AND ord IS NOT ?2 AND began AND NOT paused
-                      AND iif(rests, NOT ?4, coalesce(place >= ?3, TRUE))
+                    WHERE for_task = ?1 AND ord IS NOT ?2 AND began AND NOT over
+                      AND iif(rests, NOT ?4, ?3 IS NULL OR place >= ?3)
                     ORDER BY rests, place IS NULL, place, ord LIMIT 1";
         let of = params![self.ord, self.turn, self.place, rests];
         let next = tx.sql.query_row(next, of, |r| r.get(0)).optional()?;
@@ -433,7 +460,14 @@ impl Held {
     }
 
     fn goes_over(&mut self, tx: &mut Tx<'_>, turn: i64) -> Sql<()> {
-        call_off(tx, self)?;
+        if let Some(before) = self.turn.take() {
+            // What the bot did there may still be told, and the engine may be on with it again already. One that did not
+            // begin is not to.
+            let began = "UPDATE turns SET over = TRUE WHERE ord = ?1 AND began";
+            if tx.sql.execute(began, [before])? == 0 {
+                stop(tx, self, before)?;
+            }
+        }
         let of = "SELECT place, rests FROM turns WHERE ord = ?1";
         let of = tx.sql.query_row(of, [turn], |r| Ok((r.get(0)?, r.get(1)?)));
         let (place, rests): (BeganAt, bool) = of?;
@@ -472,7 +506,8 @@ fn has_begun(tx: &mut Tx<'_>, bot: &BotId, turn: &Turn, at: BeganAt, known: Know
     let Some(mut open) = open(tx, bot, turn)? else {
         return Ok(Err(Refused::Unknown));
     };
-    begin(tx, bot, &mut open, at, known)?;
+    let place = open.place_of(at);
+    begin(tx, bot, &mut open, place, known)?;
     if let Some(mut held) = held(tx, bot, &open.channel)? {
         if held.turn == Some(open.ord) {
             held.place = held.place.max(open.place);
@@ -526,6 +561,7 @@ pub(crate) fn gave_steps(
     let Some(mut open) = open(tx, bot, turn)? else {
         return Ok(Err(Refused::Unknown));
     };
+    let place = open.place_of(at);
     let found = held(tx, bot, &open.channel)?;
     let before = found.as_ref().map_or(&[][..], |held| &held.task.steps);
     let now = tx.now.timestamp();
@@ -534,17 +570,17 @@ pub(crate) fn gave_steps(
     };
     if found.is_none() && is_of_one_done(tx, &open)? {
         // The steps are of that one, which is over. They make no second one of it.
-        begin(tx, bot, &mut open, at, Known::Later)?;
+        begin(tx, bot, &mut open, place, Known::Later)?;
         return Ok(Ok(()));
     }
     if found.is_none() && tx.full {
         return Ok(Err(Refused::Full));
     }
-    begin(tx, bot, &mut open, at, Known::Later)?;
+    begin(tx, bot, &mut open, place, Known::Later)?;
     let mut held = match found {
         None => make(tx, bot, &open, title.clone(), TaskOrigin::Message)?,
         // Those of later work are there already.
-        Some(held) if is_before(at, held.steps_place) => return Ok(Ok(())),
+        Some(held) if place < held.steps_place => return Ok(Ok(())),
         Some(mut held) if held.turn == Some(open.ord) => {
             held.place = held.place.max(open.place);
             // An engine that starts gives the steps of its turns once more. New ones say that a turn that was cut goes on.
@@ -563,7 +599,7 @@ pub(crate) fn gave_steps(
         }
     };
     (held.task.title, held.task.steps) = (title, steps);
-    held.steps_place = held.steps_place.max(at);
+    held.steps_place = held.steps_place.max(place);
     if held.wait == Some(Wait::Steps) && held.all_done() {
         // The answer after this one is over, and left what this one had done.
         finish(tx, held, TaskOutcome::Done)?;
@@ -581,6 +617,9 @@ fn make(
     title: Text<TASK_TITLE_MAX>,
     origin: TaskOrigin,
 ) -> Sql<Held> {
+    // What it did in a task before this one, which ended, is not of this.
+    let fresh = "UPDATE turns SET counted = FALSE, hour = NULL WHERE ord = ?1";
+    tx.sql.execute(fresh, [open.ord])?;
     let message = &open.turn.message;
     let sent = "SELECT ord, sent_at FROM messages WHERE message_id = ?1";
     let (message_ord, sent_at): (i64, String) = tx
@@ -661,8 +700,12 @@ pub(crate) fn ended(
     let Some(mut open) = open(tx, bot, turn)? else {
         return Ok(Err(Refused::Unknown));
     };
-    moves_up(tx, &mut open, at)?;
-    let was_at_it = matches!(how, TurnEnd::Limit | TurnEnd::LimitHeld | TurnEnd::Cut);
+    let place = open.place_of(at);
+    moves_up(tx, &mut open, place)?;
+    // The conversation it waited in is gone, or the engine fell before the bot came to it.
+    let never_came = how == TurnEnd::Cut && at.is_none() && !open.began;
+    let was_at_it =
+        matches!(how, TurnEnd::Limit | TurnEnd::LimitHeld | TurnEnd::Cut) && !never_came;
     if was_at_it && !open.began {
         // The bot was at it: an engine that finds it so as it starts says no more than this.
         if let Err(refused) = has_begun(tx, bot, turn, at, Known::Later)? {
@@ -685,7 +728,12 @@ pub(crate) fn ended(
         }
         return Ok(Ok(()));
     }
-    rests(tx, &open, how == TurnEnd::LimitHeld)?;
+    stands(tx, &open, how == TurnEnd::LimitHeld, false)?;
+    // The owner or the service stopped the bot, and not this work.
+    let moves = is_moving(tx, bot)?;
+    // What did not end well as the bot moves can go along, and begin again there as the same turn. So that is stopped
+    // before the new try, as one that was cut.
+    let may_go_on = how == TurnEnd::Cut || moves && how != TurnEnd::Completed;
     let found = held(tx, bot, &open.channel)?;
     let (of_task, other) = match found {
         Some(held) if held.turn == Some(open.ord) => (Some(held), None),
@@ -693,6 +741,11 @@ pub(crate) fn ended(
     };
     let Some(mut held) = of_task else {
         if how == TurnEnd::LimitHeld {
+            return Ok(Ok(()));
+        }
+        let may_go_on = may_go_on || how == TurnEnd::Limit;
+        if may_go_on && other.as_ref().is_some_and(|held| held.is_for(&open)) {
+            stands(tx, &open, false, true)?;
             return Ok(Ok(()));
         }
         close(tx, open.ord)?;
@@ -709,8 +762,6 @@ pub(crate) fn ended(
         return Ok(Ok(()));
     };
     held.place = held.place.max(open.place);
-    // The owner or the service stopped the bot, and not this work.
-    let moves = is_moving(tx, bot)?;
     let rests = how == TurnEnd::LimitHeld;
     if (rests || how == TurnEnd::Limit) && held.hands_on(tx, rests)? {
         save(tx, held)?;
@@ -742,9 +793,6 @@ pub(crate) fn ended(
         _ => {}
     }
     let said_why = wrote(tx, bot, &open)?;
-    // What did not end well as the bot moves can go along, and begin again there as the same turn. So that is stopped
-    // before the new try, as one that was cut.
-    let may_go_on = how == TurnEnd::Cut || moves && how != TurnEnd::Completed;
     if !may_go_on {
         close(tx, open.ord)?;
         held.turn = None;
@@ -778,7 +826,7 @@ pub(crate) fn ended(
         save(tx, held)?;
         return Ok(Ok(()));
     }
-    if stopped || is_away(tx) {
+    if stopped || never_came || is_away(tx) {
         // No try is counted, and the next one comes as soon as the bot can work.
         (held.wait, held.due) = (Some(Wait::Try), Some(tx.age));
     } else {
@@ -877,6 +925,7 @@ fn try_again(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
     }
     // From here on there is a new one, and the engine is not to go on with the one before beside it.
     call_off(tx, &mut held)?;
+    stop_over(tx, &held)?;
     held.turns += 1;
     let Task {
         bot_id: bot,
@@ -891,8 +940,9 @@ fn try_again(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
     };
     expect(tx, bot, channel, &turn)?;
     let ord = tx.sql.last_insert_rowid();
-    let of = "UPDATE turns SET for_task = ?2 WHERE ord = ?1";
-    tx.sql.execute(of, [ord, held.ord])?;
+    let of = "UPDATE turns SET for_task = ?2, later_than = ?3 WHERE ord = ?1";
+    let before = held.place.max(held.steps_place);
+    tx.sql.execute(of, params![ord, held.ord, before])?;
     held.turn = Some(ord);
     (held.wait, held.due) = (None, None);
     let steps = steps.iter().map(|step| Step {
@@ -975,12 +1025,14 @@ pub(crate) fn stopped(tx: &mut Tx<'_>, bot: &BotId, channel: &ChannelId) -> Sql<
 
 /// Ends the tasks of a bot that leaves a channel, or the space, and waits for no turn of it there.
 pub(crate) fn leave(tx: &mut Tx<'_>, bot: &BotId, only: Option<&ChannelId>) -> Sql<()> {
-    for held in all_held(tx, bot, only)? {
-        finish(tx, held, TaskOutcome::Cancelled)?;
-    }
+    let tasks = all_held(tx, bot, only)?;
     let turns = "DELETE FROM turns WHERE bot_id = ?1 AND (?2 IS NULL OR channel_id = ?2)";
     let row = params![bot.0, only.map(|only| &only.0)];
-    tx.sql.execute(turns, row).map(drop)
+    tx.sql.execute(turns, row)?;
+    for held in tasks {
+        finish(tx, held, TaskOutcome::Cancelled)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn cancel(tx: &mut Tx<'_>, cancel: &CancelTask) -> Sql<Reply> {

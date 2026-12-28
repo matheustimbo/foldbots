@@ -403,6 +403,7 @@
 //! | `Failed`, `Cut`, with the computer out of reach | A new try once it is back (`serverOffline`) | No |
 //! | Any of those or `Stopped`, of a bot that was paused in it, or that the computer was asked to change | A new try once the bot may work | No |
 //! | `Stopped` otherwise | `cancelled`: somebody stopped it on the computer | |
+//! | `Cut`, of one that the bot never came to | A new try at once: the conversation it waited in is gone | No |
 //! | `Limit` | A new try after 1 hour (`task_limit`) | No |
 //! | `LimitHeld` | Nothing: the engine goes on with the turn by itself, and says `Began` then. A `Limit` after it begins the hour | No |
 //! | `Held` | The word that the bot may work ([`Body::Resumed`](engine::Body::Resumed)), unless the owner paused it. So it is for what the owner writes while the steps left wait for them. The turn goes on being the same | |
@@ -446,8 +447,19 @@
 //! then on. Only a later one takes the task from one at work, and only once the bot gives steps in it. Steps go by when
 //! the work began in which the bot gave them: those of earlier work never come over later ones, also when an engine
 //! that starts tells all once more. An answer that ended well brings the task to its end once all steps are done, also
-//! when a later one has it. An engine that does not say when is taken at the order it tells in. When its clock is set
-//! back, what comes after can count as earlier, and the task then waits for the owner.
+//! when a later one has it. An engine that does not say when is taken at the order it tells in.
+//!
+//! **An answer that was cut or met the limit** stays for the task while that is at another one, as the engine can go on
+//! with it late. It is stopped before a new try and at the end of the task, and not sooner, as the bot may be at it again
+//! already.
+//!
+//! **When the engine's clock is set back,** a new try is still later than all before it, as the service made it after them.
+//! An answer of the owner's counts as an earlier one. So the bot does the work, and the task goes on saying that steps are
+//! missing. That the owner writes once more does not help until the clock is past where it was. They can cancel the task.
+//!
+//! **An answer with no time** takes neither the task nor the place of the steps from one that has it, as nothing tells that
+//! it is later. It is taken in silence and not refused, because an engine tells no more of a turn that is refused, and its
+//! end still counts. The engine there is always says when a turn began in which the bot gave steps.
 //!
 //! **An answer to a task that ended.** When another answer ended it as `done`, the steps the bot gives in this one make no
 //! second task. New work that the owner asked for in it is done and is not listed, and when its turn ends badly there is

@@ -4,8 +4,13 @@ ALTER TABLE turns ADD COLUMN for_task INTEGER REFERENCES tasks (ord) ON DELETE S
 -- When the bot last came to it, by the engine's clock, which orders the turns of a bot in a channel. Null when the
 -- engine did not say. Two can have the same.
 ALTER TABLE turns ADD COLUMN place INTEGER;
+-- Of a new try: the latest place of the task as the service made it. It is later than that by any clock.
+ALTER TABLE turns ADD COLUMN later_than INTEGER;
 -- The engine holds it at the usage limit, and goes on with it by itself.
 ALTER TABLE turns ADD COLUMN rests INTEGER NOT NULL DEFAULT FALSE CHECK (rests IN (FALSE, TRUE));
+-- It is of a task that is at another turn, and was told as cut or as ended at the limit, or gave way to that one. The
+-- engine may still go on with it, so it stays until the task ends or has a new try.
+ALTER TABLE turns ADD COLUMN over INTEGER NOT NULL DEFAULT FALSE CHECK (over IN (FALSE, TRUE));
 -- The latest place of the turns that had the task, and that of the work in which the bot gave its steps. What is older
 -- than these takes neither, however late the service hears of it.
 ALTER TABLE tasks ADD COLUMN place INTEGER;
