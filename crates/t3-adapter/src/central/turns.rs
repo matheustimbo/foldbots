@@ -9,6 +9,7 @@
 //! | The last run | What is told |
 //! |---|---|
 //! | waits, and T3 Code holds it | held |
+//! | the same, behind one that met the usage limit | nothing: T3 Code lets it go on only once another turn began |
 //! | completed | completed |
 //! | this program stopped it, for the owner | stopped |
 //! | this program stopped it for its mode | cut, unless its message goes once more |
@@ -257,12 +258,18 @@ enum Now {
 }
 
 impl Stands<'_> {
+    /// Whether what T3 Code holds goes on when the service asks for that. This program lets it go on by itself when it
+    /// is not settled, and behind the usage limit T3 Code refuses it.
+    fn can_go_on(&self) -> bool {
+        !self.unsettled && self.story.at_the_limit().is_none()
+    }
+
     fn judge(&self, run: &Run, stopped: bool, prepared: bool) -> Now {
         let id = &run.id;
         if !run.status.ended() {
             return match run.status {
                 _ if self.story.is_gone() => Now::Over(TurnEnd::Cut),
-                RunStatus::Queued if run.held && !self.unsettled => Now::Held,
+                RunStatus::Queued if run.held && self.can_go_on() => Now::Held,
                 _ => Now::Open,
             };
         }
@@ -873,6 +880,21 @@ mod tests {
         }
         lab.run("r", "running", started());
         assert_eq!(lab.heard().await, [began()]);
+    }
+
+    /// T3 Code lets it go on only once another turn followed the one at the limit, so that it is held is told then.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_held_behind_the_usage_limit_is_told_as_held_once_it_can_go_on() {
+        let mut lab = Lab::new();
+        let other =
+            |id: &str, at: &str| json!({ "userMessageId": id, "startedAt": at, "completedAt": at });
+        lab.run("r", "queued", json!({ "queueHeld": true }));
+        assert_eq!(lab.heard().await, [ended(TurnEnd::Held)]);
+        lab.fails("limited", "usage_limit");
+        lab.run("limited", "failed", other("before", "1"));
+        assert_eq!(lab.heard().await, []);
+        lab.run("next", "completed", other("after", "2"));
+        assert_eq!(lab.heard().await, [ended(TurnEnd::Held)]);
     }
 
     #[tokio::test(start_paused = true)]

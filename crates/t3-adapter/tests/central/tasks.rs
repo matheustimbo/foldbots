@@ -1,10 +1,13 @@
 //! Tasks in the program that the owner runs: `foldbots-server` keeps them, and hears of the turns from the
 //! connector. The contract suite has the same over the real T3 Code, in `contract/joined.rs`.
 
-use client_contract::{Ability, Command, Hello, Reply, TaskOutcome, TaskState};
+use client_contract::{
+    Ability, Command, Hello, Reply, SuspendReason, Suspension, TaskOutcome, TaskState,
+};
 use owner::client::Client;
 use owner::tasks::done;
 
+use super::changing::{With, pause, resume};
 use super::*;
 
 /// What the bot gives in its `n`th turn, with this many of its two steps done.
@@ -69,4 +72,127 @@ async fn a_question_answered_with_no_steps_is_no_task() {
     owner.until_it("lia", BotActivity::Done).await;
     assert_eq!(owner.all_tasks("lia").await, (vec![], vec![]));
     clean(server.stop().await);
+}
+
+/// The bot meets the usage limit in its `n`th turn, and T3 Code holds what waits behind that.
+fn meets_the_limit(t3: &T3, n: usize) {
+    let thread = t3.thread();
+    t3.tell(
+        "turn-item.updated",
+        json!({
+            "type": "error", "id": format!("why-{n}"), "threadId": thread,
+            "runId": format!("run-{n}"), "status": "failed",
+            "failure": { "class": "usage_limit", "message": "words" }
+        }),
+    );
+    t3.run(n, "failed");
+    let runs = t3.state().threads[&thread].runs.clone();
+    for mut run in runs.into_iter().filter(|run| run["status"] == "queued") {
+        run["queueHeld"] = json!(true);
+        t3.tell("run.updated", run);
+    }
+}
+
+fn is_held(t3: &T3, n: usize) -> bool {
+    let thread = t3.thread();
+    t3.state().threads[&thread].runs[n - 1]["queueHeld"] == true
+}
+
+/// A task has a step left, a message meets the usage limit, and the owner's next word on the task waits behind it.
+async fn waits_behind_the_limit(lab: &Lab) -> (Server, Owner) {
+    let (server, mut owner) = lab.at_work().await;
+    gives(&lab.t3, 1, 1);
+    owner.write("lia", "two").await;
+    lab.t3.until_asked(2).await;
+    owner.until_stands("lia", TaskState::Running).await;
+    lab.t3.run(1, "completed");
+    // It was written before the bot left the step, so it is no word on that.
+    owner.until_stands("lia", left_steps()).await;
+    lab.t3.run(2, "running");
+    owner.until_it("lia", BotActivity::Working).await;
+    owner.write("lia", "three").await;
+    lab.t3.until_asked(3).await;
+    meets_the_limit(&lab.t3, 2);
+    owner.until_it("lia", BotActivity::Error).await;
+    (server, owner)
+}
+
+fn left_steps() -> TaskState {
+    let reason = SuspendReason::StepsLeft;
+    TaskState::Suspended(Suspension { reason })
+}
+
+/// T3 Code lets nothing go on that waits behind the limit until something else begins. What the owner writes next is
+/// that, so it goes there, and what waited is answered behind it.
+#[tokio::test]
+async fn what_the_owner_writes_at_the_limit_arrives_and_what_waited_is_answered_once() {
+    let mut lab = Lab::new().await;
+    let (server, mut owner) = waits_behind_the_limit(&lab).await;
+    // T3 Code starts again, and the connector looks at all of it anew.
+    lab.t3.stop().await;
+    lab.t3.again().await;
+    owner.write("lia", "four").await;
+    let asked = lab.t3.until_asked(4).await;
+    assert_eq!(asked, ["go", "two", "three", "four"]);
+    assert!(!is_held(&lab.t3, 3));
+    lab.t3.run(4, "running");
+    lab.t3.say(4, "m4", "to four", false);
+    lab.t3.run(4, "completed");
+    lab.t3.run(3, "running");
+    gives(&lab.t3, 3, 2);
+    lab.t3.say(3, "m3", "to three", false);
+    lab.t3.run(3, "completed");
+    let task = owner.until_stands("lia", TaskState::Finished).await;
+    assert_eq!(task.outcome, Some(TaskOutcome::Done));
+    let all = [Said::whole("to four"), Said::whole("to three")];
+    owner.until_reads_just("lia", &all).await;
+    assert_eq!(lab.t3.done("message.dispatch").len(), 4);
+    clean(server.stop().await);
+}
+
+/// The same when T3 Code goes on by itself after the limit, which lets go on nothing of what waits.
+#[tokio::test]
+async fn what_waits_behind_the_limit_goes_on_once_t3_code_went_on() {
+    let lab = Lab::new().await;
+    let (server, owner) = waits_behind_the_limit(&lab).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(is_held(&lab.t3, 3));
+    assert_eq!(lab.t3.refused("queue.resume"), 0);
+    let own = instance("lia");
+    let next = json!({ "providerInstanceId": own, "usageLimitContinuationOfRunId": "run-2" });
+    lab.t3.foreign_run(4, "running", next);
+    owner::soon(async {
+        while is_held(&lab.t3, 3) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert_eq!(lab.t3.done("queue.resume").len(), 1);
+    drop(owner);
+    clean(server.stop().await);
+}
+
+/// The owner pauses a bot at the usage limit and resumes it. What waited there and what they write next is answered.
+#[tokio::test]
+async fn a_bot_resumed_at_the_limit_gets_what_the_owner_writes() {
+    let mut with = With::pipa().await;
+    with.owner.write("lia", "one").await;
+    with.t3().until_asked(1).await;
+    with.t3().run(1, "running");
+    with.owner.until_it("lia", BotActivity::Working).await;
+    gives(with.t3(), 1, 1);
+    with.owner.until_stands("lia", TaskState::Running).await;
+    with.owner.write("lia", "two").await;
+    with.t3().until_asked(2).await;
+    meets_the_limit(with.t3(), 1);
+    with.owner.until_it("lia", BotActivity::Error).await;
+    with.asks(pause("lia")).await;
+    with.until_still().await;
+    with.asks(resume("lia")).await;
+    with.owner.write("lia", "three").await;
+    let asked = with.t3().until_asked(3).await;
+    assert_eq!(asked, ["one", "two", "three"]);
+    assert!(!is_held(with.t3(), 2));
+    assert_eq!(with.t3().refused("queue.resume"), 1);
+    with.end().await;
 }

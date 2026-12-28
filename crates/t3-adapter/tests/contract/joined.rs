@@ -203,7 +203,7 @@ async fn at_the_limit(bin: &Binary, by_itself: bool) {
         go_on_after_limits(&talk).await;
     }
     let (setup, store, mut options) = talk.in_process();
-    // The service's hour is short, and longer than T3 Code's own limit: it would come beside that.
+    // The service's hour is short, and shorter than T3 Code's own limit: it would come beside that.
     options.tasks = true;
     options.timing = Timing {
         tick: Duration::from_millis(200),
@@ -235,6 +235,67 @@ async fn at_the_limit(bin: &Binary, by_itself: bool) {
     assert_eq!(by_the_service, usize::from(!by_itself));
     central.stop().await;
     talk.ends().await;
+}
+
+/// What waits behind the usage limit goes on with nothing but the owner's next message, which T3 Code answers first.
+/// `queue.resume` is refused until then, so neither that nor a pause at the limit may keep the message back. The T3 Code
+/// of `tests/central/t3.rs` refuses it the same.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn what_waits_behind_the_usage_limit_is_answered_once() {
+    each_binary(|bin| async move {
+        let mut talk = Talk::new(&bin).await;
+        talk.takes_bots();
+        talk.start_node().await;
+        let server = talk.server().await;
+        let mut owner = talk.owner(&server).await;
+        until_reachable(&mut owner).await;
+        // A task ends with a step left, while another message waits.
+        let mut steps = gives("one", 1).to_vec();
+        steps.extend([says("w", "Working."), on_cue("leaves"), ends(None)]);
+        talk.play(&mut owner, "links", &steps).await;
+        owner.until_stands(BOT, TaskState::Running).await;
+        let thread = talk.thread(&mut owner).await;
+        let limited = [on_cue("meets"), limit_for(3600), ends(Some("limit"))];
+        talk.play(&mut owner, "limited", &limited).await;
+        talk.until_run(&thread, 1, "queued").await;
+        talk.cue("leaves");
+        let left = suspended(SuspendReason::StepsLeft);
+        owner.until_stands(BOT, left).await;
+        talk.until_run(&thread, 1, "running").await;
+        // The owner's word on that step waits behind the turn that meets the limit.
+        talk.play(&mut owner, "rest", &does_all()).await;
+        talk.until_run(&thread, 2, "queued").await;
+        talk.cue("meets");
+        talk.until_run(&thread, 1, "failed").await;
+        soon(async {
+            while talk.runs(&thread).await[2]["queueHeld"] != true {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        let go_on = json!({ "type": "queue.resume", "threadId": thread });
+        let refused = talk.other(go_on).await.map_err(why);
+        let refused = refused.expect_err("it is behind the limit");
+        let words = "Continue the limited thread before resuming its queue.";
+        assert!(refused.contains(words), "{refused}");
+
+        assert_eq!(owner.client.ask(pause(BOT)).await, ACCEPTED);
+        owner.until_it(BOT, BotActivity::Paused).await;
+        assert_eq!(owner.client.ask(resume(BOT)).await, ACCEPTED);
+        let answer = [says("n", "Here."), ends(None)];
+        talk.play(&mut owner, "next", &answer).await;
+        let over = owner.until_stands(BOT, TaskState::Finished).await;
+        assert_eq!(end_of(&over), (Some(TaskOutcome::Done), 1, 2));
+        let all = ["completed", "failed", "completed", "completed"];
+        talk.stays(&thread, &all).await;
+        let read = owner.reads(BOT).await;
+        let ends = [Said::whole("Here."), Said::whole("All done.")];
+        assert!(read.ends_with(&ends), "{read:?}");
+        assert_eq!(times_done(&read), 1);
+        talk.finish(server).await;
+    })
+    .await;
 }
 
 /// The owner has T3 Code go on by itself after a usage limit.

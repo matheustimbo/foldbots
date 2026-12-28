@@ -878,6 +878,14 @@ pub(crate) fn taken_elsewhere(error: &Value) -> bool {
     })
 }
 
+/// Whether the cause of a refused `queue.resume` says that the last turn that ran met the usage limit. T3 Code then
+/// lets the queue go on with the owner's next message, or after a turn that it goes on with by itself. `error` is the
+/// cause's one `Fail`'s.
+pub(crate) fn held_by_the_limit(error: &Value) -> bool {
+    let detail = error["detail"].as_str();
+    detail.is_some_and(|why| why.contains("Continue the limited thread before resuming its queue."))
+}
+
 const RESPOND: &str = "runtime-request.respond";
 const DISMISS: &str = "thread.user-input.dismiss";
 

@@ -731,12 +731,15 @@ impl Story {
 
     /// Whether the bot rests until the usage limit is over, and `next` is the turn T3 Code then goes on with.
     pub fn waits_for_the_limit(&self, next: Option<&RunId>) -> bool {
-        let last = self
-            .latest()
-            .filter(|run| Some(&run.id) == next && self.is_own(run));
-        last.is_some_and(|run| {
-            run.status == RunStatus::Failed
-                && self.failures.get(&run.id) == Some(&FailureClass::UsageLimit)
+        self.at_the_limit().is_some_and(|run| Some(&run.id) == next)
+    }
+
+    /// The bot's last turn, when that met the usage limit. T3 Code lets go on nothing that it holds behind one.
+    pub fn at_the_limit(&self) -> Option<&Run> {
+        self.latest().filter(|run| {
+            self.is_own(run)
+                && run.status == RunStatus::Failed
+                && self.failure(&run.id) == Some(&FailureClass::UsageLimit)
         })
     }
 

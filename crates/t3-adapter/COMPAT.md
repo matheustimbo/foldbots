@@ -498,6 +498,11 @@ hold back nothing there but what is listed below. The confinement the bot runs i
   either. `thread.stop` does the same, and holds what waits. `queue.resume` is then refused for as long as the turn
   that met the limit is the last one, so the connector stops the thread only where the bot leaves the channel. (all
   of it read in the source, and `what_was_stopped_or_left_at_the_limit_does_not_go_on`)
+- A turn that meets the usage limit has T3 Code hold what waits behind it. The owner's next message lets that go on,
+  and is answered first. A turn by which T3 Code goes on by itself does not (read in the source). So the connector
+  tells what is held there as held only once another turn began, and takes the refusal of `queue.resume` by its words,
+  `Continue the limited thread before resuming its queue.`, as an answer: it asks no second time, or what the owner
+  writes next would wait behind that. (`what_waits_behind_the_usage_limit_is_answered_once`)
 - `thread.stop` after a restart keeps T3 Code from going on with the turn that the restart cut: it looks for a stop
   of that run before it goes on, and once more as it begins the new one. (read in the source)
 - After a crash, a turn that ran goes on in a new run, one that waited is held, and one whose permission was open is

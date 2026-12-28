@@ -556,7 +556,9 @@ impl<'a> Thread<'a> {
             }
             (Ok(()), _) => {}
             // It is tried again at the next look.
-            (Err(trouble @ Trouble::Refused(_)), _) => trouble.tell(&place.delivering, place),
+            (Err(trouble @ (Trouble::Refused(_) | Trouble::AtTheLimit)), _) => {
+                trouble.tell(&place.delivering, place);
+            }
             (Err(trouble), _) => return Err(trouble),
         }
         Ok(())
