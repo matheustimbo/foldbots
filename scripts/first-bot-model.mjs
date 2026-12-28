@@ -1,6 +1,6 @@
 // A made-up model server on loopback, in place of Anthropic's, for scripts/first-bot-rehearsal.sh. It
 // speaks the streamed Messages API and answers by the owner's last message: it has the bot write a
-// file, run a command, put a question to its owner, or say a long answer slowly. It keeps what was
+// file, run a command, put a question to its owner, tell the steps of its work, or say a long answer slowly. It keeps what was
 // asked of it, with no header but whether the made-up login came.
 // Usage: node first-bot-model.mjs <file with the made-up token> <file for its record> <file that lets the held answer go>
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -10,6 +10,13 @@ import { setTimeout as wait } from "node:timers/promises";
 const [tokenFile, record, letsGo] = process.argv.slice(2);
 const token = readFileSync(tokenFile, "utf8").trim();
 const note = (what) => appendFileSync(record, `${JSON.stringify({ at: new Date().toISOString(), ...what })}\n`);
+
+/** The bot tells its owner the steps of its work, the first `done` of them done. */
+const steps = (title, texts, done) => ({ tool: "mcp__foldbots__task_steps", input: { title, steps: texts.map((text, at) => ({ text, done: at < done })) } });
+const STORY = ["The story", ["Begin it", "End it"]];
+const PAGE = ["A page about bread", ["Write the title", "Write the text", "Write the list"]];
+const BOOK = ["A book about bread", ["The first chapter", "The other chapters"]];
+const adds = (line) => ({ tool: "Bash", input: { command: `echo '${line}' >> bread.txt`, description: "Write in the file" } });
 
 /** What the page tells the owner to type, by a word of it, and what the bot then does, a step at a time. */
 const PLANS = [
@@ -37,7 +44,16 @@ const PLANS = [
   { word: "long story", steps: [{ text: "REHEARSAL-6: the end of the story.", slow: 60 }] },
   // Only an update ends the first try. T3 Code goes on by itself with what was cut. That try is short, and held until
   // the owner sees the bot at work again: a turn that is over before the service reads again is told as no news.
-  { word: "story with no end", steps: [{ text: "REHEARSAL-9: the end, after all.", slow: 5000, every: 2000, once: true }] },
+  {
+    word: "story with no end",
+    steps: [steps(...STORY, 1), { ...steps(...STORY, 2), slow: 5000, every: 2000, once: true }, { text: "REHEARSAL-9: the end, after all." }],
+  },
+  // Its second step is slow, for the owner to look at it and to start the page's service again in it.
+  {
+    word: "page about bread",
+    steps: [steps(...PAGE, 0), adds("title"), steps(...PAGE, 1), { ...adds("text"), slow: 60 }, steps(...PAGE, 2), adds("list"), steps(...PAGE, 3), { text: "REHEARSAL-10: the page is in bread.txt." }],
+  },
+  { word: "whole book", steps: [steps(...BOOK, 1), { text: "REHEARSAL-11: the end of the book.", slow: 5000, every: 2000 }] },
   { word: "still there", steps: [{ text: (body) => `REHEARSAL-7: still here. ${memory(body)}` }] },
   {
     word: "allowed.txt",
@@ -93,24 +109,28 @@ async function answer(body, response) {
   if (!body.stream) return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...head, content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage }));
   response.writeHead(200, { "content-type": "text/event-stream" });
   write("message_start", { message: { ...head, content: [], stop_reason: null, usage } });
-  if (step.tool) {
-    const input = typeof step.input === "function" ? step.input(cwdOf(body)) : step.input;
-    write("content_block_start", { index: 0, content_block: { type: "tool_use", id: `toolu_lab_${Date.now()}`, name: step.tool, input: {} } });
-    write("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(input) } });
-  } else {
-    write("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+  let index = 0;
+  if (!step.tool || step.slow) {
+    write("content_block_start", { index, content_block: { type: "text", text: "" } });
+    const says = (text) => write("content_block_delta", { index, delta: { type: "text_delta", text } });
     // T3 Code passes an answer on a paragraph at a time.
     for (let part = 1; part <= slow && !response.destroyed; part++) {
-      write("content_block_delta", { index: 0, delta: { type: "text_delta", text: `Part ${part} of ${step.slow}.\n\n` } });
+      says(`Part ${part} of ${step.slow}.\n\n`);
       await wait(step.every ?? 500);
     }
     while (again && step.once && !existsSync(letsGo) && !response.destroyed) {
       write("ping", {});
       await wait(500);
     }
-    write("content_block_delta", { index: 0, delta: { type: "text_delta", text: typeof step.text === "function" ? step.text(body) : step.text } });
+    says(step.tool ? "Now the next." : typeof step.text === "function" ? step.text(body) : step.text);
+    write("content_block_stop", { index: index++ });
   }
-  write("content_block_stop", { index: 0 });
+  if (step.tool) {
+    const input = typeof step.input === "function" ? step.input(cwdOf(body)) : step.input;
+    write("content_block_start", { index, content_block: { type: "tool_use", id: `toolu_lab_${Date.now()}`, name: step.tool, input: {} } });
+    write("content_block_delta", { index, delta: { type: "input_json_delta", partial_json: JSON.stringify(input) } });
+    write("content_block_stop", { index });
+  }
   write("message_delta", { delta: { stop_reason: step.tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } });
   write("message_stop", {});
   response.end();
