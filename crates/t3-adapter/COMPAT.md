@@ -502,8 +502,11 @@ hold back nothing there but what is listed below. The confinement the bot runs i
   `queued` without `queueHeld`. Only `thread.stop` or a restart of T3 Code gives them that mark. In both states the
   owner's next message lets them go on, and is answered first. A turn by which T3 Code goes on by itself takes the mark
   from none (read in the source). So the connector shows a bot at the limit as at rest while something waits without the
-  mark, and tells what has it as held only once another turn began.
-  (`what_waits_behind_the_usage_limit_is_answered_once`)
+  mark, lets what the owner writes in another of its channels go, and tells what has it as held only once another turn
+  began. What was asked for after the limit was met can be the turn that lets the others go on, so by `requestedAt` that
+  counts as work.
+  (`what_waits_behind_the_usage_limit_is_answered_once`,
+  `a_bot_at_the_usage_limit_in_one_channel_answers_in_another`)
 - `queue.resume` is refused there, in both states: `Continue the limited thread before resuming its queue.` The
   connector takes that as an answer, by the words or by the bot's last turn. It asks no second time, or what the owner
   writes next would wait behind that. (same test)

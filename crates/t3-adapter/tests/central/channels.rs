@@ -81,6 +81,22 @@ impl With {
         self.stands(title, n, "completed");
     }
 
+    /// The `n`th turn of the thread, from 1, meets the usage limit.
+    fn meets_the_limit(&self, title: &str, n: usize) {
+        self.fails(title, n, "usage_limit");
+    }
+
+    /// The `n`th turn of the thread, from 1, fails with this class.
+    fn fails(&self, title: &str, n: usize, class: &str) {
+        let thread = self.titled(title);
+        let why = json!({
+            "type": "error", "id": format!("why-{n}"), "threadId": thread, "runId": format!("run-{n}"),
+            "status": "failed", "failure": { "class": class, "message": "words" }
+        });
+        self.t3().tell_in(&thread, "turn-item.updated", why);
+        self.stands(title, n, "failed");
+    }
+
     /// How each turn of the thread stands, and whether T3 Code holds it.
     pub fn runs(&self, title: &str) -> Vec<(String, bool)> {
         let thread = self.titled(title);
@@ -469,6 +485,77 @@ async fn a_turn_that_is_held_in_one_channel_does_not_hold_back_another() {
         let asked = with.t3().until_asked(2).await;
         assert!(asked[1].ends_with("\n\nat the party"), "{asked:?}");
         assert_eq!(with.runs("Pipa")[1], ("queued".to_owned(), true));
+        with.ends().await;
+    })
+    .await;
+}
+
+/// Behind the usage limit nothing that waits goes on, and T3 Code marks none of it as held. That is no work, also
+/// after a start of this program. The owner's next message there lets it go on, and only then the bot is at work there
+/// again.
+#[tokio::test]
+async fn what_waits_at_the_usage_limit_in_one_channel_does_not_hold_back_another() {
+    within(async {
+        for killed in [false, true] {
+            let mut with = With::pipa().await;
+            let pipa = with.pipa.clone();
+            let festa = with.makes("Festa", &[&pipa, "lia"]).await;
+            with.owner.write(&pipa, "one").await;
+            with.t3().until_asked(1).await;
+            with.stands("Pipa", 1, "running");
+            with.owner.until_it(&pipa, BotActivity::Working).await;
+            with.owner.write(&pipa, "two").await;
+            with.t3().until_asked(2).await;
+            with.meets_the_limit("Pipa", 1);
+            if killed {
+                with.server.kill().await;
+                with.server = with.two.lab.server().await;
+                with.owner = Owner::open(with.server.addr()).await;
+            }
+            with.says(&festa, "at the party", &[&pipa]).await;
+            let asked = with.t3().until_asked(3).await;
+            assert!(asked[2].ends_with("\n\nat the party"), "{asked:?}");
+            assert_eq!(with.runs("Pipa")[1], ("queued".to_owned(), false));
+            with.answers("Pipa · Festa", 1, "here");
+            with.until_said(&festa, "here").await;
+
+            // T3 Code answers this one first, and then what waited.
+            with.owner.write(&pipa, "three").await;
+            with.t3().until_asked(4).await;
+            with.says(&festa, "still there?", &[&pipa]).await;
+            a_while().await;
+            assert_eq!(with.t3().done(SEND).len(), 4, "the third is to begin");
+            with.answers("Pipa", 3, "to three");
+            a_while().await;
+            assert_eq!(with.t3().done(SEND).len(), 4, "the second is to begin");
+            with.answers("Pipa", 2, "to two");
+            with.t3().until_asked(5).await;
+            with.ends().await;
+        }
+    })
+    .await;
+}
+
+/// Only what waits behind the limit is no work. After a turn that failed for another reason T3 Code goes on with the
+/// next.
+#[tokio::test]
+async fn what_waits_behind_another_failure_in_one_channel_holds_back_another() {
+    within(async {
+        let mut with = With::pipa().await;
+        let pipa = with.pipa.clone();
+        let festa = with.makes("Festa", &[&pipa, "lia"]).await;
+        with.owner.write(&pipa, "one").await;
+        with.t3().until_asked(1).await;
+        with.stands("Pipa", 1, "running");
+        with.owner.until_it(&pipa, BotActivity::Working).await;
+        with.owner.write(&pipa, "two").await;
+        with.t3().until_asked(2).await;
+        with.fails("Pipa", 1, "provider_error");
+        with.says(&festa, "at the party", &[&pipa]).await;
+        a_while().await;
+        assert_eq!(with.t3().done(SEND).len(), 2, "the second is to begin");
+        with.answers("Pipa", 2, "to two");
+        with.t3().until_asked(3).await;
         with.ends().await;
     })
     .await;
