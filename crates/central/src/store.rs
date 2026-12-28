@@ -32,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/011.sql"),
     include_str!("schema/012.sql"),
     include_str!("schema/013.sql"),
+    include_str!("schema/014.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -1126,6 +1127,7 @@ mod tests {
             (9, "CREATE TABLE spaces"),
             (10, "CREATE VIEW removed_bots"),
             (13, "CREATE TABLE tasks"),
+            (14, "CREATE TABLE routines"),
         ] {
             assert!(MIGRATIONS[number - 1].contains(makes), "{number}: {makes}");
         }

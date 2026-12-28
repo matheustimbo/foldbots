@@ -14,6 +14,7 @@ use crate::notices;
 use crate::removed;
 use crate::reports;
 use crate::roll::Authorised;
+use crate::routines;
 use crate::space::{Tx, is_one_line, json, parse, signed, word};
 use crate::tasks;
 use client_contract::*;
@@ -624,6 +625,7 @@ pub(crate) fn remove(tx: &Tx<'_>, remove: &RemoveBot) -> Sql<Reply> {
 /// Takes a stopped bot out of the space, for good. What it wrote stays, and what waited for it is dropped.
 fn take_out(tx: &mut Tx<'_>, bot: &BotId) -> Sql<()> {
     let (app, at) = (app_bot(tx, bot)?, kept(tx, bot)?);
+    routines::leave(tx, bot)?;
     tasks::leave(tx, bot, None)?;
     end_requests(tx, bot, None)?;
     reports::stop_writing(tx, bot, None)?;

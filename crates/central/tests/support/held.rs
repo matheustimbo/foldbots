@@ -543,6 +543,8 @@ impl Held {
             Event::ComputerChanged(e) => self.computer = Some(e.computer.clone()),
             Event::UpdateChanged(e) => self.updates(Some(&e.update)),
             Event::TaskChanged(e) => self.task(&e.task),
+            // The tests of routines hold them by the events themselves, against what is read.
+            Event::RoutineChanged(_) | Event::RoutineRemoved(_) | Event::RoutineRunChanged(_) => {}
             Event::SpaceFullChanged(e) => self.space_full = Some(e.full),
             // The recorded states hold no list of spaces.
             Event::SpacesChanged(_) => {}

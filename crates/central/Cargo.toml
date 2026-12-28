@@ -24,6 +24,8 @@ hmac = "0.13"
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+# The rules of the time zones, those of the system first and its own copy after them.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always", "tzdb-zoneinfo"] }
 # The mask of the signals, by safe functions.
 nix = { version = "0.32", default-features = false, features = ["signal"] }
 node-protocol = { path = "../node-protocol" }
