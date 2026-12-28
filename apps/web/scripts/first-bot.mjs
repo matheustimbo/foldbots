@@ -24,7 +24,7 @@ const project = join(test, "bots/lia/project");
 const home = process.env.FOLDBOTS_TEST_HOME;
 if (!home) throw new Error("this needs FOLDBOTS_TEST_HOME, the made-up home of the rehearsal");
 /** The version that is updated keeps no tasks: what it is asked is none in the next version either. */
-const fromBeforeTasks = process.env.FOLDBOTS_REHEARSAL_FROM !== undefined;
+const fromBeforeTasks = Boolean(process.env.FOLDBOTS_REHEARSAL_FROM);
 /** For what must happen: a session starts in it, on a loaded machine. */
 const WITHIN = 45_000;
 /** T3 Code ends a session it can resume after two minutes with nothing to do. */

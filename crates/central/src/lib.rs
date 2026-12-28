@@ -1133,7 +1133,6 @@
 //! - A bot does not write to another: what one says waits until the owner writes to the other.
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.
-//! - No engine it runs with turns its [tasks](#tasks) on yet.
 //! - No program turns its [routines](#routines) on yet, and it has no push notifications.
 //! - It reads the usage limit only off the tasks of the bot itself, and not off its login.
 //! - It is reached from another device through Tailscale alone, by one address, and only a service with `web`
