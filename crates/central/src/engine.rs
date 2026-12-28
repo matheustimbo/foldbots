@@ -373,21 +373,37 @@ pub enum Report {
     RequestEnded { request: Key, how: Ended },
     /// The bot is doing something else now.
     Activity(BotActivity),
-    /// The bot began this turn. Once more for a turn that is at work, it changes nothing.
+    /// The bot began this turn. Once more for a turn that is at work, it changes nothing but when the bot came to it.
     ///
     /// **After [`TurnEnd::Cut`], [`TurnEnd::Limit`] or [`TurnEnd::LimitHeld`] it means that the bot went on with the turn
     /// by itself**, and it calls off the new try. So an engine that starts does not say it again of a turn that stands
-    /// still.
-    Began { turn: Turn },
-    /// The bot gave the steps of what it does in this turn: all of them, in place of those it gave before.
+    /// still. One that saw a new try and an answer of the owner's since it last told says that of the new try first, or
+    /// the [`Steps`](Self::Steps) of a try that stands still: the service calls off a try that it takes for one that did
+    /// not begin.
+    Began { turn: Turn, at: BeganAt },
+    /// The bot gave the steps of what it does in this turn: all of them, in place of those it gave before. `at` is of
+    /// the piece of work in which it gave them, also when the turn went on in another one since.
     Steps {
         turn: Turn,
+        at: BeganAt,
         title: RawText,
         steps: Vec<GivenStep>,
     },
     /// The turn is over, or cannot begin. What the bot wrote in it was reported before.
-    Ended { turn: Turn, how: TurnEnd },
+    Ended {
+        turn: Turn,
+        at: BeganAt,
+        how: TurnEnd,
+    },
 }
+
+/// When the bot came to its last piece of work in a turn, by the engine's clock, in milliseconds since 1970. A turn that
+/// goes on after a cut or a limit has a later one from then on, and the same report once more has the same.
+///
+/// **By this alone the service knows which of two turns was later.** It can hear of them in any order, and of an old one
+/// again. `None` is one that the engine does not know, or of a turn that did not begin. Then the service takes it as the
+/// latest it heard of. When the clock is set back, a turn can seem earlier than it was.
+pub type BeganAt = Option<i64>;
 
 /// One step, in the bot's own words. That it is done is the bot's word too.
 #[derive(Clone, Debug, PartialEq)]

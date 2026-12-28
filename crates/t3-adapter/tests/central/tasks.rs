@@ -5,6 +5,7 @@ use client_contract::{
     Ability, Command, Hello, Reply, SuspendReason, Suspension, TaskOutcome, TaskState,
 };
 use owner::client::Client;
+use owner::requests::picks;
 use owner::tasks::done;
 
 use super::changing::{With, pause, resume};
@@ -176,6 +177,41 @@ async fn what_waited_is_answered_once(held: bool, apart: bool) {
     clean(server.stop().await);
 }
 
+/// The owner's program is killed while the bot is at "four". When it starts again, both answers are over, and the bot did
+/// the step in "three". `turned`: T3 Code lists "three" after "four".
+#[tokio::test]
+async fn both_answers_can_be_over_when_the_program_starts_again() {
+    let each = [false, true].map(async |turned| {
+        let lab = Lab::new().await;
+        let (server, mut owner) = waits_behind_the_limit(&lab).await;
+        owner.write("lia", "four").await;
+        lab.t3.until_asked(4).await;
+        lab.t3.run(4, "running");
+        owner.until_stands("lia", TaskState::Running).await;
+        drop(owner);
+        server.kill().await;
+        lab.t3.say(4, "m4", "to four", false);
+        lab.t3.run(4, "completed");
+        lab.t3.run(3, "running");
+        gives(&lab.t3, 3, 2);
+        lab.t3.say(3, "m3", "to three", false);
+        lab.t3.run(3, "completed");
+        if turned {
+            let thread = lab.t3.thread();
+            let mut state = lab.t3.state();
+            let held = state.threads.get_mut(&thread).expect("the thread");
+            held.runs.swap(2, 3);
+        }
+        let server = lab.server().await;
+        let mut owner = Owner::open(server.addr()).await;
+        let task = owner.until_stands("lia", TaskState::Finished).await;
+        assert_eq!(task.outcome, Some(TaskOutcome::Done));
+        assert_eq!(lab.t3.done("message.dispatch").len(), 4);
+        clean(server.stop().await);
+    });
+    futures_util::future::join_all(each).await;
+}
+
 /// The same when T3 Code goes on by itself after the limit, which takes the mark from nothing that waits. So what a
 /// start of T3 Code marked is let go once, and for what has no mark nothing is asked.
 #[tokio::test]
@@ -306,4 +342,86 @@ async fn a_bot_paused_just_as_it_met_the_limit_gets_what_the_owner_writes() {
     assert!(!is_held(with.t3(), 2));
     assert_eq!(with.t3().refused("queue.resume"), 1);
     with.end().await;
+}
+
+/// The owner wrote two answers to the step left. The bot asks something in the first, T3 Code starts again, the second
+/// runs, and the owner's reply has the first go on, which does all.
+#[tokio::test]
+async fn a_reply_after_a_restart_goes_on_with_the_earlier_answer() {
+    let mut lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    gives(&lab.t3, 1, 1);
+    owner.until_stands("lia", TaskState::Running).await;
+    lab.t3.run(1, "completed");
+    owner.until_stands("lia", left_steps()).await;
+    owner.write("lia", "do the rest").await;
+    owner.write("lia", "and say how far it is").await;
+    lab.t3.until_asked(3).await;
+    lab.t3.run(2, "running");
+    owner.until_stands("lia", TaskState::Running).await;
+    lab.raise_question("q");
+    let question = owner.asked("lia").await;
+    lab.t3.stop().await;
+    owner.until_it("lia", BotActivity::Paused).await;
+    lab.t3.cut("expired");
+    lab.t3.again().await;
+    lab.t3.run(3, "running");
+    owner.until_it("lia", BotActivity::Working).await;
+    gives(&lab.t3, 3, 1);
+    lab.t3.say(3, "m3", "half of it", false);
+    lab.t3.run(3, "completed");
+    let half = Said::whole("half of it");
+    owner
+        .until_reads_just("lia", std::slice::from_ref(&half))
+        .await;
+    owner.replies(&question, vec![picks(&["Red"])]).await;
+    let goes_on = |state: &t3::State| state.threads.values().any(|thread| thread.runs.len() == 4);
+    lab.t3.until(goes_on).await;
+    lab.t3.run(4, "running");
+    owner.until_stands("lia", TaskState::Running).await;
+    gives(&lab.t3, 4, 2);
+    lab.t3.say(4, "m4", "Red it is.", false);
+    lab.t3.run(4, "completed");
+    let over = owner.until_stands("lia", TaskState::Finished).await;
+    assert_eq!(over.outcome, Some(TaskOutcome::Done));
+    let all = [half, Said::whole("Red it is.")];
+    owner.until_reads_just("lia", &all).await;
+    clean(server.stop().await);
+}
+
+/// The program is down while a restart of T3 Code cuts the first answer, or that one meets the limit, and the second one
+/// does all.
+#[tokio::test]
+async fn an_earlier_answer_that_ended_badly_while_the_program_was_down_is_not_done_again() {
+    let each = ["cancelled", "failed"].map(async |how| {
+        let lab = Lab::new().await;
+        let (server, mut owner) = lab.at_work().await;
+        gives(&lab.t3, 1, 1);
+        owner.until_stands("lia", TaskState::Running).await;
+        lab.t3.run(1, "completed");
+        owner.until_stands("lia", left_steps()).await;
+        owner.write("lia", "do the rest").await;
+        owner.write("lia", "all of it, please").await;
+        lab.t3.until_asked(3).await;
+        drop(owner);
+        server.kill().await;
+        lab.t3.run(2, "running");
+        gives(&lab.t3, 2, 1);
+        if how == "failed" {
+            meets_the_limit(&lab.t3, 2);
+        } else {
+            lab.t3.run(2, how);
+        }
+        lab.t3.run(3, "running");
+        gives(&lab.t3, 3, 2);
+        lab.t3.say(3, "m3", "all done", false);
+        lab.t3.run(3, "completed");
+        let server = lab.server().await;
+        let mut owner = Owner::open(server.addr()).await;
+        let over = owner.until_stands("lia", TaskState::Finished).await;
+        assert_eq!(over.outcome, Some(TaskOutcome::Done), "{how}");
+        assert_eq!(lab.t3.done("message.dispatch").len(), 3, "{how}");
+        clean(server.stop().await);
+    });
+    futures_util::future::join_all(each).await;
 }

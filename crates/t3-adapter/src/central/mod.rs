@@ -1027,7 +1027,11 @@ impl Connector {
     }
 
     async fn is_over(&self, bot: &BotId, turn: Turn, how: TurnEnd) -> Result<(), EngineError> {
-        let ended = Report::Ended { turn, how };
+        let ended = Report::Ended {
+            turn,
+            at: None,
+            how,
+        };
         match self.link.hears.report(bot, ended).await {
             Err(Refused::Unavailable | Refused::TooMany) => Err(EngineError),
             _ => Ok(()),

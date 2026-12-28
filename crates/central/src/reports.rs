@@ -39,9 +39,14 @@ pub(crate) fn take(
         Report::RequestEnded { request, how } => request_ended(tx, bot, request, how),
         Report::Activity(BotActivity::Unknown(_)) => Ok(Err(Refused::Invalid)),
         Report::Activity(activity) => set_activity(tx, bot, activity).map(Ok),
-        Report::Began { turn } => tasks::began(tx, bot, turn),
-        Report::Steps { turn, title, steps } => tasks::gave_steps(tx, bot, turn, title, steps),
-        Report::Ended { turn, how } => tasks::ended(tx, timing, bot, turn, *how),
+        Report::Began { turn, at } => tasks::began(tx, bot, turn, *at),
+        Report::Steps {
+            turn,
+            at,
+            title,
+            steps,
+        } => tasks::gave_steps(tx, bot, turn, *at, title, steps),
+        Report::Ended { turn, at, how } => tasks::ended(tx, timing, bot, turn, *at, *how),
     }
 }
 

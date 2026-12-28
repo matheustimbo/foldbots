@@ -874,7 +874,7 @@ mod tests {
             drop(sql);
             let store = lab.open().expect("this version");
             let of = "SELECT coalesce(group_concat(ord, ' '), '') FROM
-                      (SELECT ord FROM turns WHERE word_of = (SELECT ord FROM tasks) ORDER BY ord)";
+                      (SELECT ord FROM turns WHERE for_task = (SELECT ord FROM tasks) ORDER BY ord)";
             let words = store.sql.query_row(of, [], |r| r.get::<_, String>(0));
             words.expect("the words")
         };
@@ -1121,7 +1121,7 @@ mod tests {
                     "SELECT paused FROM bots JOIN live_channels JOIN changes",
                 ),
                 (13, "SELECT turn, began FROM tasks JOIN turns"),
-                (15, "SELECT word_of FROM turns"),
+                (15, "SELECT for_task FROM turns"),
             ] {
                 let made = sql.prepare(made).is_ok();
                 assert_eq!(made, version >= step, "step {at}: half a step stayed");
@@ -1167,7 +1167,7 @@ mod tests {
             (10, "CREATE VIEW removed_bots"),
             (13, "CREATE TABLE tasks"),
             (14, "CREATE TABLE routines"),
-            (15, "ADD COLUMN word_of"),
+            (15, "ADD COLUMN for_task"),
         ] {
             assert!(MIGRATIONS[number - 1].contains(makes), "{number}: {makes}");
         }

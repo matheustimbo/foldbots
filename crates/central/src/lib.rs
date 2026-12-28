@@ -435,9 +435,24 @@
 //! only by a turn of its own. The turn of what the owner wrote while the steps left waited for them is one.
 //!
 //! **More than one answer to the steps left.** Each message that the owner writes while they wait stays an answer to them
-//! until its turn ends, in whatever order the engine takes them. When one of them leaves steps again, the next one goes
-//! on with the task. When one ends the task as `done`, the steps the bot gives in another change nothing, and make no
-//! second task. What the owner writes while the bot is at an answer is none.
+//! until its turn ends, in whatever order the engine takes them. What they write while the bot is at one is none. The
+//! task goes on with the next answer that the bot comes to: when the one before left steps again, and also in place of a
+//! new try when that one ended badly, or all would be done twice. The new try is then called off. **That has a cost:** a
+//! next answer without steps leaves the task waiting for the owner, who has to say once more that it is to go on. When
+//! the engine holds that answer at the usage limit, the task waits for the limit with it.
+//!
+//! **Which answer is the later one** the engine says, with [when the bot came to it](engine::BeganAt), and the service never
+//! goes by when it hears of that. An answer that goes on, as after the owner's reply to a question, is the latest from
+//! then on. Only a later one takes the task from one at work, and only once the bot gives steps in it. Steps go by when
+//! the work began in which the bot gave them: those of earlier work never come over later ones, also when an engine
+//! that starts tells all once more. An answer that ended well brings the task to its end once all steps are done, also
+//! when a later one has it. An engine that does not say when is taken at the order it tells in. When its clock is set
+//! back, what comes after can count as earlier, and the task then waits for the owner.
+//!
+//! **An answer to a task that ended.** When another answer ended it as `done`, the steps the bot gives in this one make no
+//! second task. New work that the owner asked for in it is done and is not listed, and when its turn ends badly there is
+//! no new try. When the owner cancelled the task, or it failed, the steps make a task of their own: what a bot is at is
+//! not hidden.
 //!
 //! **Steps that are refused**, as `Invalid` or because the space is full, change nothing of the turn. It goes on, and
 //! its end counts.

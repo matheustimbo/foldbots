@@ -141,7 +141,9 @@ impl Reports {
             }
             // No channel has such an id, and no message.
             Report::Wrote { channel, .. } if channel.0.len() > ID_MAX => Err(Refused::Unknown),
-            Report::Began { turn } | Report::Steps { turn, .. } | Report::Ended { turn, .. }
+            Report::Began { turn, .. }
+            | Report::Steps { turn, .. }
+            | Report::Ended { turn, .. }
                 if turn.message.0.len() > ID_MAX =>
             {
                 Err(Refused::Unknown)

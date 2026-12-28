@@ -25,7 +25,7 @@ struct Ear(Mutex<Vec<Report>>);
 
 impl Hears for Ear {
     fn report<'a>(&'a self, _: &'a Id, report: Report) -> BoxFuture<'a, Result<(), Refused>> {
-        self.0.lock().expect("a lock").push(report);
+        self.0.lock().expect("a lock").push(timeless(report));
         std::future::ready(Ok(())).boxed()
     }
 
@@ -73,6 +73,16 @@ impl Talk {
         options.bots = Some(bots());
         (setup, store, options)
     }
+}
+
+/// The same without when the bot came to it, which is T3 Code's to say.
+fn timeless(mut report: Report) -> Report {
+    if let Report::Began { at, .. } | Report::Steps { at, .. } | Report::Ended { at, .. } =
+        &mut report
+    {
+        *at = None;
+    }
+    report
 }
 
 struct Tasks {
@@ -156,12 +166,19 @@ impl Tasks {
 }
 
 fn began(turn: &Turn) -> Report {
-    Report::Began { turn: turn.clone() }
+    Report::Began {
+        turn: turn.clone(),
+        at: None,
+    }
 }
 
 fn ended(turn: &Turn, how: TurnEnd) -> Report {
     let turn = turn.clone();
-    Report::Ended { turn, how }
+    Report::Ended {
+        turn,
+        at: None,
+        how,
+    }
 }
 
 /// T3 Code is killed in a turn that gave its steps, with another message behind it. The first goes on by itself,
@@ -177,6 +194,7 @@ async fn a_crash_of_t3_code_in_a_turn_leaves_each_task_one_end() {
         let first = tasks.play("long", &steps).await;
         let given = Report::Steps {
             turn: first.clone(),
+            at: None,
             title: "Links".into(),
             steps: vec![GivenStep {
                 text: "Read".into(),
@@ -193,9 +211,10 @@ async fn a_crash_of_t3_code_in_a_turn_leaves_each_task_one_end() {
         })
         .await;
         tasks.killed_and_back().await;
-        // Which of the two comes first is the pace of T3 Code.
+        // Which of the two comes first is the pace of T3 Code. That the first goes on is told too.
         let both = [
             ended(&second, TurnEnd::Held),
+            began(&first),
             ended(&first, TurnEnd::Completed),
         ];
         tasks.hears("a crash in a turn", &both).await;
