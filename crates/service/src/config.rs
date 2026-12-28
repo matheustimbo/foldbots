@@ -68,6 +68,14 @@
 //!   change. No other bot is held to it ([`launch::run::check`]).
 //! - `upstream.credential` and `upstream.kind` go together, and may be left out when every bot uses
 //!   the login.
+//! - `wall`, which may be left out, is `"jail"` or `"none"` ([`Wall`]). It is for the whole node, and no
+//!   entry of a bot may name it. **With `"none"` a bot is the owner's user**: nothing is kept from it. The
+//!   file then has no `upstream`, for there is no exit, and a bot's entry no `model_credential`: its
+//!   provider reads and renews the owner's own login, which the service never opens. `claude_config_dir`
+//!   then only names the folder that provider keeps it in. `launch` has no field of the jail's
+//!   ([`JAIL_ONLY`]), `launch.env` names variables of [`crate::OPEN_VARIABLES`], and
+//!   `launch.provider` is a program on the host, checked as the owner's. Every rule for places stays,
+//!   and says where a bot is put, not what it can reach. The socket and state folders stay empty.
 //! - `engine` is the engine's own section, which the engine reads with its own rules, its paths
 //!   through [`Owner::check`].
 //! - `app`, which may be left out, is what bots made while the node runs are made from ([`App`]).
@@ -197,6 +205,22 @@ pub const SERVICE_OWNED: [&str; 5] = [
     "wait_seconds",
     "claude_login",
 ];
+
+/// The fields of a bot's `launch` that only the jail gives a meaning to. Refused with no wall.
+pub const JAIL_ONLY: [&str; 5] = ["tools", "inside", "read_only", "protect", "path"];
+
+/// What stands between every bot of the node and the owner's computer. Only the owner's file says it.
+/// Nothing makes [`Wall::None`] of [`Wall::Jail`], a jail that cannot start least of all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum Wall {
+    /// Each bot in its own jail, over the `.git` filter, with its exit.
+    #[default]
+    #[serde(rename = "jail")]
+    Jail,
+    /// Nothing: each bot can do what the owner's user can ([`launch::open`]).
+    #[serde(rename = "none")]
+    None,
+}
 
 /// The provider kinds a confined bot may run, by the name the configuration gives them.
 ///
@@ -598,14 +622,17 @@ pub struct Config {
     pub run: OwnerPath,
     pub launcher: OwnerPath,
     pub policy: PolicyFile,
-    pub upstream: UpstreamConfig,
+    pub wall: Wall,
+    /// Where the exits send the model calls. `None` with no wall, and only then.
+    pub upstream: Option<UpstreamConfig>,
     /// The bots that passed every check here, in the file's order.
     pub bots: Vec<BotConfig>,
     /// The bots refused alone.
     pub refused: Vec<Refusal>,
     /// Every bot whose entry has a `model_credential`, whatever it says, or a `claude_config_dir`,
     /// those refused too: such a bot may have had the owner's Claude login in an earlier run, and
-    /// have written its token in a project.
+    /// have written its token in a project. Empty with no wall, where every bot can read the login and no
+    /// policy keeps a bot from publishing it.
     pub asks_for_login: Vec<BotId>,
     pub engine: Value,
     /// The places of every bot of the file: the engine checks its own paths with it.
@@ -646,6 +673,8 @@ pub enum ModelCredential {
     Host,
     /// The owner's own Claude Code login, the file at this path. The bot gets its access token.
     ClaudeLogin(OwnerPath),
+    /// With no wall: the provider's own matter, in this configuration folder of its, or in its usual one.
+    Providers(Option<OwnerPath>),
 }
 
 /// How the upstream takes the credential.
@@ -709,7 +738,10 @@ struct File {
     run: PathBuf,
     launcher: PathBuf,
     policy: PathBuf,
-    upstream: UpstreamFile,
+    #[serde(default)]
+    wall: Wall,
+    #[serde(default)]
+    upstream: Option<UpstreamFile>,
     bots: Vec<BotFile>,
     #[serde(default)]
     app: Option<app::AppFile>,
@@ -765,7 +797,9 @@ pub(crate) struct LaunchFile {
     path: Option<Vec<PathBuf>>,
     #[serde(default)]
     label: Option<String>,
-    tools: launch::settings::Tools,
+    /// There whenever there is a wall.
+    #[serde(default)]
+    tools: Option<launch::settings::Tools>,
 }
 
 /// The places a bot's `launch` names, read before and apart from the rest of it: a bot whose other
@@ -816,10 +850,19 @@ struct Placed {
     id: BotId,
     provider: ProviderKind,
     socket_dir: PathBuf,
-    /// The folder of the Claude login it uses, if it uses one.
-    login_dir: Option<PathBuf>,
+    login: Login,
     launch: LaunchFile,
     env: Vec<(String, String)>,
+}
+
+/// What a bot's entry says of what pays for its model calls, by the folder it names.
+enum Login {
+    /// The upstream's credential.
+    Host,
+    /// The access token of the login in this folder.
+    Token(PathBuf),
+    /// With no wall, whatever its provider finds, in this folder when it is named one.
+    Providers(Option<PathBuf>),
 }
 
 impl Config {
@@ -848,18 +891,28 @@ impl Config {
             ("launcher", &file.launcher),
             ("policy", &file.policy),
         ];
-        absolute.extend(
-            file.upstream
-                .credential
-                .iter()
-                .map(|p| ("upstream.credential", p)),
-        );
-        absolute.extend(
-            file.upstream
-                .extra_root
-                .iter()
-                .map(|p| ("upstream.extra_root", p)),
-        );
+        match (file.wall, &file.upstream) {
+            (Wall::Jail, None) => {
+                return Err(ConfigError(format!(
+                    "{} is not valid: missing field `upstream`",
+                    path.display()
+                )));
+            }
+            (Wall::None, Some(_)) => {
+                return Err(ConfigError(
+                    "the file names an upstream, and \"wall\": \"none\": with no wall there is no exit, \
+                     and each bot's provider makes its calls itself. Take one of the two out"
+                        .into(),
+                ));
+            }
+            _ => {}
+        }
+        if let Some(upstream) = &file.upstream {
+            let credential = upstream.credential.iter();
+            absolute.extend(credential.map(|p| ("upstream.credential", p)));
+            let root = upstream.extra_root.iter();
+            absolute.extend(root.map(|p| ("upstream.extra_root", p)));
+        }
         absolute.extend(file.bots.iter().map(|b| ("socket_dir", &b.socket_dir)));
         for (field, path) in absolute {
             if !path.is_absolute() {
@@ -869,47 +922,9 @@ impl Config {
                 )));
             }
         }
-        let credential = match (file.upstream.credential, file.upstream.kind) {
-            (Some(path), Some(kind)) => Some((path, kind)),
-            (None, None) => None,
-            _ => {
-                return Err(ConfigError(
-                    "upstream names only one of credential and kind: they go together".into(),
-                ));
-            }
-        };
-        if credential.is_none()
-            && let Some(bot) = file.bots.iter().find(|b| b.model_credential.is_none())
-        {
-            return Err(ConfigError(format!(
-                "upstream names no credential and kind, which pay for the model calls of bot {}: \
-                 it has no model_credential of its own",
-                bot.id
-            )));
-        }
         let mould = file.app.as_ref().map(|app| &app.bot);
-        if credential.is_none() && mould.is_some_and(|bot| bot.model_credential.is_none()) {
-            return Err(ConfigError(
-                "upstream names no credential and kind, which pay for the model calls of bots from \
-                 the app: app.bot has no model_credential of its own"
-                    .into(),
-            ));
-        }
-        let on_login = |mode: &Option<String>| mode.as_deref() == Some(CLAUDE_LOGIN);
-        let bot = file.bots.iter().find(|b| on_login(&b.model_credential));
-        let bot = bot.map(|bot| format!("bot {}", bot.id)).or_else(|| {
-            mould
-                .filter(|bot| on_login(&bot.model_credential))
-                .map(|_| "app.bot".into())
-        });
-        if let Some(bot) = bot {
-            let login = UpstreamAuth::ClaudeLogin(PathBuf::new());
-            Upstream::new(&file.upstream.origin, login).map_err(|e| {
-                ConfigError(format!(
-                    "upstream.origin {:?}, with {bot} on \"model_credential\": {CLAUDE_LOGIN:?}: {e}",
-                    file.upstream.origin
-                ))
-            })?;
+        if let Some(upstream) = &file.upstream {
+            pays_for_all(upstream, &file.bots, mould)?;
         }
         let info = mountinfo()?;
 
@@ -959,6 +974,7 @@ impl Config {
         let asks_for_login = file
             .bots
             .iter()
+            .filter(|_| file.wall == Wall::Jail)
             .filter(|bot| bot.model_credential.is_some() || bot.claude_config_dir.is_some())
             .map(|bot| BotId::new(bot.id.clone()))
             .collect();
@@ -966,7 +982,7 @@ impl Config {
         let mut placed = Vec::new();
         let mut refused = Vec::new();
         for bot in file.bots {
-            match place(&info, bot) {
+            match place(&info, bot, file.wall) {
                 Ok(bot) => placed.push(bot),
                 Err(refusal) => refused.push(refusal),
             }
@@ -978,20 +994,24 @@ impl Config {
         let config_file = shared("the configuration", &config_file, OwnerKind::Secret)?;
         let run = shared("run", &file.run, OwnerKind::Folder)?;
         private_folder("run", run.path())?;
-        let upstream = UpstreamConfig {
-            origin: file.upstream.origin,
-            credential: credential
-                .map(|(path, kind)| {
-                    let path = shared("upstream.credential", &path, OwnerKind::Secret)?;
-                    Ok(HostCredential { path, kind })
-                })
-                .transpose()?,
-            extra_root: file
-                .upstream
-                .extra_root
-                .map(|root| shared("upstream.extra_root", &root, OwnerKind::File))
-                .transpose()?,
+        let upstream = |file: UpstreamFile| {
+            Ok(UpstreamConfig {
+                origin: file.origin,
+                credential: file
+                    .credential
+                    .zip(file.kind)
+                    .map(|(path, kind)| {
+                        let path = shared("upstream.credential", &path, OwnerKind::Secret)?;
+                        Ok(HostCredential { path, kind })
+                    })
+                    .transpose()?,
+                extra_root: file
+                    .extra_root
+                    .map(|root| shared("upstream.extra_root", &root, OwnerKind::File))
+                    .transpose()?,
+            })
         };
+        let upstream = file.upstream.map(upstream).transpose()?;
         let launcher = shared("launcher", &file.launcher, OwnerKind::Program)?;
         let policy = shared("policy", &file.policy, OwnerKind::File)?;
         let stamp = std::fs::symlink_metadata(policy.path())
@@ -1001,7 +1021,10 @@ impl Config {
             path: policy,
             stamp,
         };
-        let app = file.app.map(|app| App::check(app, &owner)).transpose()?;
+        let app = file
+            .app
+            .map(|app| App::check(app, &owner, file.wall))
+            .transpose()?;
 
         let mut bots = Vec::new();
         for bot in placed {
@@ -1017,6 +1040,7 @@ impl Config {
             run,
             launcher,
             policy,
+            wall: file.wall,
             upstream,
             bots,
             refused,
@@ -1028,6 +1052,53 @@ impl Config {
             login_folders,
         })
     }
+}
+
+/// Whether `upstream` can pay for the calls of every bot that leaves them to it, and may be sent the login
+/// of every other.
+fn pays_for_all(
+    upstream: &UpstreamFile,
+    bots: &[BotFile],
+    mould: Option<&app::Mould>,
+) -> Result<(), ConfigError> {
+    if upstream.credential.is_some() != upstream.kind.is_some() {
+        return Err(ConfigError(
+            "upstream names only one of credential and kind: they go together".into(),
+        ));
+    }
+    if upstream.credential.is_none() {
+        if let Some(bot) = bots.iter().find(|b| b.model_credential.is_none()) {
+            return Err(ConfigError(format!(
+                "upstream names no credential and kind, which pay for the model calls of bot {}: \
+                 it has no model_credential of its own",
+                bot.id
+            )));
+        }
+        if mould.is_some_and(|bot| bot.model_credential.is_none()) {
+            return Err(ConfigError(
+                "upstream names no credential and kind, which pay for the model calls of bots from \
+                 the app: app.bot has no model_credential of its own"
+                    .into(),
+            ));
+        }
+    }
+    let on_login = |mode: &Option<String>| mode.as_deref() == Some(CLAUDE_LOGIN);
+    let bot = bots.iter().find(|b| on_login(&b.model_credential));
+    let bot = bot.map(|bot| format!("bot {}", bot.id)).or_else(|| {
+        mould
+            .filter(|bot| on_login(&bot.model_credential))
+            .map(|_| "app.bot".into())
+    });
+    if let Some(bot) = bot {
+        let login = UpstreamAuth::ClaudeLogin(PathBuf::new());
+        Upstream::new(&upstream.origin, login).map_err(|e| {
+            ConfigError(format!(
+                "upstream.origin {:?}, with {bot} on \"model_credential\": {CLAUDE_LOGIN:?}: {e}",
+                upstream.origin
+            ))
+        })?;
+    }
+    Ok(())
 }
 
 /// Where a bot's entry says a Claude login may be: in its `claude_config_dir` and in its home's
@@ -1075,9 +1146,16 @@ fn shows_no_login(
 fn owners_of(owner: &Owner, bot: Placed) -> Result<BotConfig, String> {
     let file = bot.launch;
     let home = owner.check("launch.home", &file.home, OwnerKind::Home)?;
-    let credential = match bot.login_dir {
-        None => ModelCredential::Host,
-        Some(folder) => {
+    let credential = match bot.login {
+        Login::Host => ModelCredential::Host,
+        Login::Providers(folder) => {
+            // Here it runs on the host, with everything the owner may do.
+            owner.check("launch.provider", &file.provider, OwnerKind::Program)?;
+            let check =
+                |folder: PathBuf| owner.check("claude_config_dir", &folder, OwnerKind::Folder);
+            ModelCredential::Providers(folder.map(check).transpose()?)
+        }
+        Login::Token(folder) => {
             // It says what the owner can do about a login that is not there or is not one.
             let path = folder.join(claude_login::FILE);
             claude_login::read(&path).map_err(|e| e.to_string())?;
@@ -1085,13 +1163,16 @@ fn owners_of(owner: &Owner, bot: Placed) -> Result<BotConfig, String> {
             ModelCredential::ClaudeLogin(path)
         }
     };
-    let named = |name: &str| match name {
-        "bwrap" => Some(&file.tools.bwrap),
-        "gitfilter" => Some(&file.tools.gitfilter),
-        "entry" => Some(&file.tools.entry),
-        "git" => Some(&file.tools.git),
-        "fusermount" => file.tools.fusermount.as_ref(),
-        _ => None,
+    let named = |name: &str| {
+        let tools = file.tools.as_ref()?;
+        match name {
+            "bwrap" => Some(&tools.bwrap),
+            "gitfilter" => Some(&tools.gitfilter),
+            "entry" => Some(&tools.entry),
+            "git" => Some(&tools.git),
+            "fusermount" => tools.fusermount.as_ref(),
+            _ => None,
+        }
     };
     let tools = TOOLS
         .into_iter()
@@ -1124,16 +1205,26 @@ fn owners_of(owner: &Owner, bot: Placed) -> Result<BotConfig, String> {
     })
 }
 
-/// The folder of the Claude login `bot` uses, if it asks for one: `claude_config_dir`, or `.claude`
-/// in `home`.
-fn login_dir(bot: &BotFile, home: &Path) -> Result<Option<PathBuf>, String> {
+/// What pays for the calls of `bot`. The folder of a login it asks for is `claude_config_dir`, or
+/// `.claude` in `home`.
+fn login(bot: &BotFile, home: &Path, wall: Wall) -> Result<Login, String> {
     let named = bot.claude_config_dir.as_ref();
+    if wall == Wall::None {
+        return match &bot.model_credential {
+            None => Ok(Login::Providers(named.cloned())),
+            Some(_) => Err(
+                "it names a model_credential, and this node has no wall: its provider uses the \
+                 owner's own login by itself"
+                    .into(),
+            ),
+        };
+    }
     match bot.model_credential.as_deref() {
         None if named.is_some() => Err(format!(
             "it names claude_config_dir, which means nothing without \
              \"model_credential\": {CLAUDE_LOGIN:?}"
         )),
-        None => Ok(None),
+        None => Ok(Login::Host),
         Some(CLAUDE_LOGIN) => {
             claude_login::supported()?;
             let folder = named.cloned().unwrap_or_else(|| home.join(".claude"));
@@ -1143,7 +1234,7 @@ fn login_dir(bot: &BotFile, home: &Path) -> Result<Option<PathBuf>, String> {
                     folder.display()
                 ));
             }
-            Ok(Some(folder))
+            Ok(Login::Token(folder))
         }
         Some(other) => Err(format!(
             "its model_credential {other:?} is not known. It may be {CLAUDE_LOGIN:?}, which gives \
@@ -1300,10 +1391,14 @@ fn check_id(id: &str) -> Result<(), ConfigError> {
 }
 
 /// The owner's `launch.env`: `[name, value]` pairs of strings, each name in
-/// [`crate::OWNER_VARIABLES`] and given once, each value at most [`MAX_ENV_VALUE`] bytes with no
+/// [`crate::OWNER_VARIABLES`], or with no wall in [`crate::OPEN_VARIABLES`], and given once, each value at most [`MAX_ENV_VALUE`] bytes with no
 /// NUL and no line break. The jail's own rule judges the whole ([`jail::check_env`]).
-fn owner_variables(env: Vec<Value>) -> Result<Vec<(String, String)>, String> {
-    use crate::bot::{OWNER_VARIABLES, SERVICE_VARIABLES};
+fn owner_variables(env: Vec<Value>, wall: Wall) -> Result<Vec<(String, String)>, String> {
+    use crate::bot::{OPEN_VARIABLES, OWNER_VARIABLES, SERVICE_VARIABLES};
+    let (allowed, services) = match wall {
+        Wall::Jail => (&OWNER_VARIABLES[..], &SERVICE_VARIABLES[..]),
+        Wall::None => (&OPEN_VARIABLES[..], &[][..]),
+    };
     let mut pairs = Vec::new();
     for pair in env {
         let Some([name, value]) = pair.as_array().map(Vec::as_slice) else {
@@ -1325,16 +1420,16 @@ fn owner_variables(env: Vec<Value>) -> Result<Vec<(String, String)>, String> {
                 "launch.env gives {name} a value that is not a string"
             ));
         };
-        if SERVICE_VARIABLES.contains(&name) {
+        if services.contains(&name) {
             return Err(format!(
                 "launch.env sets {name}, which the service sets for the provider"
             ));
         }
-        if !OWNER_VARIABLES.contains(&name) {
+        if !allowed.contains(&name) {
             return Err(format!(
                 "launch.env sets {name}, which is not among the variables a bot's provider may \
                  be given: {}",
-                OWNER_VARIABLES.join(", ")
+                allowed.join(", ")
             ));
         }
         if value.len() > MAX_ENV_VALUE {
@@ -1468,18 +1563,28 @@ struct Said {
     provider: ProviderKind,
     launch: LaunchFile,
     env: Vec<(String, String)>,
-    login_dir: Option<PathBuf>,
+    login: Login,
 }
 
-fn settings(bot: &BotFile) -> Result<Said, String> {
+fn settings(bot: &BotFile, wall: Wall) -> Result<Said, String> {
     let provider = ProviderKind::parse(&bot.provider)?;
-    if !bot.launch.contains_key("tools") {
-        return Err("its launch settings name no tools".into());
+    match wall {
+        Wall::Jail if bot.launch.get("tools").is_none_or(Value::is_null) => {
+            return Err("its launch settings name no tools".into());
+        }
+        Wall::Jail => {}
+        Wall::None => {
+            if let Some(field) = JAIL_ONLY.iter().find(|f| bot.launch.contains_key(**f)) {
+                return Err(format!(
+                    "its launch settings name {field:?}, which is the jail's, and this node has no wall"
+                ));
+            }
+        }
     }
     let mut launch: LaunchFile = serde_json::from_value(Value::Object(bot.launch.clone()))
         .map_err(|e| format!("its launch settings are not valid: {e}"))?;
-    let env = owner_variables(std::mem::take(&mut launch.env))?;
-    let login_dir = login_dir(bot, &launch.home)?;
+    let env = owner_variables(std::mem::take(&mut launch.env), wall)?;
+    let login = login(bot, &launch.home, wall)?;
     for (field, path) in [("launch.inside", launch.inside.as_ref())]
         .into_iter()
         .chain([("launch.provider", Some(&launch.provider))])
@@ -1501,7 +1606,7 @@ fn settings(bot: &BotFile) -> Result<Said, String> {
         provider,
         launch,
         env,
-        login_dir,
+        login,
     })
 }
 
@@ -1510,7 +1615,7 @@ fn settings(bot: &BotFile) -> Result<Said, String> {
 /// a link or otherwise than byte for byte as they resolve, sit on an overlay or FUSE mount, meet
 /// each other, whose settings do not read, or whose provider cannot run confined, is refused
 /// alone.
-fn place(info: &[u8], bot: BotFile) -> Result<Placed, Refusal> {
+fn place(info: &[u8], bot: BotFile, wall: Wall) -> Result<Placed, Refusal> {
     let refuse = |reason: String| Refusal {
         bot: bot.id.clone(),
         reason,
@@ -1519,8 +1624,8 @@ fn place(info: &[u8], bot: BotFile) -> Result<Placed, Refusal> {
         provider,
         launch,
         env,
-        login_dir,
-    } = settings(&bot).map_err(refuse)?;
+        login,
+    } = settings(&bot, wall).map_err(refuse)?;
     let as_resolves = |field: &str, path: &Path| {
         let real = path.canonicalize().map_err(|e| {
             refuse(format!(
@@ -1604,7 +1709,7 @@ fn place(info: &[u8], bot: BotFile) -> Result<Placed, Refusal> {
         id: BotId::new(bot.id.clone()),
         provider,
         socket_dir,
-        login_dir,
+        login,
         launch,
         env,
     })

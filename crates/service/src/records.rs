@@ -207,16 +207,21 @@ impl Records {
     }
 
     /// Whether a session of the bot of `record` may have run, and so written in the folder it works in.
-    /// The launcher makes the bot's git directory before the first one, and only a removal takes it.
+    /// The launcher makes the bot's git directory before the first one, or with no wall a file that says
+    /// so, and only a removal takes them.
     pub(crate) fn may_have_run(&self, record: &Record) -> bool {
         match record.state {
             State::Undoing { ran: true } => true,
             // A session may also have begun after `ran` was written.
             State::Held | State::Undoing { ran: false } => {
                 let own = self.app.own(&record.bot, record.now.generation);
-                let git = Private::at(&own.join("private")).git();
-                !matches!(std::fs::symlink_metadata(git),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                let private = own.join("private");
+                let private = Private::at(&private);
+                let absent = |path: PathBuf| {
+                    matches!(std::fs::symlink_metadata(path),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                };
+                !(absent(private.git()) && absent(private.ran()))
             }
             _ => true,
         }

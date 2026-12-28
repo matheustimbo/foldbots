@@ -6,6 +6,7 @@
 // in the bot's folder. scripts/first-bot-rehearsal.sh runs this.
 // The page is the Flutter app, which draws on a canvas: it is read and pressed by its accessibility tree, as a
 // screen reader does, with the roles and the words that the app gives there.
+// With FOLDBOTS_REHEARSAL=no-wall the test has no wall, and it types the first two alone.
 // Usage: node scripts/first-bot.mjs <lab folder> <test folder> <first-bot.sh> [chromium path], with the
 // link on standard input: it lets a device in, and a command line is no place for it.
 import assert from "node:assert/strict";
@@ -25,6 +26,7 @@ const home = process.env.FOLDBOTS_TEST_HOME;
 if (!home) throw new Error("this needs FOLDBOTS_TEST_HOME, the made-up home of the rehearsal");
 /** The version that is updated keeps no tasks: what it is asked is none in the next version either. */
 const fromBeforeTasks = Boolean(process.env.FOLDBOTS_REHEARSAL_FROM);
+const noWall = process.env.FOLDBOTS_REHEARSAL === "no-wall";
 /** For what must happen: a session starts in it, on a loaded machine. */
 const WITHIN = 45_000;
 /** T3 Code ends a session it can resume after two minutes with nothing to do. */
@@ -34,12 +36,16 @@ const began = Date.now();
 const tell = (what) => console.log(`${String(Math.round((Date.now() - began) / 1000)).padStart(4)} s  ${what}`);
 const command = async (...typed) => (await promisify(execFile)(script, typed, { env: process.env })).stdout;
 
-/** The processes of the bot's session, as the host sees them: those whose home is the bot's. */
+/**
+ * The processes of the bot's session, as the host sees them: those whose home is the bot's. With no wall it is the
+ * owner's, and the launcher's label tells them.
+ */
 const session = () =>
   readdirSync("/proc").filter((pid) => {
     if (!/^\d+$/.test(pid)) return false;
     try {
-      return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`HOME=${test}/bots/lia/state`);
+      const its = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+      return noWall ? its.includes(`HOME=${home}`) && its.includes(`FOLDBOTS_LAUNCH_LABEL=${test}`) : its.includes(`HOME=${test}/bots/lia/state`);
     } catch {
       return false; // it ended, or is another user's
     }
@@ -205,7 +211,7 @@ const open = (at, name) => {
 };
 
 let page;
-try {
+whole: try {
   page = await device({ width: 1280, height: 1600 });
   await enter(page, link);
   await open(page, "Lia");
@@ -225,6 +231,17 @@ try {
   assert.equal(readFileSync(join(project, "hello.txt"), "utf8"), "Hello from the bot\n");
   assert.equal(readFileSync(join(project, "size.txt"), "utf8").trim(), "19 hello.txt");
   tell("2    a file and a command: both files are in the bot's folder");
+
+  if (noWall) {
+    assert.ok(session().length > 0, "no session of the bot has the owner's home");
+    const status = await command("status");
+    assert.match(status, /^No wall: any bot, and any device/m, "status does not say it");
+    await page.screenshot({ path: join(lab, "page.png") });
+    tell("     the bot's session has the owner's home, and status says that there is no wall");
+    // Nothing of the broker's reaches it, and the tool for the steps is one of those.
+    tell("     no task: with no wall there are none yet");
+    break whole;
+  }
 
   await say(page, "Ask me which colour I like, with your question tool.");
   const question = await asked(page, "Which colour?");

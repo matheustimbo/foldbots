@@ -518,6 +518,10 @@ jobs:
       - run: mise run launch
         env:
           CARGO_TERM_COLOR: always
+      # A bot with no wall that ran something as root. The runner's sudo asks no password.
+      - run: cargo test -p launch --test open -- --ignored
+        env:
+          CARGO_TERM_COLOR: always
 
   # The node service end to end: two bots at once, each with the launcher's jail and filter
   # mount, so it installs what the launch job installs.

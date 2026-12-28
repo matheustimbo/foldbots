@@ -161,6 +161,39 @@ impl Outer {
     }
 }
 
+/// The word this program starts itself again with, as the keeper of a bot with no wall.
+pub const KEEPER: &str = "keep";
+
+/// Starts `me`, this program, as the keeper ([`crate::open`]): the plan on [`PLAN_FD`], a socket to this
+/// process on [`LAUNCHER_FD`], in a process group of its own, with this one's streams and folder and nothing
+/// of its environment but `label`. The socket comes back too, and tells the keeper of this process's end.
+pub fn keeper(
+    me: &Path,
+    plan: &[u8],
+    label: Option<(&str, &String)>,
+) -> io::Result<(Child, UnixStream)> {
+    let (launcher, keeper) = UnixStream::pair()?;
+    let mut command = Command::new(me);
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let child = command
+        .arg(KEEPER)
+        .env_clear()
+        .envs(label)
+        .fd_mappings(vec![
+            FdMapping {
+                parent_fd: sealed(PLAN, plan)?,
+                child_fd: PLAN_FD,
+            },
+            FdMapping {
+                parent_fd: keeper.into(),
+                child_fd: LAUNCHER_FD,
+            },
+        ])
+        .map_err(io::Error::other)?
+        .spawn()?;
+    Ok((child, launcher))
+}
+
 /// The namespace while it runs, as the launcher holds it.
 pub struct Session {
     /// The bubblewrap that watches the namespace, the first of its process group.
