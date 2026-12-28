@@ -916,7 +916,7 @@ async fn a_turn_whose_end_was_told_before_the_move_is_stopped_there_before_its_n
         if is_open {
             with.ear.waits_for(&[&first]);
         }
-        with.goes();
+        with.goes().await;
         assert_eq!(with.moved(since).await, Ok(()));
         assert_eq!(with.asked(1), ["tidy the notes"]);
         with.run_in(1, 1, "running");
