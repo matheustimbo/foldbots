@@ -798,16 +798,24 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   nothing, always on a bot's thread. (`an_answer_never_waits_for_the_owners_own_instance`)
 - **Between the gate's look and the command.** T3 Code answers calls of one connection side by side, and has no
   command that depends on what a thread is at. So the gate lets one command at a time that looks first into a
-  thread, over all its callers, and the next looks once T3 Code answered. An answer sent right behind a message
-  went to T3 Code after it, and then ran on the owner's instance: seen before this was so.
-  (`no_command_acts_on_what_was_so_before_another`, `an_answer_never_waits_for_the_owners_own_instance`)
+  thread, over all its callers, and the next looks once T3 Code answered.
+  (`no_command_acts_on_what_was_so_before_another`)
+- **A command without an answer.** T3 Code 0.1.17 can leave one waiting without a limit: until it is done
+  starting (`serverRuntimeStartup.enqueueCommand`), while the worktree of a thread is being made
+  (`awaitLaunchWorktree`; the bots' threads have none), and behind the others of the same thread. None that the
+  gate lets pass waits for a turn that runs: what goes to the provider is done after the answer. After 10
+  seconds the gate has the next command there find out. It sends the id of the first once more, to take back a
+  turn that is none. T3 Code does one command under an id and keeps its outcome, so it says that the first was
+  done, or it refuses the id for ever, and the first with it. Until it says one of the two, nothing that looks
+  passes in that thread, and what only stops does. The connector goes on under its next id.
+  (`an_id_that_was_spent_does_nothing_more`, `a_command_without_an_answer_does_nothing_behind_the_next`,
+  `a_command_that_was_done_without_an_answer_counts_for_the_next`)
 - **What of that is left.** T3 Code's own app, and any other client with a session, takes no turn at the gate.
-  When the owner writes to an instance of their own in a bot's thread in the moment between a look and its
-  command, an answer of kind `message` still lands behind that turn and runs there, and a message or
-  `queue.resume` lets go what the owner's own instance had waiting. That moment is one read of T3 Code's long,
-  and whoever has the central service can try as often as they like. The same holds for a command that T3 Code
-  still does after the node service, or its connection, was gone, or more than 10 seconds after it was sent: an
-  answer that takes longer is taken for lost, so that a bot does not stand still for ever.
+  When the owner's own instance gets something to wait in a bot's thread in the moment between a look and its
+  command, a message or `queue.resume` lets that go. No word of the central service's is in it. That moment is
+  one read of T3 Code's long, or as long as T3 Code takes to come to the command, and whoever has the central
+  service can try as often as they like. A node service that starts again does not know which commands the one
+  before it left without an answer.
 - **What the gate cannot keep from it.** The mode and the words left in the thread while it was on the
   bot's own go along: the owner's instance starts in the thread's mode, `full-access` too, with the whole
   conversation before the owner's message, as a "context handoff".

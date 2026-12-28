@@ -77,7 +77,7 @@ pub struct State {
     hold: Option<Hold>,
     pub holds: bool,
     /// The command that was held before it took effect.
-    held: Option<Value>,
+    pub held: Option<Value>,
     at: u64,
     /// The last moment it wrote.
     last: u64,
@@ -264,10 +264,21 @@ impl T3 {
 
     /// What was held before it took effect takes effect now.
     pub fn does_held(&self) {
+        self.tries_held().expect("taken");
+    }
+
+    /// The same, once what this program was asked meanwhile waits behind it. It is well within the time the gate
+    /// gives T3 Code to answer: after that the gate makes the command void, and it takes no effect any more.
+    pub async fn does_held_in_time(&self) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        self.does_held();
+    }
+
+    /// The same as [`Self::does_held`], when T3 Code may refuse it by now.
+    pub fn tries_held(&self) -> Result<Value, String> {
         let mut state = self.state();
         let held = state.held.take().expect("a command is held");
-        let done = self.shared.command(&mut state, &held);
-        done.expect("taken");
+        self.shared.command(&mut state, &held)
     }
 
     /// Answers what was held and took effect, late.

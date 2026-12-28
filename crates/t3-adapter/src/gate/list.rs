@@ -205,7 +205,14 @@ pub(super) const SETTINGS: &str = "server.getSettings";
 pub(super) const READ: &str = "orchestration.getThreadProjection";
 const FOLLOW: &str = "orchestration.subscribeThread";
 const PROJECT: &str = "projects.mutate";
-const COMMAND: &str = "orchestration.dispatchCommand";
+pub(super) const COMMAND: &str = "orchestration.dispatchCommand";
+
+/// A command under this id that does nothing: no turn has that id, for T3 Code makes those.
+pub(super) fn void(command: &str, thread: &str) -> Value {
+    serde_json::json!({
+        "type": "queued-run.cancel", "commandId": command, "threadId": thread, "runId": "foldbots-none"
+    })
+}
 
 // ---------- the calls ----------
 

@@ -458,12 +458,7 @@ async fn a_turn_that_begins_as_the_bot_was_is_stopped() {
     background(true);
     let first = asks_first(&pipa);
     assert_eq!(with.owner.client.ask(first).await, ACCEPTED);
-    with.two
-        .lab
-        .t3
-        .until(|state| !state.refused.is_empty())
-        .await;
-    with.two.lab.t3.does_held();
+    with.two.lab.t3.does_held_in_time().await;
     with.two.lab.t3.run(2, "running");
     with.two.lab.t3.answers_held();
     with.two
@@ -566,9 +561,8 @@ impl With {
         self.t3().until(|state| state.holds).await;
         self.background(true);
         self.asks(asks_first(bot)).await;
-        self.t3().until(|state| !state.refused.is_empty()).await;
+        self.t3().does_held_in_time().await;
         // T3 Code hears nothing between these.
-        self.t3().does_held();
         if behind {
             let own = json!({
                 "type": SEND, "messageId": "three", "text": "three",
@@ -578,7 +572,9 @@ impl With {
         }
         self.t3().run(2, status);
         if let Some((kind, applied)) = hold {
-            self.t3().hold(kind, applied);
+            // The first that would set the mode waits behind the message, and is refused for its turn.
+            let after = usize::from(kind == MODE);
+            self.t3().hold_after(after, kind, applied);
         }
         self.t3().answers_held();
     }
@@ -596,6 +592,27 @@ impl With {
             })
             .await;
     }
+}
+
+/// T3 Code leaves the message without an answer for so long that the gate makes it void, for the mode that waits
+/// behind it. The message goes again, once and in the right mode, and the first does nothing when T3 Code comes
+/// to it.
+#[tokio::test]
+async fn a_message_made_void_for_the_mode_behind_it_goes_again() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.has_answered_one(&pipa).await;
+    with.t3().hold(SEND, false);
+    with.owner.write(&pipa, "two").await;
+    with.t3().until(|state| state.holds).await;
+    with.asks(asks_first(&pipa)).await;
+    with.until_steps(&["one", "approval-required", "two"]).await;
+    let why = with.t3().tries_held().expect_err("it is void");
+    assert!(why.contains("was previously rejected"), "{why}");
+    with.t3().run(2, "completed");
+    with.owner.write(&pipa, "three").await;
+    assert_eq!(with.t3().until_asked(3).await, ["one", "two", "three"]);
+    with.end().await;
 }
 
 /// The provider got nothing of the message, so it goes again, once and in the right mode.
@@ -673,8 +690,7 @@ async fn what_waited_as_the_bot_was_resumed_and_edited_is_all_answered() {
     with.t3().until(|state| state.holds).await;
     with.background(true);
     with.asks(asks_first(&pipa)).await;
-    with.t3().until(|state| !state.refused.is_empty()).await;
-    with.t3().does_held();
+    with.t3().does_held_in_time().await;
     with.until_steps(&[STOP, "approval-required", "two"]).await;
     // The second turn never began. The third waits, and goes on behind what went again.
     assert_eq!(with.status(2), "interrupted");

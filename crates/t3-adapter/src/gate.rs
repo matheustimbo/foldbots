@@ -18,7 +18,9 @@
 //!   there then has the owner's power, so nothing of it is answered, no mode is set and nothing goes on
 //!   ([`list::is_a_bots`]). It still stops.
 //! - **What is looked at is still so when the command gets there**, as far as the gate's callers go: one that
-//!   looks at a thread first waits until T3 Code answered the one before it there, or for [`TURN_MAX`] ([`Behind::turn_in`]).
+//!   looks at a thread first waits until T3 Code answered the one before it there ([`Behind::turn_in`]). One
+//!   without an answer within [`TURN_MAX`] is made void before the next looks ([`Call::settle`]), so it does
+//!   nothing after that, however late T3 Code comes to it.
 //!   Whoever is at T3 Code itself, as the owner is, takes no turn here. Between the look and the command they
 //!   can still change the thread.
 //! - **Each connection has its own to T3 Code**, made with the node's session as it comes and gone with
@@ -40,7 +42,7 @@ use private_socket::{Entry, SocketError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedMutexGuard, Semaphore, mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
@@ -52,6 +54,7 @@ use crate::engine::name_instance;
 use crate::error::Result;
 use crate::ids::ThreadId;
 use crate::model::{EnvironmentDescriptor, ListedProject};
+use crate::requests::refused_before;
 use crate::rpc::{GetSettings, GetThreadWork, Rpc};
 use crate::secret::SessionToken;
 use crate::transport::{CallError, Transport};
@@ -82,8 +85,8 @@ const TOLD_MAX: usize = 256 << 20;
 /// How long a caller may take to open its WebSocket, and T3 Code to take the connection behind it.
 const OPENS_WITHIN: Duration = Duration::from_secs(10);
 
-/// How long the commands behind one in its thread wait for T3 Code's answer to it. One that takes longer is
-/// taken for lost. The connector waits as long, and then sends the command again.
+/// How long the commands behind one in its thread wait for T3 Code's answer to it. The next then has T3 Code say
+/// what became of it. The connector waits as long, and then sends the command again.
 const TURN_MAX: Duration = Duration::from_secs(10);
 
 /// How long one kind of refusal is not said again.
@@ -160,9 +163,12 @@ struct Behind {
     session: SessionToken,
     bots: Bots,
     said: Mutex<HashMap<Refused, Instant>>,
-    /// The threads in which a command that looks first is under way, for every caller.
-    turns: Mutex<HashMap<String, Arc<Semaphore>>>,
+    /// The threads in which a command that looks first is under way or in doubt, for every caller.
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<InDoubt>>>>,
 }
+
+/// The id of the last command that looked at a thread, while T3 Code has not answered it.
+type InDoubt = Option<String>;
 
 impl Gate {
     /// Opens the gate of the node whose own folder is `run`. Another node that has it is an error.
@@ -429,11 +435,16 @@ impl Call {
                 payload,
                 first,
             } => {
-                let turn = match first.thread() {
-                    Some(thread) => Some(self.behind.turn_in(thread).await),
-                    None => None,
-                };
+                let mut turn = None;
+                if let Some(thread) = first.thread() {
+                    let mut in_doubt = self.behind.turn_in(thread).await;
+                    self.settle(thread, &mut in_doubt).await?;
+                    turn = Some(in_doubt);
+                }
                 self.holds(first).await?;
+                if let Some(in_doubt) = &mut turn {
+                    **in_doubt = payload["commandId"].as_str().map(str::to_owned);
+                }
                 let transport = self.client.connection.transport.clone();
                 let (mut tell, told) = oneshot::channel();
                 // By itself, so that it goes on to T3 Code's answer when the caller leaves. T3 Code may do
@@ -441,7 +452,14 @@ impl Call {
                 tokio::spawn(async move {
                     let mut asked = pin!(transport.unary(tag, payload, Slot::untracked()));
                     let answer = match timeout(TURN_MAX, &mut asked).await {
-                        Ok(answer) => answer,
+                        Ok(answer) => {
+                            if let (Some(in_doubt), Ok(_) | Err(CallError::Failure(_))) =
+                                (&mut turn, &answer)
+                            {
+                                **in_doubt = None;
+                            }
+                            answer
+                        }
                         Err(_) => {
                             drop(turn);
                             tokio::select! {
@@ -457,6 +475,32 @@ impl Call {
             }
             Passed::Follow { .. } => unreachable!("a stream is followed"),
         }
+    }
+
+    /// Has T3 Code say what became of the command in doubt in this thread, and leaves it undone when it was not
+    /// done yet. T3 Code does one command under an id, and keeps for ever what it answered. So the id goes once
+    /// more, on a command that can do nothing: to take back a turn that is none. Either T3 Code did the first
+    /// and says so, or it refuses this one and with it the first, whenever that comes.
+    async fn settle(&self, thread: &str, in_doubt: &mut InDoubt) -> std::result::Result<(), Not> {
+        let Some(id) = in_doubt.as_deref() else {
+            return Ok(());
+        };
+        let transport = &self.client.connection.transport;
+        // The first refusal may be of T3 Code's own trouble and leave no trace. The second tells.
+        for _ in 0..2 {
+            let void = list::void(id, thread);
+            let asked = transport.unary(list::COMMAND, void, Slot::untracked());
+            match timeout(TURN_MAX, asked).await {
+                Ok(Err(CallError::Failure(cause))) if !refused_before(&cause[0]["error"]) => {}
+                Ok(Ok(_) | Err(CallError::Failure(_))) => {
+                    *in_doubt = None;
+                    return Ok(());
+                }
+                Ok(Err(gone)) => return Err(Not::Done(gone)),
+                Err(_) => break,
+            }
+        }
+        Err(Not::Answered)
     }
 
     /// Sees that what must be so before the command goes is so.
@@ -567,14 +611,15 @@ impl From<T3Error> for Not {
 impl Behind {
     /// Waits for the commands before it in this thread. Those that only stop do not come here: they wait for
     /// nothing, and make nothing begin that a look had not counted.
-    async fn turn_in(&self, thread: &str) -> OwnedSemaphorePermit {
+    async fn turn_in(&self, thread: &str) -> OwnedMutexGuard<InDoubt> {
         let turn = {
             let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
-            turns.retain(|_, turn| Arc::strong_count(turn) > 1);
-            let turn = turns.entry(thread.to_owned());
-            turn.or_insert_with(|| Arc::new(Semaphore::new(1))).clone()
+            turns.retain(|_, turn| {
+                Arc::strong_count(turn) > 1 || turn.try_lock().is_ok_and(|doubt| doubt.is_some())
+            });
+            turns.entry(thread.to_owned()).or_default().clone()
         };
-        turn.acquire_owned().await.expect("it is never closed")
+        turn.lock_owned().await
     }
 
     fn say(&self, refused: Refused) {
