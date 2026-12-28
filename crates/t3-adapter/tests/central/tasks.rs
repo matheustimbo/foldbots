@@ -212,18 +212,33 @@ async fn a_bot_resumed_at_the_limit_gets_what_the_owner_writes() {
     with.end().await;
 }
 
-/// The same within that minute. The pause then cut the work, so the resume tries it once more, beside what the owner
-/// writes: either may come first.
+/// The same within that minute. When the connector sees the pause, that cut the work, and the resume tries it once
+/// more, before or after what the owner writes. When the resume is there first, nothing was cut, and the task waits
+/// for the limit. In both the owner's words arrive once, and the task is not forgotten.
 #[tokio::test]
-async fn a_bot_paused_just_as_it_met_the_limit_gets_what_the_owner_writes_and_its_work() {
+async fn a_bot_paused_just_as_it_met_the_limit_gets_what_the_owner_writes() {
     let mut with = at_the_limit().await;
     is_resumed(&mut with).await;
-    let mut asked = with.t3().until_asked(4).await;
+    let is_try = |text: &String| text.starts_with("You were stopped in the middle");
+    let limited = TaskState::Suspended(Suspension {
+        reason: SuspendReason::RateLimited,
+    });
+    let asked = owner::soon(async {
+        loop {
+            let (tasks, _) = with.owner.all_tasks("lia").await;
+            let asked = with.t3().until_asked(3).await;
+            let goes_on = asked.iter().any(is_try) || tasks[0].state == limited;
+            if goes_on && asked.iter().any(|text| text == "three") {
+                return asked;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert_eq!(asked[..2], ["one", "two"]);
-    let tries = asked.split_off(2);
-    let (words, tries): (Vec<_>, Vec<_>) = tries.into_iter().partition(|text| text == "three");
-    assert_eq!((words.len(), tries.len()), (1, 1), "{tries:?}");
-    assert!(tries[0].starts_with("You were stopped in the middle"));
+    let (tries, words): (Vec<_>, Vec<_>) = asked[2..].iter().partition(|text| is_try(text));
+    assert_eq!(words, ["three"]);
+    assert!(tries.len() < 2, "{tries:?}");
     assert!(!is_held(with.t3(), 2));
     assert_eq!(with.t3().refused("queue.resume"), 1);
     with.end().await;
