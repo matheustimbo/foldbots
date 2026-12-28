@@ -18,6 +18,8 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use crate::ids::{
     MessageId, ProviderInstanceId, ProviderSessionId, RunId, RuntimeRequestId, ThreadId,
@@ -91,12 +93,29 @@ pub struct Run {
     pub completed_at: Option<String>,
 }
 
+impl Run {
+    /// Whether it ended before this moment, in milliseconds since 1970. Of one whose end does not read as a time
+    /// nobody knows that it did.
+    pub fn ended_before(&self, moment: i64) -> bool {
+        let at = self.completed_at.as_deref();
+        let at = at.and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
+        at.is_some_and(|at| at.unix_timestamp_nanos() / 1_000_000 < i128::from(moment))
+    }
+}
+
 /// What of a thread is under way, and what its provider keeps open for it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadWork {
     pub runs: Vec<RunStands>,
     pub provider_sessions: Vec<ProviderSession>,
+}
+
+/// The turns of a thread, and what was said in it.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ThreadTurns {
+    pub runs: Vec<Run>,
+    pub messages: Vec<Message>,
 }
 
 /// How a [`Run`] stands, and no more of it.

@@ -3,13 +3,14 @@
 
 use std::sync::Mutex;
 
-use central::engine::{Body, GoOn, Refused, Report, Step, Turn, TurnEnd};
-use client_contract::{ChannelId, MessageId};
+use central::engine::{Body, GoOn, Moved, Refused, Report, Seat, Step, Turn, TurnEnd};
+use client_contract::{ChannelId, FolderPath, MessageId};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use t3_adapter::central::Hears;
 
 use super::changing::id;
+use super::joined::{Two, told};
 use super::*;
 
 const SEND: &str = "message.dispatch";
@@ -39,6 +40,25 @@ impl Hears for Ear {
         let open = self.open.lock().expect("a lock").clone();
         let open = if bot.0 == "lia" { open } else { Vec::new() };
         std::future::ready(Ok(open)).boxed()
+    }
+}
+
+impl Ear {
+    /// What is told, once it is these and no more.
+    async fn hears(&self, told: &[Report]) {
+        let heard = || self.heard.lock().expect("a lock").clone();
+        let until = tokio::time::Instant::now() + Duration::from_secs(20);
+        while heard().len() < told.len() && tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(heard(), told);
+        self.heard.lock().expect("a lock").clear();
+    }
+
+    /// These are the turns whose end was not heard.
+    fn waits_for(&self, turns: &[&Turn]) {
+        *self.open.lock().expect("a lock") = turns.iter().copied().cloned().collect();
     }
 }
 
@@ -95,14 +115,7 @@ impl With {
 
     /// What is told, once it is these and no more.
     async fn hears(&self, told: &[Report]) {
-        let heard = || self.ear.heard.lock().expect("a lock").clone();
-        let until = tokio::time::Instant::now() + Duration::from_secs(20);
-        while heard().len() < told.len() && tokio::time::Instant::now() < until {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        assert_eq!(heard(), told);
-        self.ear.heard.lock().expect("a lock").clear();
+        self.ear.hears(told).await;
     }
 
     /// T3 Code starts again, and does this meanwhile.
@@ -583,5 +596,345 @@ async fn a_thread_deleted_while_away_cuts_the_turns_it_had() {
         .engine_heard(&with.lab, Some(with.ear.clone()))
         .await;
     with.hears(&[ended(&turn, TurnEnd::Cut)]).await;
+    with.end().await;
+}
+
+// ---------- the bot goes to another folder ----------
+
+const ARCHIVE: &str = "thread.archive";
+
+fn now() -> i64 {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    i64::try_from(since.expect("after 1970").as_millis()).expect("this age")
+}
+
+/// A bot of the app that goes to another folder, and who hears of its turns.
+struct Goes {
+    two: Two,
+    inside: Inside,
+    owner: Owner,
+    ear: Arc<Ear>,
+    channel: ChannelId,
+}
+
+impl Goes {
+    async fn new() -> Self {
+        let mut two = Two::new().await;
+        two.lab.opens_the_gate().await;
+        let folder = two.lab.at("home/Projetos");
+        two.lab.registers("lia", &folder).await;
+        let ear = Arc::new(Ear::default());
+        let inside = Inside::heard(&two.lab, "seen.json", Some(ear.clone())).await;
+        let mut owner = Owner::open(inside.central.addr()).await;
+        let channel = ch(&owner.channel("lia").await);
+        let channels = vec![channel.clone()];
+        inside.engine.runs(told(|bot| bot.channels = channels));
+        owner.until_it("lia", BotActivity::Idle).await;
+        Self {
+            two,
+            inside,
+            owner,
+            ear,
+            channel,
+        }
+    }
+
+    fn t3(&self) -> &T3 {
+        &self.two.lab.t3
+    }
+
+    async fn write(&mut self, words: &str) -> Turn {
+        let sent = self.t3().done(SEND).len();
+        self.owner.write("lia", words).await;
+        self.t3().until_asked(sent + 1).await;
+        let message = self.owner.wrote("lia", words).await;
+        Turn::first(MessageId(message))
+    }
+
+    /// The first turn runs, and the second waits behind it.
+    async fn two_turns(&mut self) -> (Turn, Turn) {
+        let one = self.write("one").await;
+        self.t3().run(1, "running");
+        self.ear.hears(&[began(&one)]).await;
+        let two = self.write("two").await;
+        self.ear.waits_for(&[&one, &two]);
+        (one, two)
+    }
+
+    /// From here on it is in the other folder, where the node registered it. What it left is still to be seen to.
+    async fn goes(&self) {
+        let folder = self.two.lab.at("home/Projetos/site");
+        self.two.lab.registers("lia", &folder).await;
+        let channels = vec![self.channel.clone()];
+        self.inside.engine.runs(told(|bot| {
+            bot.channels = channels;
+            bot.generation = 2;
+            bot.folder = FolderPath("Projetos/site".into());
+        }));
+    }
+
+    async fn deliver(&self, body: Body) -> Result<(), EngineError> {
+        let bot = id("lia");
+        let delivery = Delivery { id: 1, bot, body };
+        owner::soon(self.inside.engine.deliver(delivery)).await
+    }
+
+    /// Its seat goes with it.
+    async fn moved(&self, since: i64) -> Result<(), EngineError> {
+        let channel = self.channel.clone();
+        self.went(
+            vec![Seat {
+                channel,
+                name: None,
+            }],
+            vec![],
+            since,
+        )
+        .await
+    }
+
+    async fn went(
+        &self,
+        channels: Vec<Seat>,
+        left: Vec<ChannelId>,
+        since: i64,
+    ) -> Result<(), EngineError> {
+        let moved = Moved {
+            generation: 1,
+            folder: FolderPath("Projetos".into()),
+            channels,
+            left,
+            since,
+        };
+        self.deliver(Body::Moved(moved)).await
+    }
+
+    async fn stop(&self, turn: &Turn) -> Result<(), EngineError> {
+        let (channel, turn) = (self.channel.clone(), turn.clone());
+        self.deliver(Body::Stop { channel, turn }).await
+    }
+
+    /// Its threads, in the order they were made.
+    fn threads(&self) -> Vec<String> {
+        let made = self.t3().done("thread.create");
+        let ids = made.iter().map(|made| made["threadId"].as_str());
+        ids.map(|id| id.expect("an id").to_owned()).collect()
+    }
+
+    /// What the owner asked in the `n`th of its threads, from 0.
+    fn asked(&self, n: usize) -> Vec<String> {
+        let thread = &self.threads()[n];
+        let state = self.t3().state();
+        let asked = state.threads[thread].messages.iter();
+        let asked = asked.filter(|m| m["role"] == "user");
+        asked
+            .map(|m| m["text"].as_str().expect("words").to_owned())
+            .collect()
+    }
+
+    /// The `run`th turn in the `n`th of its threads stands so now.
+    fn run_in(&self, n: usize, run: usize, status: &str) {
+        let thread = &self.threads()[n];
+        let mut run = self.t3().state().threads[thread].runs[run - 1].clone();
+        run["status"] = json!(status);
+        self.t3().tell_in(thread, "run.updated", run);
+    }
+
+    fn refuses(&self, kind: &str) {
+        let refusals = vec!["not now".to_owned()];
+        self.t3().state().refuse.insert(kind.into(), refusals);
+    }
+
+    async fn end(self) {
+        self.inside.central.stop().await;
+    }
+}
+
+/// What the bot had not answered goes on in the other folder, and each is the turn it was, with one end.
+#[tokio::test]
+async fn a_turn_that_goes_along_has_its_one_end_there() {
+    let mut with = Goes::new().await;
+    let (one, two) = with.two_turns().await;
+    let since = now();
+    with.goes().await;
+    // T3 Code does not stop the thread at first, nor put it away the next time: each step can come again.
+    with.refuses(STOP);
+    assert!(with.moved(since).await.is_err());
+    with.refuses(ARCHIVE);
+    assert!(with.moved(since).await.is_err());
+    assert_eq!(with.moved(since).await, Ok(()));
+    assert_eq!(with.asked(1), ["one", "two"]);
+    with.ear.hears(&[]).await;
+    for (n, turn) in [(1, &one), (2, &two)] {
+        with.run_in(1, n, "completed");
+        let told = [began(turn), ended(turn, TurnEnd::Completed)];
+        with.ear.hears(&told).await;
+    }
+    with.end().await;
+}
+
+/// Nothing follows the old thread once the bot went. What ended there since, and does not go along, has its end
+/// all the same.
+#[tokio::test]
+async fn a_turn_that_ended_where_the_bot_was_is_told_once() {
+    for (status, how) in [
+        ("completed", TurnEnd::Completed),
+        ("failed", TurnEnd::Failed),
+        ("interrupted", TurnEnd::Stopped),
+    ] {
+        let mut with = Goes::new().await;
+        let turn = with.write("go").await;
+        with.t3().run(1, "running");
+        with.ear.hears(&[began(&turn)]).await;
+        with.ear.waits_for(&[&turn]);
+        with.goes().await;
+        let thread = with.t3().thread();
+        with.t3().tell("turn-item.updated", gives_steps(&thread));
+        with.t3().run(1, status);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(with.moved(now()).await, Ok(()));
+        let all = [began(&turn), given(&turn), ended(&turn, how)];
+        with.ear.hears(&all).await;
+        assert_eq!(with.threads().len(), 1);
+        // It is handed over again when the word of that is lost.
+        assert_eq!(with.moved(now()).await, Ok(()));
+        with.ear.hears(&[]).await;
+        with.end().await;
+    }
+}
+
+/// T3 Code goes on by itself with a turn, whose message is then its own and goes nowhere: it is cut, and so the
+/// service can have the bot go on with it. At the usage limit T3 Code would go on where the bot is no more.
+#[tokio::test]
+async fn a_turn_that_only_t3_code_goes_on_with_ends_with_the_move() {
+    for limit in [true, false] {
+        let mut with = Goes::new().await;
+        let turn = with.write("go").await;
+        with.t3().run(1, "running");
+        with.ear.hears(&[began(&turn)]).await;
+        with.ear.waits_for(&[&turn]);
+        with.goes().await;
+        if limit {
+            plans_to_go_on(with.t3());
+            meets_the_limit(with.t3());
+        } else {
+            with.t3().cut("cancelled");
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let since = now();
+        if !limit {
+            let own = instance("lia");
+            let next = json!({ "providerInstanceId": own, "restartContinuationOfRunId": "run-1" });
+            with.t3().foreign_run(2, "running", next);
+        }
+        assert_eq!(with.moved(since).await, Ok(()));
+        if limit {
+            with.ear.hears(&[ended(&turn, TurnEnd::Limit)]).await;
+        } else {
+            let all = [began(&turn), ended(&turn, TurnEnd::Cut)];
+            with.ear.hears(&all).await;
+        }
+        assert_eq!(with.threads().len(), 1);
+        with.end().await;
+    }
+}
+
+/// In a channel that it left as it went, what was open is over.
+#[tokio::test]
+async fn a_turn_in_a_channel_it_left_with_the_move_is_stopped() {
+    let mut with = Goes::new().await;
+    let (one, two) = with.two_turns().await;
+    let since = now();
+    with.goes().await;
+    let left = vec![with.channel.clone()];
+    assert_eq!(with.went(vec![], left, since).await, Ok(()));
+    let all = [
+        began(&one),
+        ended(&one, TurnEnd::Stopped),
+        ended(&two, TurnEnd::Stopped),
+    ];
+    with.ear.hears(&all).await;
+    assert_eq!(with.threads().len(), 1);
+    with.end().await;
+}
+
+/// The old thread was deleted. What it had is cut, and what is still to be handed over is left to come.
+#[tokio::test]
+async fn a_turn_in_an_old_thread_that_was_deleted_is_cut() {
+    let mut with = Goes::new().await;
+    let turn = with.write("go").await;
+    let waits = Turn::first(MessageId("not handed over".into()));
+    with.ear.waits_for(&[&turn, &waits]);
+    with.goes().await;
+    let thread = with.t3().thread();
+    with.t3().delete(&thread);
+    assert_eq!(with.moved(now()).await, Ok(()));
+    with.ear.hears(&[ended(&turn, TurnEnd::Cut)]).await;
+    with.end().await;
+}
+
+/// A stop passes the word of the move while that cannot be taken. It is not lost: its turn does not go along,
+/// and the other does, whose stop then ends it where the bot is.
+#[tokio::test]
+async fn a_stop_that_waits_for_the_move_ends_its_turn() {
+    let mut with = Goes::new().await;
+    let (one, two) = with.two_turns().await;
+    let since = now();
+    with.goes().await;
+    with.refuses(STOP);
+    assert!(with.moved(since).await.is_err());
+    assert!(with.stop(&two).await.is_err());
+    assert_eq!(with.moved(since).await, Ok(()));
+    with.ear.hears(&[ended(&two, TurnEnd::Stopped)]).await;
+    assert_eq!(with.asked(1), ["one"]);
+    with.ear.waits_for(&[&one]);
+    assert_eq!(with.stop(&two).await, Ok(()));
+    with.run_in(1, 1, "running");
+    with.ear.hears(&[began(&one)]).await;
+    assert_eq!(with.stop(&one).await, Ok(()));
+    let ends = with.t3().done(INTERRUPT);
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    assert_eq!(ends[0]["threadId"], with.threads()[1].as_str());
+    with.ear.hears(&[ended(&one, TurnEnd::Stopped)]).await;
+    with.end().await;
+}
+
+/// The new try of a turn that was cut before goes to the thread where the bot is, with its request and steps.
+#[tokio::test]
+async fn a_new_try_after_the_move_goes_where_the_bot_is() {
+    let mut with = Goes::new().await;
+    let first = with.write("tidy the notes").await;
+    with.t3().run(1, "running");
+    with.t3().run(1, "interrupted");
+    let told = [began(&first), ended(&first, TurnEnd::Stopped)];
+    with.ear.hears(&told).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let turn = Turn {
+        message: first.message,
+        attempt: 2,
+    };
+    with.goes().await;
+    assert_eq!(with.moved(now()).await, Ok(()));
+    let task = GoOn {
+        channel: with.channel.clone(),
+        turn: turn.clone(),
+        request: "tidy the notes".into(),
+        steps: vec![Step {
+            text: "Read".into(),
+            done: true,
+        }],
+    };
+    for _ in 0..2 {
+        assert_eq!(with.deliver(Body::GoOn(task.clone())).await, Ok(()));
+    }
+    assert_eq!(with.asked(0), ["tidy the notes"]);
+    let asked = with.asked(1);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].contains("> done: Read\n"), "{}", asked[0]);
+    assert!(asked[0].ends_with("What your owner asked:\n\ntidy the notes"));
+    with.run_in(1, 1, "running");
+    with.run_in(1, 1, "completed");
+    let told = [began(&turn), ended(&turn, TurnEnd::Completed)];
+    with.ear.hears(&told).await;
     with.end().await;
 }

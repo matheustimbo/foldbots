@@ -51,6 +51,8 @@ pub struct LabEngine {
     pub seen: Seen,
     pub registered: Arc<Mutex<HashMap<String, PathBuf>>>,
     pub refuse: Vec<String>,
+    /// Bots whose next registration fails, once each.
+    pub refuse_once: Arc<Mutex<Vec<String>>>,
     /// How long each engine call takes.
     pub delay: Duration,
     /// Projects whose next thread read panics in the engine, once each.
@@ -96,6 +98,12 @@ impl LabEngine {
             std::fs::write(&new, serde_json::to_vec(registered).unwrap()).unwrap();
             std::fs::rename(new, disk).unwrap();
         }
+    }
+
+    /// The next registration of `bot` fails.
+    pub fn refuses_next(&self, bot: &str) {
+        let mut once = self.refuse_once.lock().unwrap();
+        once.push(bot.to_owned());
     }
 
     /// The most locate calls for `thread` that ran at once.
@@ -234,7 +242,13 @@ impl Provision for LabEngine {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         }
-        if self.refuse.iter().any(|b| b == bot.as_str()) {
+        let mut once = self.refuse_once.lock().unwrap();
+        let next = once.iter().position(|b| b == bot.as_str());
+        if let Some(next) = next {
+            once.remove(next);
+        }
+        drop(once);
+        if next.is_some() || self.refuse.iter().any(|b| b == bot.as_str()) {
             return Err(EngineError);
         }
         let mut registered = self

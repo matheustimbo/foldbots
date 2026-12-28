@@ -159,7 +159,8 @@ pub(crate) struct Held {
     /// Nothing more goes to these for now. What goes to another does not wait: the bot may be at work there
     /// until it has just that.
     pub channels: Vec<ChannelId>,
-    /// The word that the bot was resumed. Only answers pass it, for the same reason, and turns to stop.
+    /// The word that the bot was resumed, or went to another folder. Only answers pass it, for the same reason,
+    /// and turns to stop, and the word that it left a channel: the bot may be at work in just that one.
     pub resumed: bool,
 }
 
@@ -173,8 +174,8 @@ impl Held {
             | Body::Stop { channel, .. } => {
                 self.channels.push(channel.clone());
             }
-            Body::Resumed if !self.resumed => self.resumed = true,
-            Body::Resumed | Body::Left { .. } => return false,
+            Body::Resumed | Body::Moved(_) if !self.resumed => self.resumed = true,
+            Body::Resumed | Body::Moved(_) | Body::Left { .. } => return false,
         }
         true
     }

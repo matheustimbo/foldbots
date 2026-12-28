@@ -52,6 +52,10 @@ pub(super) enum First {
         session: String,
         thread: String,
     },
+    /// Nothing goes on in the thread, and nothing waits there.
+    IsOver {
+        thread: String,
+    },
     /// What this comes to in the thread is a bot's: see [`is_a_bots`].
     IsABots {
         thread: String,
@@ -132,6 +136,8 @@ pub(super) enum Refused {
     Place,
     /// The thread, or what asks or waits there, is on an instance that is no bot's of this node.
     Elsewhere,
+    /// Something goes on in the thread, or waits there.
+    AtWork,
     /// `/logout` signs the provider out, and only the node's session may.
     SignOut,
     /// Not a call but a caller: as many as there is room for are heard.
@@ -148,6 +154,7 @@ impl std::fmt::Display for Refused {
             Self::Elsewhere => f.write_str(
                 "a command for a thread that is on another provider instance than a bot's",
             ),
+            Self::AtWork => f.write_str("to put a thread away in which something goes on"),
             Self::Caller => f.write_str("a caller, since it hears as many as it can"),
             Self::SignOut => f.write_str("a message that signs the provider out"),
         }
@@ -183,12 +190,15 @@ pub(super) fn judge(tag: &str, payload: Value, bots: &Bots) -> Result<Passed, Re
                 name,
             })
         }
-        // How a thread of a bot stands, without what is written in it.
+        // How a thread of a bot stands. With its messages, for what goes along to the bot's next folder: the
+        // call below gives those too.
         READ => {
             let asked: ReadThread = read(READ, payload)?;
             let fields: Vec<_> = asked.fields.iter().map(String::as_str).collect();
             match fields[..] {
-                [] | ["runs", "providerSessions"] => once(READ, &asked, First::Nothing),
+                [] | ["runs", "providerSessions"] | ["runs", "messages"] => {
+                    once(READ, &asked, First::Nothing)
+                }
                 _ => Err(Refused::Shape(READ)),
             }
         }
@@ -312,6 +322,9 @@ enum Command {
         thread_id: Ours,
         provider_session_id: String,
     },
+    /// Puts away a thread that the bot left with its folder. The owner can take it out again.
+    #[serde(rename = "thread.archive")]
+    PutAway { command_id: Ours, thread_id: Ours },
     /// The owner's answer to what the bot asked. None lets a tool run for the rest of the session.
     #[serde(rename = "runtime-request.respond")]
     Answer {
@@ -370,6 +383,10 @@ impl Command {
                 ..
             } => Ok(First::SessionIsOf {
                 session: provider_session_id.clone(),
+                thread: thread_id.0.clone(),
+            }),
+            // On whatever instance it is: the owner may have picked one of their own there.
+            Self::PutAway { thread_id, .. } => Ok(First::IsOver {
                 thread: thread_id.0.clone(),
             }),
             Self::Answer {

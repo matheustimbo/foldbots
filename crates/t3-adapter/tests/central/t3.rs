@@ -77,6 +77,8 @@ pub struct State {
     /// The command that was held before it took effect.
     held: Option<Value>,
     at: u64,
+    /// The last moment it wrote.
+    last: u64,
 }
 
 /// The next command of this type is never answered.
@@ -172,14 +174,28 @@ fn ended(run: &Value) -> bool {
     over.iter().any(|status| run["status"] == *status)
 }
 
-/// The `n`th moment since the beginning.
-fn moment(n: u64) -> Value {
+/// A moment, in milliseconds since 1970, as the real one writes it.
+fn moment(ms: u64) -> Value {
+    let at = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000);
+    let at = at.expect("a time");
     json!(format!(
-        "2026-12-22T00:{:02}:{:02}.{:03}Z",
-        n / 60_000,
-        n / 1000 % 60,
-        n % 1000
+        "{}T{:02}:{:02}:{:02}.{:03}Z",
+        at.date(),
+        at.hour(),
+        at.minute(),
+        at.second(),
+        at.millisecond()
     ))
+}
+
+impl State {
+    /// The time now, later than each one before.
+    fn now(&mut self) -> Value {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let ms = u64::try_from(since.expect("after 1970").as_millis()).expect("this age");
+        self.last = ms.max(self.last + 1);
+        moment(self.last)
+    }
 }
 
 impl T3 {
@@ -466,10 +482,10 @@ impl Shared {
 
     /// Changes the thread itself, which every one that follows it hears.
     fn set(&self, state: &mut State, thread: &str, change: impl FnOnce(&mut Value)) {
-        let at = state.at + 1;
+        let now = state.now();
         let held = state.threads.get_mut(thread).expect("a thread");
         change(&mut held.about);
-        held.about["updatedAt"] = moment(at);
+        held.about["updatedAt"] = now;
         let about = held.about.clone();
         self.publish(state, thread, "thread.metadata-updated", about);
     }
@@ -488,7 +504,7 @@ impl Shared {
     /// when the turn ended is written on it, and the thread moves to the selection of one that waits
     /// no longer.
     fn tell(&self, state: &mut State, thread: &str, kind: &str, mut record: Value) {
-        let now = moment(state.at);
+        let now = state.now();
         let held = state.threads.get_mut(thread).expect("a thread");
         let records = match kind {
             "run.updated" => &mut held.runs,
@@ -592,6 +608,7 @@ impl Shared {
                         let sessions = own.chain(asking.map(|id| session(id, "stopped")));
                         Ok(json!({
                             "thread": thread.about, "runs": thread.runs,
+                            "messages": thread.messages,
                             "providerSessions": sessions.collect::<Vec<_>>(),
                             "runtimeRequests": thread.requests
                         }))
@@ -751,6 +768,11 @@ impl Shared {
                 let run = runs.iter().find(|run| run["id"] == command["runId"]);
                 let mut run = run.expect("a run").clone();
                 run["status"] = json!("cancelled");
+                // Its message goes too. The contract suite pins that in
+                // `a_bot_in_another_folder_knows_no_word_of_before`.
+                let held = state.threads.get_mut(&thread).expect("a thread");
+                held.messages
+                    .retain(|message| message["id"] != run["userMessageId"]);
                 self.tell(state, &thread, "run.updated", run);
             }
             "message.dispatch" => {
@@ -811,6 +833,10 @@ impl Shared {
                     self.tell(state, &thread, "run.updated", run);
                 }
                 self.begin_next(state, &thread);
+            }
+            "thread.archive" => {
+                let now = state.now();
+                self.set(state, &thread, |about| about["archivedAt"] = now);
             }
             "provider-session.detach" => {
                 let held = state.threads.get_mut(&thread).expect("a thread");

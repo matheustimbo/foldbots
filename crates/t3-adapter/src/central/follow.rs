@@ -102,7 +102,7 @@ pub(super) enum Order {
 /// Whether this program sent a message for this turn and did not see its run end. T3 Code may never have got it.
 fn is_sent(place: &Place, turn: &Turn) -> bool {
     let awaited = place.awaited();
-    let mut ids = ids::of_turn(turn, &place.bot).into_iter();
+    let mut ids = ids::of_turn(turn, &place.bot, place.generation).into_iter();
     ids.any(|id| awaited.contains(&id))
 }
 
@@ -145,7 +145,7 @@ fn with_no_thread(place: &Place, order: Order) {
         // It may be made at this moment.
         Order::Stop { turn, .. } if place.is_sending(&turn) => {}
         Order::Stop { done, turn } => {
-            place.turns().stop(&turn, &place.bot);
+            place.turns().stop(&turn, &place.bot, place.generation);
             done.send(()).ok();
         }
     }
@@ -179,6 +179,34 @@ async fn stop_all(link: &Link, place: &Place) -> Result<(), Trouble> {
     match link.thread(&client, &id).await? {
         Held::Here(_) => link.hush(&client, place, &id).await,
         Held::Deleted | Held::Never => Ok(()),
+    }
+}
+
+/// The thread of this place as it stands now, for one that nothing follows any more.
+pub(super) async fn look(link: &Link, place: &Place) -> Result<Story, Trouble> {
+    let client = link.client().await?;
+    let id = place.thread();
+    let thread_id = id.clone();
+    let mut stream = client
+        .subscribe(SubscribeSight { thread_id })
+        .await
+        .map_err(broken)?;
+    let mut story = Story::new(place.selection.instance_id.clone());
+    loop {
+        let ended = Trouble::Unreachable("the thread's stream ended");
+        let sight = stream.next().await.ok_or(ended)?.map_err(broken)?;
+        if !sight.snapshot {
+            continue;
+        }
+        let unreadable = || Trouble::Unreadable("the thread");
+        story.sees(&sight);
+        let turns = sight.turns.as_ref().ok_or_else(unreadable)?;
+        let changes = TurnWatch::new(id).apply(turns).map_err(|_| unreadable())?;
+        for change in changes {
+            story.take(change);
+        }
+        story.read();
+        return Ok(story);
     }
 }
 
@@ -682,7 +710,8 @@ impl<'a> Thread<'a> {
         if self.about.is_none() || self.story.is_blind() {
             return Ok(false);
         }
-        self.place.turns().stop(turn, &self.place.bot);
+        let place = self.place;
+        place.turns().stop(turn, &place.bot, place.generation);
         let chains = self.story.chains(&self.place.turns());
         if chains.iter().any(|chain| chain.turn == *turn) {
             return self.end_stopped_turns().await;
@@ -1030,6 +1059,7 @@ impl<'a> Thread<'a> {
             ended: ended.map(|((run, _), _)| run.clone()).collect(),
             unsettled: *self.place.unsettled.borrow(),
             loose: loose.collect(),
+            closed: None,
         })
     }
 
@@ -1041,7 +1071,9 @@ impl<'a> Thread<'a> {
                 return;
             };
             let mut names = self.place.turns();
-            open.iter().for_each(|turn| names.add(turn, bot));
+            let generation = self.place.generation;
+            open.iter()
+                .for_each(|turn| names.add(turn, bot, generation));
             self.asked = true;
         }
         let mut turns = std::mem::take(self.turns);

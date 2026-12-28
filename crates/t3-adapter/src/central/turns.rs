@@ -94,8 +94,9 @@ pub(super) struct Names {
 }
 
 impl Names {
-    pub fn add(&mut self, turn: &Turn, bot: &BotId) {
-        let sent = ids::of_turn(turn, bot).into_iter();
+    /// `generation` is the one the bot is in there.
+    pub fn add(&mut self, turn: &Turn, bot: &BotId, generation: u64) {
+        let sent = ids::of_turn(turn, bot, generation).into_iter();
         self.of.extend(sent.map(|id| (id, turn.clone())));
     }
 
@@ -104,13 +105,18 @@ impl Names {
     }
 
     /// Nothing goes on with this turn from here on, whoever begins it.
-    pub fn stop(&mut self, turn: &Turn, bot: &BotId) {
-        self.add(turn, bot);
+    pub fn stop(&mut self, turn: &Turn, bot: &BotId, generation: u64) {
+        self.add(turn, bot, generation);
         self.stopped.insert(turn.clone());
     }
 
     pub fn is_stopped(&self, turn: &Turn) -> bool {
         self.stopped.contains(turn)
+    }
+
+    /// Whether this message begins a turn that is to end.
+    pub fn is_to_end(&self, message: &MessageId) -> bool {
+        self.of(message).is_some_and(|turn| self.is_stopped(turn))
     }
 
     pub fn has_stopped(&self) -> bool {
@@ -192,6 +198,52 @@ pub(super) struct Stands<'a> {
     pub unsettled: bool,
     /// The turns that are to end and are over, while T3 Code may still go on with them by itself.
     pub loose: HashSet<RunId>,
+    /// The bot went to another folder, and nothing goes on in this thread any more.
+    pub closed: Option<Closed>,
+}
+
+impl<'a> Stands<'a> {
+    /// Of a thread that the bot left with its folder.
+    pub fn closed(story: &'a Story, closed: Closed) -> Self {
+        Self {
+            story,
+            paused: false,
+            asking: HashSet::new(),
+            goes_on_after_limit: None,
+            ended: HashSet::new(),
+            unsettled: false,
+            loose: HashSet::new(),
+            closed: Some(closed),
+        }
+    }
+}
+
+/// When the bot left a thread with its folder, or that it left the channel too.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Closed {
+    /// In milliseconds since 1970. What was stopped from then on was cut by the move.
+    Since(i64),
+    /// There is nothing to go on with where it is.
+    Left,
+}
+
+impl Closed {
+    /// How a turn is over that does not go along.
+    fn end(self, now: Now, run: &Run, stopped: bool) -> TurnEnd {
+        let how = match now {
+            Now::Over(how) | Now::Unless(how, _) => how,
+            Now::LimitHeld => TurnEnd::Limit,
+            Now::Open | Now::Held => TurnEnd::Cut,
+        };
+        match (self, how) {
+            (Self::Left, TurnEnd::Cut) => TurnEnd::Stopped,
+            (Self::Since(_), TurnEnd::Cut) if stopped => TurnEnd::Stopped,
+            (Self::Since(since), TurnEnd::Stopped) if !stopped && !run.ended_before(since) => {
+                TurnEnd::Cut
+            }
+            _ => how,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,6 +370,15 @@ impl Turns {
         over || self.unsent.contains(turn)
     }
 
+    /// Whether the end of a turn of this thread was not taken yet.
+    pub fn owes(&self, names: &std::sync::Mutex<Names>, story: &Story) -> bool {
+        let mut chains = chains(story, names).into_iter();
+        chains.any(|chain| {
+            let told = self.told.get(&chain.turn);
+            told.is_none_or(|told| told.over.is_none())
+        })
+    }
+
     /// T3 Code never had this one. It is still to come.
     pub fn is_unsent(&mut self, turn: Turn) {
         self.unsent.insert(turn);
@@ -424,7 +485,10 @@ impl Turns {
                 }
             }
             let stopped = lock(names).is_stopped(&turn);
-            let now = stands.judge(run, stopped, told.prepared);
+            let mut now = stands.judge(run, stopped, told.prepared);
+            if let Some(closed) = stands.closed {
+                now = Now::Over(closed.end(now, run, stopped));
+            }
             let how = match now {
                 Now::Open => {
                     told.held = false;
@@ -560,7 +624,7 @@ mod tests {
                 owes: false,
                 loose: None,
             };
-            lab.names.lock().expect("a lock").add(&turn(1), &bot());
+            lab.names.lock().expect("a lock").add(&turn(1), &bot(), 1);
             lab
         }
 
@@ -578,7 +642,7 @@ mod tests {
 
         /// The run of the first turn, or another with these fields.
         fn run(&mut self, id: &str, status: &str, more: Value) {
-            let message = ids::message(&OwnerMessage("m".into()));
+            let message = ids::message(&OwnerMessage("m".into()), 1);
             let mut run = json!({
                 "id": id, "threadId": "t", "userMessageId": message, "status": status,
                 "providerInstanceId": "own"
@@ -615,6 +679,7 @@ mod tests {
                 ended: HashSet::new(),
                 unsettled: false,
                 loose: self.loose.iter().cloned().collect(),
+                closed: None,
             };
             let (turns, ear, names) = (&mut self.turns, &self.ear, &self.names);
             turns.begin(ear, &bot(), names, &stands).await;
@@ -817,7 +882,7 @@ mod tests {
             lab.fails("r", "provider_error");
             lab.run("r", "failed", started());
             if by_name {
-                lab.names.lock().expect("a lock").stop(&turn(1), &bot());
+                lab.names.lock().expect("a lock").stop(&turn(1), &bot(), 1);
             } else {
                 lab.paused = true;
             }
@@ -875,8 +940,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_new_try_is_told_as_its_own_and_an_unknown_turn_not_at_all() {
         let mut lab = Lab::new();
-        lab.names.lock().expect("a lock").add(&turn(2), &bot());
-        let message = ids::message(&ids::new_try(&turn(2), &bot()));
+        lab.names.lock().expect("a lock").add(&turn(2), &bot(), 1);
+        let message = ids::message(&ids::new_try(&turn(2), &bot()), 1);
         let own = json!({ "userMessageId": message, "startedAt": "1" });
         lab.run("r", "completed", own);
         lab.run(
@@ -952,7 +1017,7 @@ mod tests {
             let mut lab = Lab::new();
             lab.run("r", "running", started());
             assert_eq!(lab.heard().await, [began()]);
-            lab.names.lock().expect("a lock").stop(&turn(1), &bot());
+            lab.names.lock().expect("a lock").stop(&turn(1), &bot(), 1);
             lab.run("r", "failed", started());
             assert_eq!(lab.heard().await, []);
             lab.fails("r", class);

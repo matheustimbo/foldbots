@@ -592,6 +592,17 @@ too, but T3 Code then answers that one first, so the connector sends `queue.resu
 message that waited in the central service. T3 Code takes both commands where there is nothing to stop or
 to let go on. It refuses `queue.resume` in a thread that is archived.
 
+**A bot that goes to another folder begins again in new threads.**
+(`a_bot_in_another_folder_knows_no_word_of_before`) The connector stops the old thread, sends the messages to
+the new one that wait there or whose turn did not end well since the move was asked, takes back what waits,
+and puts the old thread in the archive with `thread.archive`. The order matters: `queued-run.cancel` leaves the
+turn as `cancelled`, and **its message is in the thread no more**. The `completedAt` of a turn tells what the
+move cut from what was over before.
+The node's gate lets `thread.archive` through only for a thread in which nothing goes on or waits
+(`only_a_thread_that_is_over_goes_to_the_archive`), and on whatever instance it is: the owner may have picked one
+of their own there. The bot's instance has one id in all of its folders, so the gate's check of it holds for the
+threads of each.
+
 **A turn that fails because its instance went holds what waits behind it, with no `thread.stop`.**
 (`what_waited_is_answered_after_a_removal_that_came_to_nothing`) The node service stops a bot and takes
 its instance away. The turn under way ends as `failed`, and up to two seconds later every message behind

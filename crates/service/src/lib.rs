@@ -96,8 +96,10 @@
 //! - **Nothing of the owner's is deleted.** The service writes only in `run/<bot>` and in the home of
 //!   the `app` section, and makes in the owner's home the new folder a bot from the app asks for. Of
 //!   such a bot that is taken back or forgotten it removes the launcher's folder and the state it made
-//!   there, whatever the bot left in them. The folder the bot worked in stays, but for one the node
-//!   made for a bot whose making is taken back: that goes if it is empty. In `run/<bot>` it replaces or removes only its own names
+//!   there, whatever the bot left in them, but for its own git history, which stays in `old` for 30 days
+//!   (see [`records`]). So it does with what a bot had in the folder it left for another. The folder
+//!   the bot worked in stays, but for one the node made for a bot whose making, or whose move there,
+//!   is taken back: that goes if it is empty. In `run/<bot>` it replaces or removes only its own names
 //!   (`launch.json`, `provider` and their `.new`), each only when it is a regular file of this
 //!   user's with one name. In a bot's `private/refused` it removes each refusal the launcher left
 //!   once it told it. A bot whose folder holds anything else is refused, and that entry stays.

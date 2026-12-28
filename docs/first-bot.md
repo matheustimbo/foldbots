@@ -306,6 +306,7 @@ If the plus button offers no bot, `scripts/first-bot.sh status` says why, below 
 Open the conversation of the bot you made and press the pencil at its top, `Editar Nuno`.
 
 - **Its name, what it does, its face and `Como trabalha`**: change them and press `Salvar`. What has a lock waits until the bot is done or paused.
+- **Its folder**: the bot starts over in the one you choose. It remembers nothing that was said before, in its conversation or in a channel. You can still read all of it, and the old folder stays with every file in it. What the bot committed and did not take to the folder is no longer there for it. `foldbots-node` keeps it for 30 days in `old`, beside its own files.
 - **`Pausar`** stops it at once, in the middle of a task too. What it already did stays in the folder, and what you write meanwhile waits. **`Retomar`** brings it back, and it answers what waited. If you wrote its folder in the list below meanwhile, and typed `stop` and `start`, it does not come back.
 - **`Remover`** takes it out of the app for good, with its memory. It asks you to confirm with a second press. The conversation stays, to be read only. **The folder stays with every file in it**, and from then on it is a folder like any other of yours: another bot can be put in it. To keep bots out of it, write it in the list below.
 - The first bot, which `setup` made, has no pencil. It can be paused, from the menu of its line in the list of conversations, and not changed or removed here.

@@ -1407,7 +1407,7 @@ async fn each_step_twice_is_once_and_a_step_out_of_turn_changes_nothing() {
         folder,
         ..Change::default()
     };
-    assert_eq!(node.change("c", 1, moved).await, Err(No::NoNewFolder));
+    assert_eq!(node.change("c", 1, moved).await, Err(No::Exists));
 
     std::fs::write(app.places("c").join("g1/state/memory"), "kept").unwrap();
     for _ in 0..2 {
@@ -1807,7 +1807,7 @@ async fn what_a_bot_left_in_its_places_does_not_keep_them() {
 const KILL: &str = "FOLDBOTS_APP_KILL";
 
 /// A step under test: what comes before it, and it.
-const STEPS: [&str; 9] = [
+const STEPS: [&str; 13] = [
     "make",
     "take_back make",
     // The same, with a folder the node makes.
@@ -1818,6 +1818,10 @@ const STEPS: [&str; 9] = [
     "take_back change",
     "stop",
     "forget",
+    "move",
+    "take_back move",
+    "keep move",
+    "sweep",
 ];
 
 async fn step(app: &App, node: &mut Node<LabEngine>, step: &str) -> Result<(), No> {
@@ -1831,6 +1835,27 @@ async fn step(app: &App, node: &mut Node<LabEngine>, step: &str) -> Result<(), N
         "make fresh" => node.make(app.ask_fresh("c", "Tan Ação")).await.map(|_| ()),
         "keep" => node.keep("c", 1).await,
         "change" => node.change("c", 1, change).await.map(|_| ()),
+        "remember" => {
+            let git = app.places("c").join("g1/private/git");
+            std::fs::create_dir_all(&git).unwrap();
+            std::fs::write(git.join("HEAD"), "its commits").unwrap();
+            Ok(())
+        }
+        "move" => {
+            let to = Change {
+                folder: Some(app.ask_fresh("c", "Novo").folder),
+                publishes: None,
+            };
+            node.change("c", 2, to).await.map(|_| ())
+        }
+        "keep move" => node.keep("c", 2).await,
+        "sweep" => {
+            while app.places("c").join("g1").exists() {
+                node.go_on().await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Ok(())
+        }
         "stop" => node.stop("c", 1).await,
         "forget" => node.forget("c", 1).await,
         _ => node.take_back("c", 1).await,
@@ -1844,6 +1869,9 @@ fn before(step: &str) -> &'static [&'static str] {
         "keep" | "take_back make" => &["make"],
         "change" | "stop" => &["make", "keep"],
         "take_back change" => &["make", "keep", "change"],
+        "move" => &["make", "keep", "remember"],
+        "take_back move" | "keep move" => &["make", "keep", "remember", "move"],
+        "sweep" => &["make", "keep", "remember", "move", "keep move"],
         _ => &["make", "keep", "stop"],
     }
 }
@@ -1944,6 +1972,10 @@ fn a_kill_at_any_point_leaves_nothing_nobody_knows() {
         ("take_back change", 2),
         ("stop", 5),
         ("forget", 6),
+        ("move", 14),
+        ("take_back move", 10),
+        ("keep move", 2),
+        ("sweep", 2),
     ];
     for ((name, points), (_, least)) in points.iter().zip(least) {
         assert!(*points >= least, "{name}: {points} kill points");
@@ -2019,6 +2051,23 @@ async fn undone(app: &App, node: &mut Node<LabEngine>, engine: &LabEngine, name:
             assert_eq!(app.read("c")["now"]["publishes"], "asksAlways", "{at}");
             node.take_back("c", 1).await.unwrap();
             assert_eq!(app.read("c")["now"]["publishes"], "asksToSend", "{at}");
+        }
+        "move" | "take_back move" => {
+            node.take_back("c", 1).await.unwrap();
+            assert_eq!(app.read("c")["now"]["generation"], 1, "{at}");
+            assert_eq!(state(node, "c"), State::Kept, "{at}");
+            assert!(answers_with_nothing(app, "c").await, "{at}");
+            assert!(!app.lab.root.join("FoldBots/novo").exists(), "{at}");
+            assert!(app.places("c").join("g1/private/git/HEAD").exists(), "{at}");
+        }
+        "keep move" | "sweep" => {
+            assert_eq!(app.read("c")["now"]["generation"], 2, "{at}");
+            assert_eq!(state(node, "c"), State::Kept, "{at}");
+            step(app, node, "sweep").await.unwrap();
+            let kept = app.lab.root.join("fb/old");
+            let kept: Vec<_> = std::fs::read_dir(kept).unwrap().flatten().collect();
+            assert_eq!(kept.len(), 1, "{at}: {kept:?}");
+            assert!(kept[0].path().join("git/HEAD").exists(), "{at}");
         }
         "take_back change" => {
             assert_eq!(app.read("c")["now"]["publishes"], "asksToSend", "{at}");

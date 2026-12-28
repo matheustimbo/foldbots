@@ -105,6 +105,10 @@ fn what_is_on_the_list_goes_on_as_it_was_asked() {
             READ,
             json!({ "threadId": "foldbots-t", "fields": ["runs", "providerSessions"] }),
         ),
+        (
+            READ,
+            json!({ "threadId": "foldbots-t", "fields": ["runs", "messages"] }),
+        ),
         (PROJECT, project()),
     ];
     for (tag, payload) in commands.chain(calls) {
@@ -149,6 +153,9 @@ fn what_t3_code_must_say_first_is_asked() {
         session: "s".into(),
         thread: "foldbots-t".into(),
     };
+    let over = First::IsOver {
+        thread: "foldbots-t".into(),
+    };
     let mode = |mode: &str| command("thread.runtime-mode.set", json!({ "runtimeMode": mode }));
     let answer = |over: Value| command(RESPOND, with(json!({ "requestId": "q" }), over));
     let of = |of: Of| First::IsABots {
@@ -166,6 +173,7 @@ fn what_t3_code_must_say_first_is_asked() {
     for (payload, first) in [
         (thread(), of_lia),
         (detach, of_the_thread),
+        (command("thread.archive", json!({})), over),
         (mode("full-access"), of(Of::Next)),
         (mode("approval-required"), of(Of::Next)),
         (command("queue.resume", json!({})), of(Of::Next)),
@@ -222,6 +230,10 @@ fn what_is_not_on_the_list_is_refused() {
         (READ, read(json!({ "threadId": "Foldbots-t" }))),
         (READ, read(json!({ "threadId": ["foldbots-t"] }))),
         (READ, read(json!({ "fields": ["messages"] }))),
+        (
+            READ,
+            read(json!({ "fields": ["runs", "messages", "runtimeRequests"] })),
+        ),
         (READ, json!({ "threadId": "foldbots-t" })),
         (FOLLOW, json!({ "threadId": "4f1c2a9e" })),
         (
@@ -318,7 +330,12 @@ fn what_is_not_on_the_list_is_refused() {
         ),
         // Commands that the connector has no use for.
         (COMMAND, command("thread.delete", json!({}))),
-        (COMMAND, command("thread.archive", json!({}))),
+        (COMMAND, command("thread.unarchive", json!({}))),
+        (COMMAND, command("thread.archive", json!({ "reason": "x" }))),
+        (
+            COMMAND,
+            command("thread.archive", json!({ "threadId": "4f1c2a9e" })),
+        ),
         (COMMAND, command("thread.settle", json!({}))),
         (COMMAND, command("thread.fork", json!({}))),
         (

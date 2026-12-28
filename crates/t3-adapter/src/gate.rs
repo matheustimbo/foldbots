@@ -50,6 +50,7 @@ use crate::model::{EnvironmentDescriptor, ListedProject};
 use crate::rpc::{GetSettings, GetThreadWork, Rpc};
 use crate::secret::SessionToken;
 use crate::transport::{CallError, Transport};
+use crate::turn::ThreadWork;
 use crate::{Endpoint, T3Client, T3Error};
 use broker::Slot;
 use list::{First, Passed, Refused};
@@ -434,11 +435,13 @@ impl Call {
                 let is_so = all.any(|p| p.id.as_str() == project && p.workspace_root == folder);
                 (is_so, Refused::Place)
             }
+            First::IsOver { thread } => {
+                let work = self.work(thread).await?;
+                let is_over = work.runs.iter().all(|run| run.status.ended());
+                (is_over, Refused::AtWork)
+            }
             First::SessionIsOf { session, thread } => {
-                let work = self
-                    .client
-                    .call(GetThreadWork::new(ThreadId::new(thread)))
-                    .await?;
+                let work = self.work(thread).await?;
                 let mut open = work.provider_sessions.iter();
                 let is_so = open.any(|open| open.id.as_str() == session);
                 (is_so, Refused::Place)
@@ -460,6 +463,11 @@ impl Call {
             true => Ok(()),
             false => Err(Not::Passed(else_)),
         }
+    }
+
+    async fn work(&self, thread: String) -> Result<ThreadWork> {
+        let asked = GetThreadWork::new(ThreadId::new(thread));
+        self.client.call(asked).await
     }
 
     async fn projects(&self) -> Result<Vec<ListedProject>> {

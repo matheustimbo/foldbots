@@ -194,6 +194,30 @@ async fn hostile_frames_are_refused_and_reach_nothing() {
         .expect("its own ends");
 }
 
+/// A thread goes to the archive once nothing goes on in it: what a bot does is not put out of its owner's sight.
+#[tokio::test]
+async fn only_a_thread_that_is_over_goes_to_the_archive() {
+    let lab = Lab::new().await;
+    lab.t3.state().projects = vec![
+        json!({ "id": "of-lia", "title": "y", "workspaceRoot": lab.at("lia-project"), "deletedAt": null }),
+    ];
+    let mut raw = Raw::open(&lab).await;
+    let archive = "thread.archive";
+    let made = raw.commands("thread.create", thread("of-lia", "lia")).await;
+    made.expect("a thread");
+    let sent = raw.commands("message.dispatch", message("oi")).await;
+    sent.expect("a message");
+    for status in ["queued", "running", "something new"] {
+        lab.t3.run(1, status);
+        assert_eq!(raw.commands(archive, json!({})).await, refused());
+    }
+    assert!(lab.t3.done(archive).is_empty());
+    lab.t3.run(1, "completed");
+    let put = raw.commands(archive, json!({})).await;
+    put.expect("one that is over");
+    assert_eq!(lab.t3.done(archive).len(), 1);
+}
+
 /// Of what T3 Code has, the gate tells the bots' own: no provider, no title and no project of the owner's.
 #[tokio::test]
 async fn nothing_of_the_owners_own_is_told() {
