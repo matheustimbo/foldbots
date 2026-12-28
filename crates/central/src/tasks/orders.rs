@@ -424,8 +424,8 @@ impl Play<'_, '_> {
                         return Err("the bot is stopped at its work".into());
                     }
                     for run in self.runs.iter_mut().filter(|run| run.turn == turn) {
-                        // It goes on no more.
-                        run.over = run.over.map(|_| Over::Ended(TurnEnd::Stopped));
+                        // It ends there, or goes on no more.
+                        run.over = Some(Over::Ended(TurnEnd::Stopped));
                     }
                 }
                 Body::GoOn(go_on) => {
