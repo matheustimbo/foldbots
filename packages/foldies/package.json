@@ -13,11 +13,12 @@
   "scripts": {
     "data": "node tools/data.mjs",
     "fixtures": "node tools/fixtures.mjs",
+    "icon": "node tools/icon.mjs",
     "gallery": "vite",
     "build:gallery": "vite build",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",
-    "check": "node tools/data.mjs --check && node tools/fixtures.mjs --check && tsc -p tsconfig.json && vitest run && vite build && node check/weigh.mjs"
+    "check": "node tools/data.mjs --check && node tools/fixtures.mjs --check && node tools/icon.mjs --check && tsc -p tsconfig.json && vitest run && vite build && node check/weigh.mjs"
   },
   "peerDependencies": {
     "react": "^19.0.0"
