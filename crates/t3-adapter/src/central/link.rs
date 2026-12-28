@@ -907,6 +907,13 @@ impl Link {
         }
     }
 
+    /// Whether a turn is under way in the thread, as T3 Code has it now.
+    pub async fn is_at_work(&self, client: &T3Client, id: &ThreadId) -> Result<bool, Trouble> {
+        let now = self.work(client, id).await?;
+        let mut runs = now.iter().flat_map(|now| &now.runs);
+        Ok(runs.any(|run| !run.status.ended() && run.status != RunStatus::Queued))
+    }
+
     /// Whether T3 Code has a message that begins this turn, in this thread.
     pub async fn has(
         &self,

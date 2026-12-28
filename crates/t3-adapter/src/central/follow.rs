@@ -1013,6 +1013,11 @@ impl<'a> Thread<'a> {
             Err(Trouble::Busy(_)) => {
                 let wait = next_wait(self.put_back_at.map(|(_, wait)| wait));
                 self.put_back_at = Some((now + wait, wait));
+                // T3 Code tells of a turn only after the change it began with, so it can be in the way before
+                // this program knows of it. It is waited for in silence, as every turn is.
+                if link.is_at_work(client, self.id).await? {
+                    return Ok(());
+                }
                 place.away.once(place.line(if !own(about) {
                     "its thread in T3 Code is on another provider instance than its own, and T3 \
                      Code does not let this program put it back now. What T3 Code begins there by \

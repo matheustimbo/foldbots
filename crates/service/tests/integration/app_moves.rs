@@ -57,13 +57,15 @@ fn old(app: &App) -> PathBuf {
     app.lab.root.join(app.own).join("old")
 }
 
-/// The rounds of the node until nothing of generation `g` of `c` is among its places.
+/// The rounds of the node until nothing of generation `g` of `c` is among its places, and its record names it no
+/// more. The removal goes on for a moment after the places are gone, so a round can come before its end.
 async fn until_shed(app: &App, node: &mut Node<LabEngine>, g: u32) {
     for _ in 0..500 {
         node.go_on().await;
-        if !app.places("c").join(format!("g{g}")).exists() {
-            // The round that takes in how it ended.
-            node.go_on().await;
+        let record = app.read("c");
+        let mut left = record["left"].as_array().into_iter().flatten();
+        let is_left = left.any(|left| left["generation"] == g);
+        if !is_left && !app.places("c").join(format!("g{g}")).exists() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;

@@ -794,6 +794,12 @@ T3 Code gives a thread's text to an instance that no command of the connector na
 T3 Code refuses `thread.runtime-mode.set`, and a `thread.model-selection.set` to another instance,
 while a turn runs and while the session has a command or an agent in the background. Once that is
 over it takes both. (`a_message_waits_out_a_mode_that_cannot_be_set`)
+Such a refusal can be for a turn that T3 Code did not tell the connector of yet, as when it told of the new mode or
+instance first. The connector then asks T3 Code how the turns stand, and says nothing of the refusal when one runs,
+whether the mode or the instance could not be set. That order is proven with the stand-in alone
+(`a_turn_that_is_not_told_yet_is_waited_for_in_silence`). On the real 0.1.17 it was not seen by itself: the line came
+where it is the likely reason, in 5 of 16 runs of `a_message_waits_out_a_mode_that_cannot_be_set` over the node's gate
+and in none of 16 without it, and with this cure in none of 16 over the gate.
 
 T3 Code reads a message as a command when `/compact`, `/logout` or `/goal` begins it. `/logout` signs
 the provider out, and needs a right that the connector does not have. Any other `/word` goes to the

@@ -533,6 +533,50 @@ async fn a_message_waits_out_what_does_not_let_the_mode_be_set() {
     }
 }
 
+/// T3 Code tells of a new mode and of the turn that begins in it one after the other. In between the mode cannot be
+/// set for a turn that this program does not know of yet. That passes by itself, so the owner is told nothing, and
+/// least of all to stop that turn. What runs in the background they are told of, once.
+#[tokio::test]
+async fn a_turn_that_is_not_told_yet_is_waited_for_in_silence() {
+    let lab = Lab::new().await;
+    let (server, _owner) = lab.at_work().await;
+    lab.t3.run(1, "completed");
+    let thread = lab.t3.thread();
+    let change = |change: &dyn Fn(&mut t3::Thread)| {
+        change(lab.t3.state().threads.get_mut(&thread).expect("it"));
+    };
+    let mode = "thread.runtime-mode.set";
+    let line = "T3 Code does not let the mode of its thread be set now";
+    // It runs, and T3 Code said nothing of it.
+    change(&|held| {
+        let mut run = held.runs[0].clone();
+        run["id"] = json!("run-2");
+        run["userMessageId"] = json!("another");
+        run["status"] = json!("running");
+        run["completedAt"] = Value::Null;
+        held.runs.push(run);
+    });
+    lab.t3.set("runtimeMode", json!("approval-required"));
+    lab.t3
+        .until(|state| state.refused.iter().any(|c| c["type"] == mode))
+        .await;
+    // Time to tell.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    lab.t3.run(2, "running");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.said().matches(line).count(), 0, "{}", server.said());
+
+    change(&|held| held.background = true);
+    lab.t3.run(2, "completed");
+    server.says(line).await;
+    change(&|held| held.background = false);
+    lab.t3
+        .until(|state| state.threads[&thread].about["runtimeMode"] == "full-access")
+        .await;
+    let said = clean(server.stop().await);
+    assert_eq!(said.matches(line).count(), 1, "{said}");
+}
+
 /// T3 Code took the command, and the thread is not so. The connector looks, and does not believe.
 #[tokio::test]
 async fn what_the_thread_does_not_keep_is_set_again_and_nothing_goes_before() {
