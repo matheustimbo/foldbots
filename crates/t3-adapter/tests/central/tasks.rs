@@ -172,9 +172,8 @@ async fn what_waits_behind_the_limit_goes_on_once_t3_code_went_on() {
     clean(server.stop().await);
 }
 
-/// The owner pauses a bot at the usage limit and resumes it. What waited there and what they write next is answered.
-#[tokio::test]
-async fn a_bot_resumed_at_the_limit_gets_what_the_owner_writes() {
+/// A bot met the usage limit in its task's turn, and "two" waits behind that.
+async fn at_the_limit() -> With {
     let mut with = With::pipa().await;
     with.owner.write("lia", "one").await;
     with.t3().until_asked(1).await;
@@ -186,12 +185,45 @@ async fn a_bot_resumed_at_the_limit_gets_what_the_owner_writes() {
     with.t3().until_asked(2).await;
     meets_the_limit(with.t3(), 1);
     with.owner.until_it("lia", BotActivity::Error).await;
+    with
+}
+
+/// The owner pauses the bot, resumes it and writes. T3 Code refuses the resume, and lets "two" go on with what comes.
+async fn is_resumed(with: &mut With) {
     with.asks(pause("lia")).await;
     with.until_still().await;
     with.asks(resume("lia")).await;
     with.owner.write("lia", "three").await;
+}
+
+/// The owner pauses a bot at the usage limit and resumes it. What waited there and what they write next is answered.
+/// It takes a minute until the task is said to wait for the limit: T3 Code has that long to go on by itself.
+#[tokio::test]
+async fn a_bot_resumed_at_the_limit_gets_what_the_owner_writes() {
+    let mut with = at_the_limit().await;
+    let reason = SuspendReason::RateLimited;
+    let limited = TaskState::Suspended(Suspension { reason });
+    with.owner.until_stands("lia", limited).await;
+    is_resumed(&mut with).await;
     let asked = with.t3().until_asked(3).await;
     assert_eq!(asked, ["one", "two", "three"]);
+    assert!(!is_held(with.t3(), 2));
+    assert_eq!(with.t3().refused("queue.resume"), 1);
+    with.end().await;
+}
+
+/// The same within that minute. The pause then cut the work, so the resume tries it once more, beside what the owner
+/// writes: either may come first.
+#[tokio::test]
+async fn a_bot_paused_just_as_it_met_the_limit_gets_what_the_owner_writes_and_its_work() {
+    let mut with = at_the_limit().await;
+    is_resumed(&mut with).await;
+    let mut asked = with.t3().until_asked(4).await;
+    assert_eq!(asked[..2], ["one", "two"]);
+    let tries = asked.split_off(2);
+    let (words, tries): (Vec<_>, Vec<_>) = tries.into_iter().partition(|text| text == "three");
+    assert_eq!((words.len(), tries.len()), (1, 1), "{tries:?}");
+    assert!(tries[0].starts_with("You were stopped in the middle"));
     assert!(!is_held(with.t3(), 2));
     assert_eq!(with.t3().refused("queue.resume"), 1);
     with.end().await;
