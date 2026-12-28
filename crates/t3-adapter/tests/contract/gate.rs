@@ -263,6 +263,13 @@ async fn what_is_left_in_a_thread_goes_with_it_to_the_owners_own_instance() {
     .await;
 }
 
+/// The thread is made with the first message.
+async fn begins(owner: &mut Owner) {
+    owner.write(BOT, "hello").await;
+    owner.until_reads_just(BOT, &[Said::whole("ok")]).await;
+    owner.until_it(BOT, BotActivity::Done).await;
+}
+
 fn to_the_bot(talk: &Talk, n: &str, text: &str) -> Value {
     json!({
         "messageId": format!("foldbots-m{n}"), "text": text, "attachments": [], "createdBy": "user",
@@ -307,6 +314,7 @@ async fn a_message_lets_nothing_go_that_waits_for_the_owners_own_instance() {
     each_binary(|bin| async move {
         let (mut talk, server, mut owner) = Talk::start(&bin).await;
         let thread = talk.thread(&mut owner).await;
+        begins(&mut owner).await;
         talk.clean(server.kill().await);
         bot_plays(&talk, "busy", &[on_cue("never"), ends(None)]);
         let send = "message.dispatch";
@@ -314,7 +322,7 @@ async fn a_message_lets_nothing_go_that_waits_for_the_owners_own_instance() {
         commands(&talk, &thread, send, busy)
             .await
             .expect("to the bot");
-        talk.until_run(&thread, 0, "running").await;
+        talk.until_run(&thread, 1, "running").await;
         the_owner_picks_their_own(&mut talk, &thread, "own", &[ends(None)]).await;
         commands(&talk, &thread, "thread.stop", json!({}))
             .await
@@ -346,7 +354,7 @@ async fn a_message_lets_nothing_go_that_waits_for_the_owners_own_instance() {
         commands(&talk, &thread, send, to_the_bot(&talk, "3", "hi"))
             .await
             .expect("to the bot");
-        talk.until_run(&thread, 2, "completed").await;
+        talk.until_run(&thread, 3, "completed").await;
         assert!(!talk.outside_heard().contains("lab-play:own"));
         talk.ends().await;
     })
@@ -364,6 +372,7 @@ async fn an_answer_never_waits_for_the_owners_own_instance() {
         for owners_waits in [true, false] {
             let (mut talk, server, mut owner) = Talk::start(&bin).await;
             let thread = talk.thread(&mut owner).await;
+            begins(&mut owner).await;
             talk.clean(server.kill().await);
             let ask = one_tool("q", "AskUserQuestion", &questions(), json!({}));
             bot_plays(&talk, "ask", &ask);
