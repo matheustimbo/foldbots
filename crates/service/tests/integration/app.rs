@@ -1001,6 +1001,7 @@ async fn only_a_bot_that_may_have_run_stops_the_start() {
     for (state, generation, there, stops) in [
         (json!("held"), 1, nothing, false),
         (json!("held"), 1, git, true),
+        (json!("held"), 1, "the mark of one with no wall", true),
         (json!("held"), 7, nothing, false),
         (json!("held"), 7, git, true),
         (json!("held"), 1, link, true),
@@ -1029,6 +1030,9 @@ async fn only_a_bot_that_may_have_run_stops_the_start() {
         let at = launch::settings::Private::at(&own.join("private")).git();
         match there {
             "git" => private(&at),
+            "the mark of one with no wall" => {
+                std::fs::write(own.join("private/ran"), "").unwrap();
+            }
             "a broken link" => std::os::unix::fs::symlink("nowhere", &at).unwrap(),
             _ => {}
         }

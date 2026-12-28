@@ -27,6 +27,9 @@
 //!   owner's home, where those bots' folders are ([`crate::folders`]). Its `launch.protect` always
 //!   has [`PROTECTED`].
 //!
+//! With no wall ([`Wall::None`]) those bots have none either: the mould has nothing of the jail's, `HOME`
+//! is the owner's own, and nothing is protected.
+//!
 //! A fault in the section refuses the whole file, as any other of the owner's does. A fault in what
 //! the mould names (a tool, the login) refuses each bot made from it, alone. So does a fault in a
 //! record its bot. Two things together stop the node: a path of the owner's, the mould's too, and a
@@ -117,6 +120,8 @@ pub struct App {
     /// The owner's folders no look for links goes into, as the file names them.
     not_searched: Vec<PathBuf>,
     mould: Mould,
+    /// The node's.
+    wall: Wall,
 }
 
 /// A bot from the app whose places are apart from every other bot's. They stay its own while its
@@ -171,7 +176,7 @@ impl Mould {
     }
 
     /// The entry of `bots` that `id` would have, working in `folder`, its own places in `own`.
-    fn entry(&self, id: &str, folder: &Path, own: &Path) -> BotFile {
+    fn entry(&self, id: &str, folder: &Path, own: &Path, wall: Wall) -> BotFile {
         let mut launch = self.launch.clone();
         for (name, path) in [
             ("project", folder.to_owned()),
@@ -180,12 +185,12 @@ impl Mould {
         ] {
             launch.insert(name.into(), path.to_string_lossy().into());
         }
-        // Without one a provider takes the owner's own home, where the jail lets it write nothing.
+        // Behind a wall, without one a provider takes the owner's own home, where the jail lets it write nothing.
         // An `env` that is no list is left for `owner_variables` to refuse.
         let env = launch
             .entry("env")
             .or_insert_with(|| Value::Array(Vec::new()));
-        if let Value::Array(env) = env {
+        if let (Value::Array(env), Wall::Jail) = (env, wall) {
             env.push(json!(["HOME", own.join("state").to_string_lossy()]));
         }
         BotFile {
@@ -201,18 +206,20 @@ impl Mould {
 
 impl App {
     /// The section `file`, against `owner`'s places.
-    pub(super) fn check(file: AppFile, owner: &Owner) -> Result<App, ConfigError> {
+    pub(super) fn check(file: AppFile, owner: &Owner, wall: Wall) -> Result<App, ConfigError> {
         let fail = |what: String| ConfigError(format!("the app section: {what}"));
         let (home, mut mould) = (file.home, file.bot);
-        let protect = mould
-            .launch
-            .entry("protect")
-            .or_insert_with(|| Value::Array(Vec::new()));
-        // One that is no list is left for the launcher's settings to refuse.
-        if let Value::Array(protect) = protect {
-            let missing = PROTECTED.map(Value::from);
-            let missing = missing.into_iter().filter(|path| !protect.contains(path));
-            protect.extend(missing.collect::<Vec<_>>());
+        if wall == Wall::Jail {
+            let protect = mould
+                .launch
+                .entry("protect")
+                .or_insert_with(|| Value::Array(Vec::new()));
+            // One that is no list is left for the launcher's settings to refuse.
+            if let Value::Array(protect) = protect {
+                let missing = PROTECTED.map(Value::from);
+                let missing = missing.into_iter().filter(|path| !protect.contains(path));
+                protect.extend(missing.collect::<Vec<_>>());
+            }
         }
         let named = MADE_FOR_EACH.iter().chain(&SERVICE_OWNED);
         if let Some(field) = named
@@ -232,8 +239,8 @@ impl App {
             let what = "bot.launch.env names HOME, which the node makes for each bot";
             return Err(fail(what.into()));
         }
-        let entry = mould.entry("bot", Path::new("/project"), Path::new("/own"));
-        let read = settings(&entry).map_err(|why| fail(format!("bot: {why}")))?;
+        let entry = mould.entry("bot", Path::new("/project"), Path::new("/own"), wall);
+        let read = settings(&entry, wall).map_err(|why| fail(format!("bot: {why}")))?;
         for (word, model) in [
             ("strongest", &file.models.strongest),
             ("fastest", &file.models.fastest),
@@ -285,6 +292,7 @@ impl App {
             never: file.never,
             not_searched,
             mould,
+            wall,
         };
         let longest = app
             .own(&"x".repeat(MAX_BOT_ID), MAX_GENERATION)
@@ -308,7 +316,9 @@ impl App {
     /// Whether the bots of this section may have the owner's Claude login: by the same words that
     /// count in [`Config::asks_for_login`].
     pub fn on_login(&self) -> bool {
-        self.mould.model_credential.is_some() || self.mould.claude_config_dir.is_some()
+        let mould = &self.mould;
+        self.wall == Wall::Jail
+            && (mould.model_credential.is_some() || mould.claude_config_dir.is_some())
     }
 
     /// The owner's paths the mould names, each by its field and where it leads. They pass or not with
@@ -320,6 +330,12 @@ impl App {
             Some((field, PathBuf::from(path.as_str()?), OwnerKind::Program))
         });
         let mould = &self.mould;
+        // Only here is it a program of the host's.
+        let provider = mould.launch.get("provider").and_then(Value::as_str);
+        let provider = provider.filter(|_| self.wall == Wall::None).map(|path| {
+            let field = "app.bot.launch.provider".to_owned();
+            (field, PathBuf::from(path), OwnerKind::Program)
+        });
         let logins = login_folders_of(mould.claude_config_dir.as_ref(), mould.home());
         let login = logins.first().filter(|_| self.on_login()).map(|folder| {
             let field = "the Claude Code login of app.bot".to_owned();
@@ -333,6 +349,7 @@ impl App {
             )
         });
         tools
+            .chain(provider)
             .chain(login)
             .chain(home)
             .filter_map(|(field, path, kind)| Some((field, leads_to(&path).ok()?, kind)))
@@ -423,7 +440,8 @@ impl Config {
         others: &[&Claim],
     ) -> Result<Claim, String> {
         let info = mountinfo().map_err(|e| e.0)?;
-        let entry = app.mould.entry(bot, folder, &app.own(bot, generation));
+        let own = app.own(bot, generation);
+        let entry = app.mould.entry(bot, folder, &own, app.wall);
         // Nothing ever ran there, and with it as its own no other bot would have a place.
         if !apart(&info, app.home.path(), folder)? {
             return Err(format!(
@@ -578,7 +596,7 @@ impl Config {
         others: &[&Claim],
     ) -> Result<BotConfig, String> {
         let info = mountinfo().map_err(|e| e.0)?;
-        let bot = place(&info, claim.entry.clone()).map_err(|refusal| refusal.reason)?;
+        let bot = place(&info, claim.entry.clone(), self.wall).map_err(|refusal| refusal.reason)?;
         let touches = |place: &Place, what: &str, path: &Path| {
             format!(
                 "its {} {} is, holds or is inside {what} {}",

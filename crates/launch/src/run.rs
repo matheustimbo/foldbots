@@ -110,7 +110,7 @@ fn input(settings: &Settings, args: &[String], elsewhere: bool) -> Input {
 }
 
 /// Whether this process runs in `project` itself, by the folder and not by its name.
-fn runs_in(project: &Path) -> Result<bool, Error> {
+pub(crate) fn runs_in(project: &Path) -> Result<bool, Error> {
     let folder = |path: &Path| {
         std::fs::metadata(path)
             .map(|meta| (meta.dev(), meta.ino()))
@@ -215,7 +215,8 @@ fn token(settings: &Settings) -> Result<String, Error> {
 }
 
 /// Why a second session of a bot does not start.
-const SESSION_OPEN: &str = "another session of this bot is open, and it runs one at a time";
+pub(crate) const SESSION_OPEN: &str =
+    "another session of this bot is open, and it runs one at a time";
 /// Why no session of a bot starts over what a last one left.
 const STILL_MOUNTED: &str = "a last session of this bot still has its project mounted";
 
@@ -223,7 +224,7 @@ const STILL_MOUNTED: &str = "a last session of this bot still has its project mo
 const ENGINE_LEFT: &str = "the engine left while its session waited for a last one to end";
 
 /// What to tell the owner of a start that waited in vain: `why`, unless its engine left.
-fn unless_left(why: &'static str) -> &'static str {
+pub(crate) fn unless_left(why: &'static str) -> &'static str {
     if engine_left() { ENGINE_LEFT } else { why }
 }
 
@@ -232,7 +233,7 @@ const MOUNT_GOES: Duration = Duration::from_secs(2);
 
 /// Whether the engine closed its end of the standard input, whatever it wrote before: nothing is
 /// read. What is no pipe and no socket has no other end to close.
-fn engine_left() -> bool {
+pub(crate) fn engine_left() -> bool {
     let input = std::io::stdin();
     let mut input = [PollFd::new(&input, PollFlags::RDHUP)];
     let now = Timespec::default();
