@@ -11,6 +11,7 @@ use crate::commands::{accepted, rejected};
 use crate::engine::{Body, GivenStep, GoOn, RawText, Refused, Step, Turn, TurnEnd};
 use crate::limits::Timing;
 use crate::removed::Faces;
+use crate::routines;
 use crate::space::{OF_CHANNEL, Tx, fits, json, named, new_id, parse, signed};
 use client_contract::bounds::{TASK_STEPS_MAX, TASK_TITLE_MAX, TASKS_PAGE_MAX};
 use client_contract::*;
@@ -145,12 +146,13 @@ const TASK: &str =
 
 fn read_task(r: &Row<'_>) -> Sql<Task> {
     let outcome: Option<String> = r.get("outcome")?;
+    let origin: Option<String> = r.get("origin")?;
     Ok(Task {
         task_id: TaskId(r.get("task_id")?),
         bot_id: BotId(r.get("bot_id")?),
         channel_id: ChannelId(r.get("channel_id")?),
         message_id: MessageId(r.get("message_id")?),
-        origin: TaskOrigin::Message,
+        origin: origin.map_or(Ok(TaskOrigin::Message), |origin| parse(&origin))?,
         title: fits(Text::new(r.get::<_, String>("title")?))?,
         state: parse(&r.get::<_, String>("state")?)?,
         steps: parse(&r.get::<_, String>("steps")?)?,
@@ -293,7 +295,10 @@ fn save(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
             ended
         ],
     )?;
-    Ok(())
+    match &held.task.origin {
+        TaskOrigin::Routine(of) => routines::follow(tx, &held.task, of),
+        _ => Ok(()),
+    }
 }
 
 /// The end of a task, for good.
@@ -431,7 +436,7 @@ pub(crate) fn gave_steps(
     }
     begin(tx, bot, &open, Known::Later)?;
     let mut held = match found {
-        None => make(tx, bot, &open, title.clone())?,
+        None => make(tx, bot, &open, title.clone(), TaskOrigin::Message)?,
         Some(mut held) if held.turn == Some(open.ord) => {
             // An engine that starts gives the steps of its turns once more. New ones say that a turn that was cut goes on.
             let is_new = held.task.title != title || held.task.steps != steps;
@@ -453,7 +458,13 @@ pub(crate) fn gave_steps(
 }
 
 /// A task that begins with this turn. The clients hear of it once it is [saved](save).
-fn make(tx: &Tx<'_>, bot: &BotId, open: &Open, title: Text<TASK_TITLE_MAX>) -> Sql<Held> {
+fn make(
+    tx: &Tx<'_>,
+    bot: &BotId,
+    open: &Open,
+    title: Text<TASK_TITLE_MAX>,
+    origin: TaskOrigin,
+) -> Sql<Held> {
     let message = &open.turn.message;
     let sent = "SELECT ord, sent_at FROM messages WHERE message_id = ?1";
     let (message_ord, sent_at): (i64, String) = tx
@@ -464,7 +475,7 @@ fn make(tx: &Tx<'_>, bot: &BotId, open: &Open, title: Text<TASK_TITLE_MAX>) -> S
         bot_id: bot.clone(),
         channel_id: open.channel.clone(),
         message_id: message.clone(),
-        origin: TaskOrigin::Message,
+        origin,
         title,
         state: TaskState::Running,
         steps: List::default(),
@@ -476,8 +487,8 @@ fn make(tx: &Tx<'_>, bot: &BotId, open: &Open, title: Text<TASK_TITLE_MAX>) -> S
     };
     tx.sql.execute(
         "INSERT INTO tasks
-           (task_id, bot_id, channel_id, message_ord, title, steps, state, since, attempt, turns, turn)
-         VALUES (?1, ?2, ?3, ?4, ?5, '[]', ?6, ?7, 1, ?8, ?9)",
+           (task_id, bot_id, channel_id, message_ord, title, steps, state, since, attempt, turns, turn, origin)
+         VALUES (?1, ?2, ?3, ?4, ?5, '[]', ?6, ?7, 1, ?8, ?9, ?10)",
         params![
             task.task_id.0,
             bot.0,
@@ -487,7 +498,11 @@ fn make(tx: &Tx<'_>, bot: &BotId, open: &Open, title: Text<TASK_TITLE_MAX>) -> S
             json(&task.state)?,
             task.since.0,
             open.turn.attempt,
-            open.ord
+            open.ord,
+            match &task.origin {
+                TaskOrigin::Message => None,
+                origin => Some(json(origin)?),
+            }
         ],
     )?;
     Ok(Held {
@@ -500,6 +515,22 @@ fn make(tx: &Tx<'_>, bot: &BotId, open: &Open, title: Text<TASK_TITLE_MAX>) -> S
         due: None,
         left: 0,
     })
+}
+
+/// The task that a run of a routine is from its start, with the turn of its message. The clients hear of it.
+pub(crate) fn make_of_routine(
+    tx: &mut Tx<'_>,
+    bot: &BotId,
+    turn: &Turn,
+    title: Text<TASK_TITLE_MAX>,
+    origin: TaskOrigin,
+) -> Sql<Task> {
+    let open = open(tx, bot, turn)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    let mut held = make(tx, bot, &open, title, origin)?;
+    held.task.state = state(tx, &held)?;
+    let task = held.task.clone();
+    save(tx, held)?;
+    Ok(task)
 }
 
 pub(crate) fn ended(
@@ -579,7 +610,9 @@ pub(crate) fn ended(
     }
     let why = match how {
         TurnEnd::Completed => {
-            if held.task.steps.iter().all(|step| step.done_at.is_some()) {
+            // Nobody may be there to answer for the steps that a run of a routine left.
+            let of_routine = matches!(held.task.origin, TaskOrigin::Routine(_));
+            if of_routine || held.task.steps.iter().all(|step| step.done_at.is_some()) {
                 finish(tx, held, TaskOutcome::Done)?;
             } else {
                 (held.wait, held.due) = (Some(Wait::Steps), None);
@@ -653,7 +686,7 @@ fn is_moving(tx: &Tx<'_>, bot: &BotId) -> Sql<bool> {
 }
 
 /// The computer the bots work on is out of reach. A service with no computer to ask knows nothing of that.
-fn is_away(tx: &Tx<'_>) -> bool {
+pub(crate) fn is_away(tx: &Tx<'_>) -> bool {
     !tx.facts.abilities.is_empty() && !tx.facts.near
 }
 

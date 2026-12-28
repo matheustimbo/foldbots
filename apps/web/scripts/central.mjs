@@ -889,7 +889,8 @@ const flows = {
   async "a full space is said, with what it stopped, and keeps what the owner wrote until there is room"({ open, service, wire }) {
     wire.mayFail = true;
     await service.end("SIGTERM");
-    service.configure({ storedBytes: 300_000 });
+    // An empty store takes some 340 kB of it.
+    service.configure({ storedBytes: 400_000 });
     await service.start();
     wire.to = service.port;
     const second = await Client.connect(service);

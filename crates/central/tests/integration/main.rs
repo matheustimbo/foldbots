@@ -22,6 +22,7 @@ mod outside;
 mod page;
 mod program;
 mod reconnect;
+mod routines;
 mod spaces;
 mod tasks;
 mod update_crash;

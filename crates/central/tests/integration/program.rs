@@ -326,7 +326,8 @@ async fn a_second_open_in_one_process_lets_no_third_from_another_in() {
 #[tokio::test]
 async fn a_full_space_is_said_once_and_the_program_serves_on() {
     let install = Install::new();
-    let small = config(&install, |c| c["storedBytes"] = json!(300_000));
+    // An empty store takes some 340 kB of it.
+    let small = config(&install, |c| c["storedBytes"] = json!(400_000));
     install.write_config(&small, 0o600);
     let mut child = install
         .command(&["--lab", "--lab-kill-at", "18446744073709551615"])

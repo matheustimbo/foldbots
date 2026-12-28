@@ -10,6 +10,7 @@ use crate::making;
 use crate::notices;
 use crate::removed;
 use crate::roll::Authorised;
+use crate::routines;
 use crate::space::{Tx, digest, fits, json, named, new_id, parse, signed, word};
 use crate::spaces;
 use crate::tasks;
@@ -27,6 +28,8 @@ pub const SERVED_VERSION: u32 = 5;
 pub const UPDATES_VERSION: u32 = 6;
 /// The one a service speaks that keeps tasks, with an updater or without.
 pub const TASKS_VERSION: u32 = 7;
+/// The one a service speaks that keeps routines too.
+pub const ROUTINES_VERSION: u32 = 8;
 /// The least characters of a command id. The contract leaves this check to the service.
 const COMMAND_ID_MIN: usize = 22;
 
@@ -227,10 +230,18 @@ pub(crate) fn answer(
             | Command::MakeSpace(_)
             | Command::RenameSpace(_)
             | Command::StartUpdate(_)
+            | Command::CreateRoutine(_)
+            | Command::ChangeRoutine(_)
+            | Command::PauseRoutine(_)
+            | Command::ResumeRoutine(_)
+            | Command::RunRoutine(_)
     );
     let made = matches!(
         reply,
-        Reply::DeviceLinkMade(_) | Reply::ChannelMade(_) | Reply::SpaceMade(_)
+        Reply::DeviceLinkMade(_)
+            | Reply::ChannelMade(_)
+            | Reply::SpaceMade(_)
+            | Reply::RoutineCreated(_)
     );
     let applied = made || reply == accepted(false);
     done(if remembered || !twice || !applied {
@@ -310,7 +321,10 @@ fn outcome(reply: &Reply) -> Sql<String> {
 /// Keeps an answer that its outcome does not say all of: what was made, or what was in the way.
 fn keep_whole(tx: &Tx<'_>, client: &ClientId, command: &CommandId, reply: &Reply) -> Sql<()> {
     let says_more = match reply {
-        Reply::BotMade(_) | Reply::ChannelMade(_) | Reply::SpaceMade(_) => true,
+        Reply::BotMade(_)
+        | Reply::ChannelMade(_)
+        | Reply::SpaceMade(_)
+        | Reply::RoutineCreated(_) => true,
         Reply::CommandRejected(r) => r.folder_problem.is_some() || r.bot_id.is_some(),
         _ => false,
     };
@@ -377,6 +391,7 @@ fn apply(
         } else {
             Reply::Welcome(Welcome {
                 contract_version: match tx.facts.updater {
+                    _ if tx.facts.routines => ROUTINES_VERSION,
                     _ if tx.facts.tasks => TASKS_VERSION,
                     None => SERVED_VERSION,
                     Some(_) => UPDATES_VERSION,
@@ -456,6 +471,19 @@ fn apply(
         Command::ReadTasks(read) if tx.facts.tasks => tasks::read_page(tx, read),
         Command::ReadTask(read) if tx.facts.tasks => tasks::read_one(tx, read),
         Command::CancelTask(cancel) if tx.facts.tasks => tasks::cancel(tx, cancel),
+        Command::ReadRoutines(read) if tx.facts.routines => routines::read_page(tx, read),
+        Command::ReadRoutineRuns(read) if tx.facts.routines => routines::read_runs(tx, read),
+        Command::CreateRoutine(create) if tx.facts.routines => routines::create(tx, device, create),
+        Command::ChangeRoutine(change) if tx.facts.routines => {
+            routines::change(tx, limits, device, change)
+        }
+        Command::PauseRoutine(pause) if tx.facts.routines => routines::pause(tx, pause),
+        Command::ResumeRoutine(resume) if tx.facts.routines => routines::resume(tx, resume),
+        Command::RunRoutine(run) if tx.facts.routines => routines::run(tx, limits, run),
+        Command::RemoveRoutine(remove) if tx.facts.routines => routines::remove(tx, remove),
+        Command::DismissRoutineNotice(seen) if tx.facts.routines => {
+            routines::dismiss(tx, client, seen)
+        }
         // Each takes an ability that no state of this service lists, or not now.
         Command::ReadFolders(_)
         | Command::MakeBot(_)
@@ -598,23 +626,36 @@ fn post_message(
         failure: None,
         routine: None,
     };
+    put(tx, message, &bots)?;
+    tx.tell_full(limits.stored_bytes)?;
+    Ok(accepted(false))
+}
+
+/// Writes a message of the owner's or of a routine, and hands it to these bots of its channel.
+pub(crate) fn put(tx: &mut Tx<'_>, message: Message, bots: &[BotId]) -> Sql<()> {
+    let routine = match (&message.author, &message.routine) {
+        (Author::Routine(author), Some(mark)) => Some(json(&(&author.routine_id, mark))?),
+        _ => None,
+    };
     tx.sql.execute(
-        "INSERT INTO messages (message_id, channel_id, sent_at, text, length, state, command_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'complete', ?6)",
+        "INSERT INTO messages (message_id, channel_id, sent_at, text, length, state, command_id, routine)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'complete', ?6, ?7)",
         params![
             message.message_id.0,
             message.channel_id.0,
             message.sent_at.0,
             message.text.as_str(),
             message.text.chars().count() as i64,
-            id.0
+            message.command_id.as_ref().map(|id| &id.0),
+            routine
         ],
     )?;
+    let channel = message.channel_id.clone();
     let ord = tx.sql.last_insert_rowid();
     let turn = Turn::first(message.message_id.clone());
-    for bot in &bots {
-        tasks::expect(tx, bot, &post.channel_id, &turn)?;
-        let shared = channels::hears(tx, bot, &post.channel_id)?;
+    for bot in bots {
+        tasks::expect(tx, bot, &channel, &turn)?;
+        let shared = channels::hears(tx, bot, &channel)?;
         tx.deliver(
             bot,
             &Body::Message {
@@ -628,12 +669,10 @@ fn post_message(
     let seq = signed(tx.emit(Event::MessageCreated(MessageCreated { message }))?);
     let whole = "UPDATE messages SET ended_seq = ?2 WHERE ord = ?1";
     tx.sql.execute(whole, [ord, seq])?;
-    for bot in &bots {
-        channels::heard(tx, bot, &post.channel_id, seq)?;
+    for bot in bots {
+        channels::heard(tx, bot, &channel, seq)?;
     }
-    tx.preview_changed(&post.channel_id, ord)?;
-    tx.tell_full(limits.stored_bytes)?;
-    Ok(accepted(false))
+    tx.preview_changed(&channel, ord)
 }
 
 fn mark_read(tx: &mut Tx<'_>, mark: &MarkRead) -> Sql<Reply> {
