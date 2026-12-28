@@ -975,6 +975,76 @@ async fn answers_that_the_bot_never_came_to_cost_no_try() {
     }
 }
 
+/// The owner's only answer is lost before the bot comes to it, or all that are left once another one is over. The task goes
+/// on at once, and their words are with the new try. They are with the next one as well, when that is lost too.
+#[tokio::test]
+async fn an_answer_that_the_bot_never_came_to_goes_with_a_new_try() {
+    for (first, twice) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut lab = Lab::new().await;
+        let (turn_of_task, task) = lab.task().await;
+        lab.says(ended(&turn_of_task, TurnEnd::Completed)).await;
+        let one = turn(&lab.writes("ch_bento", "do the rest").await, 1);
+        let other = turn(&lab.writes("ch_bento", "and tell me how").await, 1);
+        let handed = lab.handed();
+        if first {
+            lab.says(at(1, began(&one))).await;
+        }
+        lab.says(ended(&other, TurnEnd::Cut)).await;
+        if twice {
+            // As an engine says it that starts again.
+            lab.says(ended(&other, TurnEnd::Cut)).await;
+        }
+        lab.quiet(handed).await;
+        let (stops, words) = if first {
+            lab.says(at(1, ended(&one, TurnEnd::Completed))).await;
+            (vec![&other], "mend the links\n\nand tell me how")
+        } else {
+            lab.says(ended(&one, TurnEnd::Cut)).await;
+            let words = "mend the links\n\ndo the rest\n\nand tell me how";
+            (vec![&one, &other], words)
+        };
+        for (n, of) in stops.iter().enumerate() {
+            assert_eq!(lab.next(handed + n).await, stop(of), "{first} {twice}");
+        }
+        let new = lab.tried(handed + stops.len()).await;
+        assert_eq!((new.request.as_str(), new.turn.attempt), (words, 2));
+        let waits = lab.one_open().await;
+        assert_eq!((&waits.task_id, waits.attempt), (&task.task_id, 1));
+        assert_eq!(waits.state, TaskState::Waiting);
+        let handed = lab.handed();
+        lab.says(ended(&new.turn, TurnEnd::Cut)).await;
+        assert_eq!(lab.next(handed).await, stop(&new.turn));
+        assert_eq!(lab.tried(handed + 1).await.request, words);
+        assert_eq!(
+            lab.read(&task.task_id).await.request.as_str(),
+            "mend the links"
+        );
+    }
+}
+
+/// It is lost while the bot is paused. The new try waits until the owner has it go on.
+#[tokio::test]
+async fn an_answer_lost_during_a_pause_goes_with_a_new_try_after_it() {
+    let tower = Tower::whole();
+    let mut lab = Lab::with(&tower).await;
+    let (first, _) = lab.task().await;
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let answer = turn(&lab.writes("ch_bento", "do the rest").await, 1);
+    assert_eq!(lab.client.ask(pause(bento())).await, ACCEPTED);
+    let handed = lab.handed();
+    lab.says(ended(&answer, TurnEnd::Cut)).await;
+    lab.quiet(handed).await;
+    assert_eq!(lab.client.ask(resume(bento())).await, ACCEPTED);
+    let is_there =
+        |body: &Body| matches!(body, Body::GoOn(new) if new.request.ends_with("do the rest"));
+    let taken = lab.world.hand.wait(handed + 2).await;
+    let mut all: Vec<_> = taken[handed..].iter().map(|it| it.body.clone()).collect();
+    if !all.iter().any(is_there) {
+        all.push(lab.next(handed + 2).await);
+    }
+    assert!(all.iter().any(is_there), "{all:?}");
+}
+
 /// The same of a new try that waited there: the next one comes at once, and has the number of that one.
 #[tokio::test]
 async fn a_new_try_that_the_bot_never_came_to_is_made_again() {

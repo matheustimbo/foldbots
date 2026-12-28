@@ -1,7 +1,8 @@
 //! What the service makes of several answers to the steps left, in every order in which it can hear of them.
 //!
 //! Here a bot really works: it comes to one turn at a time, does steps, and ends in each way there is. A connector looks
-//! at it at some moments, and tells what it sees as the one there is does: first that turns began, then the steps and the ends, a bad end maybe much later, and all once more when it starts again. In the
+//! at it at some moments, and tells what it sees as the one there is does: first that turns began, then the steps and the
+//! ends, a bad end maybe much later, and all once more when it starts again. In the
 //! plays by chance the engine also goes on with a turn after its end was told, the owner pauses the bot, somebody deletes
 //! the conversation, the service starts again between two reports, and the clock is set back before a new try. The service
 //! must have what the bot really did:
@@ -10,7 +11,7 @@
 //! - no new try is sent for what is done, or while the bot is at an answer, and each says what is done already;
 //! - the bot is stopped at its work only when all is done;
 //! - no more tries are counted than turns ended badly;
-//! - a task that waits shows the last steps.
+//! - a task that waits shows the last steps, and waits for the owner only when the bot came to all that they wrote.
 
 use super::*;
 use crate::clock::Clock;
@@ -146,6 +147,10 @@ struct Play<'a, 'b> {
     lost: Vec<Turn>,
     /// Those that the bot was at and that ended badly.
     spoiled: BTreeSet<(String, u32)>,
+    /// What the owner wrote that is lost, and that the bot is not told once more.
+    unheard: BTreeSet<String>,
+    /// What each new try says of the owner's.
+    says: BTreeMap<u32, String>,
     /// The owner stopped the bot at a turn.
     was_stopped: bool,
     /// How many reports the service still takes before it starts again.
@@ -169,7 +174,7 @@ impl Play<'_, '_> {
     /// The owner writes, or a task begins.
     fn writes(&mut self, message: &str) -> Turn {
         let sql = "INSERT INTO messages (message_id, channel_id, sent_at, text, length, state)
-                   VALUES (?1, 'c', '', '', 0, 'complete')";
+                   VALUES (?1, 'c', '', ?1, 0, 'complete')";
         self.tx.sql.execute(sql, [message]).expect("written");
         let turn = Turn::first(MessageId(message.into()));
         expect(self.tx, &bot(), &channel(), &turn).expect("expected");
@@ -363,6 +368,9 @@ impl Play<'_, '_> {
                 self.lost.push(run.turn.clone());
             }
         }
+        for turn in self.waits.iter().filter(|turn| turn.attempt == 1) {
+            self.unheard.insert(turn.message.0.clone());
+        }
         self.lost.append(&mut self.waits);
         self.deleted = self.runs.len();
         self.look(false)
@@ -412,7 +420,7 @@ impl Play<'_, '_> {
                     self.waits.retain(|waits| *waits != turn);
                     let mut last = self.runs.last().into_iter();
                     let is_at_it = last.any(|run| run.over.is_none() && run.turn == turn);
-                    if is_at_it && !self.finished && !self.is_over() {
+                    if is_at_it && self.done < STEPS && !self.is_over() {
                         return Err("the bot is stopped at its work".into());
                     }
                     for run in self.runs.iter_mut().filter(|run| run.turn == turn) {
@@ -423,6 +431,7 @@ impl Play<'_, '_> {
                 Body::GoOn(go_on) => {
                     let says = go_on.steps.iter().filter(|step| step.done).count();
                     self.log.push(format!("  a new try, {says} done"));
+                    self.says.insert(go_on.turn.attempt, go_on.request);
                     self.waits.push(go_on.turn);
                     if self.is_over() {
                         // This is of another task.
@@ -480,6 +489,10 @@ impl Play<'_, '_> {
             turn.message.0, turn.attempt
         ));
         self.waits.retain(|waits| *waits != turn);
+        if let Some(says) = self.says.get(&turn.attempt) {
+            self.unheard
+                .retain(|lost| !says.split("\n\n").any(|said| said == lost));
+        }
         let is_back = turn.attempt > 1 && !goes_on && self.choices.sometimes();
         if is_back {
             self.log.push("  the clock was set back".into());
@@ -627,6 +640,10 @@ impl Play<'_, '_> {
             Some(TaskOutcome::Done) if self.done == STEPS => Ok(()),
             Some(outcome) => Err(format!("{outcome:?} with {} done", self.done)),
             None if self.finished => Err(format!("it is finished, and waits: {wait:?}")),
+            None if *wait == Some(Wait::Steps) && !self.unheard.is_empty() => Err(format!(
+                "it waits, and {:?} never reached the bot",
+                self.unheard
+            )),
             None if *done != self.done => Err(format!("shows {done} done, not {}", self.done)),
             None => Ok(()),
         }
@@ -728,6 +745,8 @@ impl Part {
             deleted: 0,
             lost: vec![],
             spoiled: BTreeSet::new(),
+            unheard: BTreeSet::new(),
+            says: BTreeMap::new(),
             was_stopped: false,
             takes: None,
             log: vec![],
@@ -778,7 +797,7 @@ fn three_answers_and_new_tries_in_many_orders() {
 
 /// Those by chance that are bad when one of the rules is not there. Another change of the model makes other plays of them:
 /// then take the rule away, play some thousands, and put bad ones here.
-const FOUND: [&[u64]; 8] = [
+const FOUND: [&[u64]; 9] = [
     // An answer that goes on after its end was told is still one.
     &[1009556, 1002141, 1002407],
     // What the bot never came to costs no try.
@@ -795,6 +814,8 @@ const FOUND: [&[u64]; 8] = [
     &[1008270, 1011329, 1003495],
     // A turn that counted a try of a task that ended counts none of the next one.
     &[8682],
+    // The task does not wait for the owner while what they wrote never reached the bot.
+    &[6597],
 ];
 
 #[test]

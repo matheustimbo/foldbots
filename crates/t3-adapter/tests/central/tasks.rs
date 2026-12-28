@@ -426,6 +426,27 @@ async fn an_earlier_answer_that_ended_badly_while_the_program_was_down_is_not_do
     futures_util::future::join_all(each).await;
 }
 
+/// The conversation is deleted before the bot comes to the owner's answer to the step left. It goes on in a new one, and
+/// has the owner's words there.
+#[tokio::test]
+async fn an_answer_in_a_deleted_conversation_still_reaches_the_bot() {
+    let lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    gives(&lab.t3, 1, 1);
+    owner.until_stands("lia", TaskState::Running).await;
+    lab.t3.run(1, "completed");
+    owner.until_stands("lia", left_steps()).await;
+    owner.write("lia", "do the rest").await;
+    lab.t3.until_asked(2).await;
+    lab.t3.delete(&lab.t3.thread());
+    let asked = lab.t3.until_asked(3).await;
+    assert!(asked[2].starts_with("You were stopped in the middle"));
+    assert!(asked[2].ends_with("\n\ndo the rest"), "{}", asked[2]);
+    let (open, over) = owner.all_tasks("lia").await;
+    assert_eq!((open.len(), over.len(), open[0].attempt), (1, 0, 1));
+    clean(server.stop().await);
+}
+
 /// The owner wrote more answers to the step left, and the bot is at the first as somebody deletes the conversation in
 /// T3 Code. It never came to the others, so that costs the task one try, and the next one goes to a new conversation.
 #[tokio::test]

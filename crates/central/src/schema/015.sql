@@ -15,6 +15,8 @@ ALTER TABLE turns ADD COLUMN over INTEGER NOT NULL DEFAULT FALSE CHECK (over IN 
 -- than these takes neither, however late the service hears of it.
 ALTER TABLE tasks ADD COLUMN place INTEGER;
 ALTER TABLE tasks ADD COLUMN steps_place INTEGER;
+-- The messages of the owner's to it that the bot never came to, in JSON. Each new try brings their words.
+ALTER TABLE tasks ADD COLUMN unheard TEXT NOT NULL DEFAULT '[]';
 
 -- Until now any turn was the owner's word after `left_ord`, while no other answer was at work.
 UPDATE turns SET for_task = (

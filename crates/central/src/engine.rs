@@ -226,7 +226,7 @@ impl Turn {
 pub struct GoOn {
     pub channel: ChannelId,
     pub turn: Turn,
-    /// What the owner wrote that began it.
+    /// What the owner wrote that began it, and after that what they wrote to it that the bot never came to.
     pub request: String,
     /// The steps as the bot last gave them. None when it gave none.
     pub steps: Vec<Step>,

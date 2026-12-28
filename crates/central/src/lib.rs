@@ -453,13 +453,18 @@
 //! with it late. It is stopped before a new try and at the end of the task, and not sooner, as the bot may be at it again
 //! already.
 //!
+//! **An answer that the bot never came to,** as when its conversation is deleted, is not lost. When the bot has no other to
+//! come to and the task waits for the owner, there is a new try at once, and it counts none. Each new try brings the words
+//! of these answers after those of the first request, as many of the latest as one message can hold.
+//!
 //! **When the engine's clock is set back,** a new try is still later than all before it, as the service made it after them.
 //! An answer of the owner's counts as an earlier one. So the bot does the work, and the task goes on saying that steps are
 //! missing. That the owner writes once more does not help until the clock is past where it was. They can cancel the task.
 //!
 //! **An answer with no time** takes neither the task nor the place of the steps from one that has it, as nothing tells that
-//! it is later. It is taken in silence and not refused, because an engine tells no more of a turn that is refused, and its
-//! end still counts. The engine there is always says when a turn began in which the bot gave steps.
+//! it is later. The service says in its log that it did not take the steps. It does not refuse them, because an engine
+//! tells no more of a turn that is refused, and its end still counts. The engine there is always says when a turn began in
+//! which the bot gave steps.
 //!
 //! **An answer to a task that ended.** When another answer ended it as `done`, the steps the bot gives in this one make no
 //! second task. New work that the owner asked for in it is done and is not listed, and when its turn ends badly there is

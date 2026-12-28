@@ -13,7 +13,7 @@ use crate::limits::Timing;
 use crate::removed::Faces;
 use crate::routines;
 use crate::space::{OF_CHANNEL, Tx, fits, json, named, new_id, parse, signed};
-use client_contract::bounds::{TASK_STEPS_MAX, TASK_TITLE_MAX, TASKS_PAGE_MAX};
+use client_contract::bounds::{MESSAGE_TEXT_MAX, TASK_STEPS_MAX, TASK_TITLE_MAX, TASKS_PAGE_MAX};
 use client_contract::*;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -580,7 +580,15 @@ pub(crate) fn gave_steps(
     let mut held = match found {
         None => make(tx, bot, &open, title.clone(), TaskOrigin::Message)?,
         // Those of later work are there already.
-        Some(held) if place < held.steps_place => return Ok(Ok(())),
+        Some(held) if place < held.steps_place => {
+            if place.is_none() {
+                eprintln!(
+                    "foldbots-central: steps of {} are not taken: the engine does not say when the bot came to them",
+                    bot.0
+                );
+            }
+            return Ok(Ok(()));
+        }
         Some(mut held) if held.turn == Some(open.ord) => {
             held.place = held.place.max(open.place);
             // An engine that starts gives the steps of its turns once more. New ones say that a turn that was cut goes on.
@@ -697,9 +705,49 @@ pub(crate) fn ended(
     at: BeganAt,
     how: TurnEnd,
 ) -> Taken {
-    let Some(mut open) = open(tx, bot, turn)? else {
+    let Some(open) = open(tx, bot, turn)? else {
         return Ok(Err(Refused::Unknown));
     };
+    let channel = open.channel.clone();
+    let taken = has_ended(tx, timing, bot, open, at, how)?;
+    if taken.is_ok() {
+        takes_up_the_unheard(tx, timing, bot, &channel)?;
+    }
+    Ok(taken)
+}
+
+/// The task waits for the owner, who wrote to it already. The bot never came to that, and has nothing else of theirs to
+/// come to. So it gets their words with a new try, which counts none.
+fn takes_up_the_unheard(
+    tx: &mut Tx<'_>,
+    timing: &Timing,
+    bot: &BotId,
+    channel: &ChannelId,
+) -> Sql<()> {
+    let Some(mut held) = held(tx, bot, channel)? else {
+        return Ok(());
+    };
+    let is_left =
+        "SELECT coalesce(max(NOT began) AND min(over), FALSE) FROM turns WHERE for_task = ?1";
+    let is_left: bool = tx.sql.query_row(is_left, [held.ord], |r| r.get(0))?;
+    if held.wait != Some(Wait::Steps) || !is_left {
+        return Ok(());
+    }
+    // It may have gone along with a bot that moves.
+    let moves = is_moving(tx, bot)?;
+    let heard = if moves { millis(timing.task_heard) } else { 0 };
+    (held.wait, held.due) = (Some(Wait::Try), Some(tx.age.saturating_add(heard)));
+    try_once_due(tx, held)
+}
+
+fn has_ended(
+    tx: &mut Tx<'_>,
+    timing: &Timing,
+    bot: &BotId,
+    mut open: Open,
+    at: BeganAt,
+    how: TurnEnd,
+) -> Taken {
     let place = open.place_of(at);
     moves_up(tx, &mut open, place)?;
     // The conversation it waited in is gone, or the engine fell before the bot came to it.
@@ -708,7 +756,7 @@ pub(crate) fn ended(
         matches!(how, TurnEnd::Limit | TurnEnd::LimitHeld | TurnEnd::Cut) && !never_came;
     if was_at_it && !open.began {
         // The bot was at it: an engine that finds it so as it starts says no more than this.
-        if let Err(refused) = has_begun(tx, bot, turn, at, Known::Later)? {
+        if let Err(refused) = has_begun(tx, bot, &open.turn, at, Known::Later)? {
             return Ok(Err(refused));
         }
     }
@@ -843,11 +891,7 @@ pub(crate) fn ended(
         tx.sql.execute(counted, [open.ord])?;
         (held.wait, held.due) = (Some(Wait::Try), Some(tx.age.saturating_add(millis(*wait))));
     }
-    if held.due <= Some(tx.age) && !is_paused(tx, bot)? && !is_changing(tx, bot)? {
-        try_again(tx, held)?;
-    } else {
-        save(tx, held)?;
-    }
+    try_once_due(tx, held)?;
     Ok(Ok(()))
 }
 
@@ -916,6 +960,16 @@ pub(crate) fn go_on(tx: &mut Tx<'_>) -> Sql<()> {
     Ok(())
 }
 
+/// Makes the try that the task waits for when it is time and the bot can work, or leaves it for then.
+fn try_once_due(tx: &mut Tx<'_>, held: Held) -> Sql<()> {
+    let bot = &held.task.bot_id;
+    if held.due <= Some(tx.age) && !is_paused(tx, bot)? && !is_changing(tx, bot)? {
+        try_again(tx, held)
+    } else {
+        save(tx, held)
+    }
+}
+
 /// Hands the task to its bot once more, or has it wait for the computer. No turn of it is at work.
 fn try_again(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
     if is_away(tx) {
@@ -924,6 +978,13 @@ fn try_again(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
         return save(tx, held);
     }
     // From here on there is a new one, and the engine is not to go on with the one before beside it.
+    let unheard = "UPDATE tasks SET unheard = (
+                     SELECT json_group_array(message) FROM (
+                       SELECT value AS message FROM json_each(unheard)
+                       UNION ALL
+                       SELECT message_id FROM turns WHERE for_task = ?1 AND over AND NOT began AND attempt = 1))
+                   WHERE ord = ?1";
+    tx.sql.execute(unheard, [held.ord])?;
     call_off(tx, &mut held)?;
     stop_over(tx, &held)?;
     held.turns += 1;
@@ -951,12 +1012,35 @@ fn try_again(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
     });
     let go_on = GoOn {
         channel: channel.clone(),
-        request: request(tx, message)?,
+        request: asked(tx, held.ord, message)?,
         steps: steps.collect(),
         turn,
     };
     tx.deliver(&held.task.bot_id, &Body::GoOn(go_on))?;
     save(tx, held)
+}
+
+/// What the owner wrote that began the task, and after it what they wrote to it that the bot never came to. Of that the
+/// latest, and together no more than one message can hold.
+fn asked(tx: &Tx<'_>, task: i64, message: &MessageId) -> Sql<String> {
+    let mut unheard = tx.sql.prepare(
+        "SELECT text FROM messages WHERE message_id IN
+           (SELECT value FROM tasks, json_each(unheard) WHERE tasks.ord = ?1)
+         ORDER BY ord DESC",
+    )?;
+    let unheard = unheard
+        .query_map([task], |r| r.get(0))?
+        .collect::<Sql<Vec<String>>>()?;
+    let mut room = MESSAGE_TEXT_MAX;
+    let fits = |text: &String| {
+        let left = room.checked_sub(text.chars().count());
+        room = left.unwrap_or(0);
+        left.is_some()
+    };
+    let mut asked: Vec<_> = unheard.into_iter().take_while(fits).collect();
+    asked.push(request(tx, message)?);
+    asked.reverse();
+    Ok(asked.join("\n\n"))
 }
 
 /// What the owner wrote.
