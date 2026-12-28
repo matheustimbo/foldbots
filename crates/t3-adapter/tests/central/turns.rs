@@ -263,9 +263,60 @@ async fn the_answer_after_a_restart_goes_on_with_the_turn_that_asked() {
             threads.any(|thread| thread.runs.len() == 2)
         })
         .await;
+    let sent = with.lab.t3.done(SEND).pop().expect("the answer");
+    assert_eq!(sent["text"], "Which color?\nRed");
     with.lab.t3.run(2, "completed");
     with.hears(&[ended(&turn, TurnEnd::Completed)]).await;
     with.end().await;
+}
+
+/// The turn that an answer begins goes on with the one that asked, also when that one still runs, and for a
+/// program that starts only after the answer went. Of a long thread T3 Code no longer says who asked.
+#[tokio::test]
+async fn a_turn_an_answer_began_is_the_one_that_asked() {
+    for case in ["runs", "starts", "starts in a long thread"] {
+        let mut with = With::new().await;
+        let turn = with.write("go").await;
+        with.lab.t3.run(1, "running");
+        with.lab.raise_question("q");
+        let question = with.owner.asked("lia").await;
+        with.restart(|t3| {
+            t3.cut("cancelled");
+            if case == "runs" {
+                t3.run(1, "running");
+            }
+        })
+        .await;
+        with.hears(&[began(&turn)]).await;
+        let red = vec![owner::requests::picks(&["Red"])];
+        with.owner.replies(&question, red).await;
+        let aside = "thread.user-input.dismiss";
+        with.lab
+            .t3
+            .until(|state| state.done.iter().any(|c| c["type"] == aside))
+            .await;
+        if case == "runs" {
+            with.lab.t3.run(1, "completed");
+            with.hears(&[]).await;
+            with.lab.t3.run(2, "running");
+        } else {
+            with.lab.t3.run(2, "running");
+            *with.inside.engine.0.write().await = None;
+            if case != "starts" {
+                let thread = with.lab.t3.thread();
+                let mut state = with.lab.t3.state();
+                state.threads.get_mut(&thread).expect("it").items.clear();
+            }
+            with.ear.waits_for(&[&turn]);
+            with.inside
+                .engine_heard(&with.lab, Some(with.ear.clone()))
+                .await;
+            with.hears(&[began(&turn)]).await;
+        }
+        with.lab.t3.run(2, "completed");
+        with.hears(&[ended(&turn, TurnEnd::Completed)]).await;
+        with.end().await;
+    }
 }
 
 /// With the owner's setting for it, T3 Code goes on by itself once the limit is over. Until then the

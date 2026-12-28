@@ -792,10 +792,17 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   the instance it was queued with. So the gate lets none pass while a turn there runs or waits for an
   instance that is no bot's. The connector takes such a turn back, and the message goes after.
   (`a_message_lets_nothing_go_that_waits_for_the_owners_own_instance`)
-- **What an answer runs on.** The answer to a request of kind `message` begins a turn that names no instance.
-  Behind another turn it gets the instance of the end of the queue, and runs on whatever the thread is on by
-  then. So the gate lets it pass only while nothing runs or waits there, and a plain "no", which begins
-  nothing, always on a bot's thread. (`an_answer_never_waits_for_the_owners_own_instance`)
+- **What an answer runs on.** T3 Code makes a message of the answer to a request of kind `message`, and that
+  names no instance. Behind another turn it gets the instance of the end of the queue, and runs on whatever the
+  thread is on by then. So the gate never lets such an answer pass, only a plain "no", which begins nothing.
+  The connector sends the same words, as T3 Code writes them, as a `message.dispatch` on the bot's own instance,
+  and then puts the question aside. Both ids are made from the request's, so either may go again.
+  (`an_answer_never_waits_for_the_owners_own_instance`, `a_question_outlives_t3_code`,
+  `a_death_at_either_step_of_an_answer_doubles_and_loses_nothing`)
+- **What shows of that in T3 Code.** Its own app shows the question as put aside, and the answer as a message
+  below it. FoldBots shows on every device that the owner answered. When someone answers in T3 Code's own app
+  between the two steps, the bot gets both answers.
+  (`an_end_in_t3_code_between_the_steps_takes_nothing_from_the_owner`)
 - **Between the gate's look and the command.** T3 Code answers calls of one connection side by side, and has no
   command that depends on what a thread is at. So the gate lets one command at a time that looks first into a
   thread, over all its callers, and the next looks once T3 Code answered.

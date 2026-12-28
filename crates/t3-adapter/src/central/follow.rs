@@ -90,6 +90,8 @@ pub(super) enum Order {
     Answer {
         request: Key,
         answer: Answer,
+        /// It went as a message.
+        sent: bool,
         done: oneshot::Sender<Came>,
     },
     /// This turn is to end.
@@ -201,6 +203,7 @@ pub(super) async fn look(link: &Link, place: &Place) -> Result<Story, Trouble> {
         let unreadable = || Trouble::Unreadable("the thread");
         story.sees(&sight);
         let turns = sight.turns.as_ref().ok_or_else(unreadable)?;
+        story.asks(&id, place.generation, turns);
         let changes = TurnWatch::new(id).apply(turns).map_err(|_| unreadable())?;
         for change in changes {
             story.take(change);
@@ -432,6 +435,7 @@ impl<'a> Thread<'a> {
                 for ended in turns.ended_requests() {
                     self.desk.ended(self.id, ended);
                 }
+                self.story.asks(self.id, self.place.generation, turns);
             }
             let unreadable = Trouble::Unreadable("the thread");
             let changes = match &sight.turns {
@@ -684,12 +688,13 @@ impl<'a> Thread<'a> {
             Order::Answer {
                 request,
                 answer,
+                sent,
                 done,
             } => {
                 let at = self.at();
                 match self
                     .desk
-                    .answer(&at, &request, &answer, &self.story)
+                    .answer(&at, &request, &answer, sent, &self.story)
                     .await?
                 {
                     Came::Again => {}

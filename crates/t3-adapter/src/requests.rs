@@ -643,6 +643,33 @@ impl PendingRequest {
         &self,
         answers: BTreeMap<QuestionId, Answer>,
     ) -> Result<RespondToRequest, AnswerError> {
+        let (_, answers) = self.submitted(answers)?;
+        Ok(RespondToRequest::new(self, Reply::Answers { answers }))
+    }
+
+    /// The text of the message that T3 Code itself makes of these answers to questions no run waits on
+    /// ([`ResponseCapability::Message`]), under the same checks as [`Self::answer`]. `None` when they say
+    /// nothing, which T3 Code refuses.
+    ///
+    /// It is written as `dispatchRuntimeRequestRespond` and `formatQuestionReplyText` of T3 Code 0.1.17 do.
+    pub fn answer_in_words(
+        &self,
+        answers: BTreeMap<QuestionId, Answer>,
+    ) -> Result<Option<String>, AnswerError> {
+        let (questions, answers) = self.submitted(answers)?;
+        let parts = questions.iter().filter_map(|question| {
+            let said = question.in_words(answers.get(&question.id)?)?;
+            Some(format!("{}\n{said}", question.question()))
+        });
+        let parts: Vec<_> = parts.collect();
+        Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
+    }
+
+    /// The questions, and these answers as T3 Code's own client would submit them.
+    fn submitted(
+        &self,
+        answers: BTreeMap<QuestionId, Answer>,
+    ) -> Result<(&[Question], BTreeMap<QuestionId, Answer>), AnswerError> {
         self.answerable()?;
         let Ask::Questions(questions) = &self.ask else {
             return Err(AnswerError::WrongAsk);
@@ -663,7 +690,7 @@ impl PendingRequest {
         {
             return Err(AnswerError::Unanswered(unanswered.id.clone()));
         }
-        Ok(RespondToRequest::new(self, Reply::Answers { answers }))
+        Ok((questions, answers))
     }
 
     /// Puts questions aside without an answer. T3 Code takes it only for questions whose run goes
@@ -728,6 +755,28 @@ impl Question {
             Answer::Choice(value) => self.selections(vec![value]),
             Answer::Choices(values) => self.selections(values),
         }
+    }
+
+    /// This answer as the bot reads it, with the label of each option. `None` for one that was skipped.
+    fn in_words(&self, answer: &Answer) -> Option<String> {
+        let values = match answer {
+            Answer::Choice(one) | Answer::Text(one) => std::slice::from_ref(one),
+            Answer::Choices(none) if none.is_empty() => return Some("None selected".into()),
+            Answer::Choices(several) => &several[..],
+        };
+        let label = |value: &String| {
+            let is = |option: &&QuestionOption| {
+                option
+                    .value
+                    .as_ref()
+                    .is_some_and(|own| own.as_str() == value)
+            };
+            let option = self.options.iter().find(is);
+            option.map_or_else(|| value.clone(), |option| option.label().to_owned())
+        };
+        let said = values.iter().map(label).collect::<Vec<_>>().join(", ");
+        let said = said.trim();
+        (!said.is_empty()).then(|| said.to_owned())
     }
 
     /// Options of a multiple choice: each once, in the order first given.
@@ -1884,6 +1933,38 @@ mod tests {
             vec![record(REQUEST, "user_input", "pending")],
             vec![item],
         ))
+    }
+
+    /// What T3 Code writes of an answer that it makes a message of: the label of an option and not its value, and
+    /// nothing of an optional question that was left out. `a_question_outlives_t3_code` pins the words on the
+    /// real one.
+    #[test]
+    fn answers_read_in_words_as_t3_code_writes_them() {
+        let one = questions(false, true);
+        let said = |answer: Answer| one.answer_in_words(answers([("color", answer)]));
+        let asked = "Which color does the lab paint?";
+        for (answer, words) in [
+            (Answer::Choice("blue".into()), "Blue"),
+            (Answer::Choice("Red".into()), "Red"),
+            (Answer::Text("  Teal, please ".into()), "Teal, please"),
+        ] {
+            assert_eq!(said(answer), Ok(Some(format!("{asked}\n{words}"))));
+        }
+        let several = marked(None).answer_in_words(answers([
+            ("color", Answer::Choices(vec!["Red".into(), "blue".into()])),
+            ("size", Answer::Text("Large".into())),
+        ]));
+        let whole = format!("{asked}\nRed, Blue\n\nHow big?\nLarge");
+        assert_eq!(several, Ok(Some(whole)));
+        let none = answers([("color", Answer::Choices(vec![]))]);
+        let none = multiple_choice(None, None).answer_in_words(none);
+        assert_eq!(none, Ok(Some(format!("{asked}\nNone selected"))));
+        let without =
+            marked(None).answer_in_words(answers([("color", Answer::Choice("Red".into()))]));
+        assert_eq!(
+            without,
+            Err(AnswerError::Unanswered(QuestionId::new("size")))
+        );
     }
 
     #[test]

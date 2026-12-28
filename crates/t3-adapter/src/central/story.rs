@@ -14,9 +14,9 @@ use client_contract::BotActivity;
 use super::ids;
 use super::sight::{Kind, Record, Sight, Told, Unread};
 use super::turns::{Chain, Given, Names};
-use crate::ids::{MessageId, ProviderInstanceId, RunId, RuntimeRequestId};
+use crate::ids::{MessageId, ProviderInstanceId, RunId, RuntimeRequestId, ThreadId};
 use crate::model::{Actor, CreationSource, Message, Role};
-use crate::turn::{FailureClass, Run, RunStatus, TurnChange};
+use crate::turn::{FailureClass, Run, RunStatus, TurnChange, TurnStreamItem};
 
 /// How a message of the bot stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,8 +129,11 @@ pub(super) struct Story {
     stopped: HashSet<RunId>,
     /// Those of them that were cut: the owner is to know.
     cut: HashSet<RunId>,
-    /// The messages T3 Code wrote itself of the owner's answers, to a question that no turn waited for.
+    /// The messages that hold the owner's answers to a question that no turn waited for: those T3 Code wrote
+    /// itself, and those this program sends.
     replies: HashSet<MessageId>,
+    /// The turn that asked, by the message this program sends of an answer.
+    asked_by: HashMap<MessageId, RunId>,
     /// The steps the bot gave last in each turn.
     given: HashMap<RunId, Given>,
 }
@@ -159,6 +162,7 @@ impl Story {
             stopped: HashSet::new(),
             cut: HashSet::new(),
             replies: HashSet::new(),
+            asked_by: HashMap::new(),
             given: HashMap::new(),
         }
     }
@@ -176,6 +180,27 @@ impl Story {
         if !self.begun {
             self.awaited.clone_from(sent);
         }
+    }
+
+    /// Takes which turn asked what, for the messages that this program sends of the answers.
+    pub fn asks(&mut self, thread: &ThreadId, generation: u64, item: &TurnStreamItem) {
+        let sent = |request: &RuntimeRequestId| {
+            let answer = ids::answer(&ids::request(thread, request));
+            let id = ids::message(&answer, generation);
+            [ids::again(&id), id]
+        };
+        for (request, run) in item.asked_in() {
+            let sent = sent(request).map(|id| (id, run.clone()));
+            self.asked_by.extend(sent);
+        }
+        self.replies.extend(item.asides().flat_map(sent));
+    }
+
+    /// Whether T3 Code has a turn of this message.
+    pub fn has(&self, message: &MessageId) -> bool {
+        self.turns
+            .iter()
+            .any(|turn| turn.run.message_id == *message)
     }
 
     /// Whether the turn of this message is over.
@@ -435,15 +460,19 @@ impl Story {
         let mut chains: Vec<Chain> = Vec::new();
         for turn in self.own_turns() {
             let run = &turn.run;
+            let answers = self.replies.contains(&run.message_id);
+            let asked_by = self.asked_by.get(&run.message_id).filter(|_| answers);
             let before = run.continues.as_ref().or(run.after_limit.as_ref());
-            // T3 Code does not say which question it answers. The turn that asked it was cut.
+            let before = before.or(asked_by);
+            // T3 Code does not say which question its own message answers, nor in a long thread which turn asked.
+            // That turn was cut.
             let answers = || {
                 let cut = |chain: &&Chain| {
                     let last = chain.runs.last().and_then(|run| self.status(run));
                     last == Some(RunStatus::Cancelled)
                 };
-                let answers = self.replies.contains(&run.message_id);
-                let asked = chains.iter().rfind(cut).filter(|_| answers);
+                let unnamed = answers && asked_by.is_none();
+                let asked = chains.iter().rfind(cut).filter(|_| unnamed);
                 asked.map(|chain| chain.turn.clone())
             };
             let of = |chain: &&Chain| before.is_some_and(|before| chain.runs.contains(before));

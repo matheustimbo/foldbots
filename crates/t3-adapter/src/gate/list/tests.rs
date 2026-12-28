@@ -408,6 +408,61 @@ fn a_refusal_quotes_nothing() {
     assert!(why.contains(COMMAND), "{why}");
 }
 
+/// A question that no turn waits for takes the plain no and nothing else, whatever goes on in the thread: T3 Code
+/// would make a message of any other answer, which names no instance.
+#[test]
+fn a_question_no_turn_waits_for_takes_only_a_plain_no() {
+    let texts = json!({ "a": "x" });
+    let shapes = [
+        (json!({ "decision": "decline" }), true),
+        (json!({ "decision": "cancel" }), true),
+        (json!({ "decision": "accept" }), false),
+        (json!({ "decision": "accept", "feedback": "x" }), false),
+        (json!({ "decision": "decline", "feedback": "x" }), false),
+        (json!({ "decision": "decline", "feedback": "" }), false),
+        (json!({ "decision": "cancel", "feedback": "x" }), false),
+        (json!({ "decision": "cancel", "feedback": "" }), false),
+        (json!({ "decision": "decline", "answers": texts }), false),
+        (json!({ "decision": "cancel", "answers": {} }), false),
+        (json!({ "decision": "acceptForSession" }), false),
+        (json!({ "decision": null }), false),
+        (json!({ "answers": texts }), false),
+        (json!({ "answers": texts, "feedback": "x" }), false),
+        (json!({ "answers": { "a": ["x", "y"] } }), false),
+        (json!({ "answers": { "a": [] } }), false),
+        (json!({ "answers": { "a": "" } }), false),
+        (json!({ "answers": {} }), false),
+        (json!({ "feedback": "x" }), false),
+        (json!({}), false),
+    ];
+    let answers = shapes.map(|(shape, passes)| {
+        let of = with(json!({ "requestId": "q" }), shape);
+        (command(RESPOND, of), passes)
+    });
+    let aside = command("thread.user-input.dismiss", json!({ "requestId": "q" }));
+    let bots = bots();
+    let all = [None, Some("completed"), Some("running"), Some("queued")];
+    for (payload, passes) in answers.into_iter().chain([(aside, true)]) {
+        for status in all {
+            let run = |status| json!({ "id": "r", "status": status, "providerInstanceId": LIA });
+            let now = json!({
+                "thread": { "modelSelection": of(LIA) },
+                "runs": status.map(run).into_iter().collect::<Vec<_>>(),
+                "runtimeRequests": [{ "id": "q", "responseCapability": { "type": "message" } }]
+            });
+            let goes = match judged(COMMAND, payload.clone()) {
+                Ok(Passed::Once {
+                    first: First::IsABots { of, .. },
+                    ..
+                }) => is_a_bots(&now, &of, &bots),
+                Ok(other) => panic!("nothing is asked first: {other:?}"),
+                Err(_) => false,
+            };
+            assert_eq!(goes, passes, "{payload} with {status:?}");
+        }
+    }
+}
+
 /// Someone can pick an instance of the owner's own in a bot's thread. What asks, waits or would begin there is
 /// then no bot's, and neither is what T3 Code does not say.
 #[test]
@@ -453,13 +508,11 @@ fn what_runs_on_another_instance_is_no_bots() {
     for id in ["bots", "over"] {
         assert!(is(&own, asks(id)), "{id}");
     }
-    // An answer that begins a turn keeps to no instance behind another, so it passes where none is.
-    let idle = now(LIA, json!([run("completed", "claudeAgent")]));
-    assert!(is(&idle, asks("aside")));
-    for status in ["preparing", "running", "queued", "new"] {
-        let busy = now(LIA, json!([run(status, LIA)]));
-        assert!(!is(&busy, asks("aside")), "{status}");
-        assert!(is(&busy, no("aside")), "{status}");
+    // An answer that begins a turn would keep to no instance.
+    for status in ["completed", "preparing", "running", "queued", "new"] {
+        let now = now(LIA, json!([run(status, LIA)]));
+        assert!(!is(&now, asks("aside")), "{status}");
+        assert!(is(&now, no("aside")), "{status}");
     }
     for id in [
         "owners",

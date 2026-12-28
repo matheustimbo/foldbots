@@ -693,20 +693,39 @@ impl Connector {
         // The answer to a question that no turn waits for begins one.
         self.is_free(at).await?;
         at.place.stir();
-        let words = answer::in_words(&answer);
         // Again for the same request, it is the same message.
-        let message = MessageId(format!("answer {}", request.as_str()));
+        let message = ids::answer(&request);
+        match self.hand_over(at, &request, &answer, false).await? {
+            Came::TooLate => match answer::in_words(&answer) {
+                Some(words) => self.send(at, &message, &words).await.map(drop),
+                None => Ok(()),
+            },
+            Came::AsMessage(text) => {
+                // The message first: a question put aside whose answer was lost would never come again.
+                self.send(at, &message, &text).await?;
+                self.hand_over(at, &request, &answer, true).await.map(drop)
+            }
+            Came::Done | Came::Again => Ok(()),
+        }
+    }
+
+    /// Has what follows the thread take the answer, which was `sent` as a message or not.
+    async fn hand_over(
+        &self,
+        at: &At,
+        request: &Key,
+        answer: &Answer,
+        sent: bool,
+    ) -> Result<Came, EngineError> {
         let (done, came) = oneshot::channel();
         let order = Order::Answer {
-            request,
-            answer,
+            request: request.clone(),
+            answer: answer.clone(),
+            sent,
             done,
         };
         at.orders.send(order).map_err(|_| EngineError)?;
-        match (came.await.map_err(|_| EngineError)?, words) {
-            (Came::TooLate, Some(words)) => self.send(at, &message, &words).await.map(drop),
-            _ => Ok(()),
-        }
+        came.await.map_err(|_| EngineError)
     }
 
     /// Sees that the bot is at work nowhere else, and lets go of where it was.

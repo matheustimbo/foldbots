@@ -361,9 +361,48 @@ async fn a_message_lets_nothing_go_that_waits_for_the_owners_own_instance() {
     .await;
 }
 
+/// The gate makes a command void that T3 Code left without an answer: its id goes once more, to take back a turn
+/// that is none. T3 Code does one command under an id, of whatever type, and keeps its outcome.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn an_id_that_was_spent_does_nothing_more() {
+    each_binary(|bin| async move {
+        let (talk, server, mut owner) = Talk::start(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        begins(&mut owner).await;
+        let (send, cancel) = ("message.dispatch", "queued-run.cancel");
+        let with = |mut command: Value, id: &str| {
+            command["commandId"] = json!(id);
+            command
+        };
+        let none = json!({ "runId": "foldbots-none" });
+        let runs = async || talk.stand(&thread).await.len();
+        let before = runs().await;
+
+        let void = commands(&talk, &thread, cancel, with(none.clone(), "foldbots-spent"));
+        void.await.expect_err("no such turn");
+        for _ in 0..2 {
+            let late = with(to_the_bot(&talk, "late", "hi"), "foldbots-spent");
+            let late = commands(&talk, &thread, send, late).await;
+            late.expect_err("the id is spent");
+        }
+        assert_eq!(runs().await, before);
+
+        let done = with(to_the_bot(&talk, "done", "hi"), "foldbots-done");
+        let done = commands(&talk, &thread, send, done).await;
+        done.expect("to the bot");
+        let told = commands(&talk, &thread, cancel, with(none, "foldbots-done")).await;
+        told.expect("it was done");
+        talk.until_run(&thread, before, "completed").await;
+        assert_eq!(runs().await, before + 1);
+        talk.finish(server).await;
+    })
+    .await;
+}
+
 /// The answer to a question that outlived T3 Code begins a turn, and names no instance. Behind another turn it
-/// takes the one of the queue's end, and keeps to none: whatever the thread is on when it begins. So it passes
-/// only where nothing runs or waits, also when a message is sent right before it.
+/// takes the one of the queue's end, and keeps to none: whatever the thread is on when it begins. So it never
+/// passes, and a plain no does.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn an_answer_never_waits_for_the_owners_own_instance() {
@@ -452,7 +491,13 @@ async fn an_answer_never_waits_for_the_owners_own_instance() {
                     .expect("sent");
             }
             for _ in 0..2 {
-                soon(socket.next()).await.expect("open").expect("read");
+                let told = soon(socket.next()).await.expect("open").expect("read");
+                let told: Value =
+                    serde_json::from_str(told.to_text().expect("text")).expect("JSON");
+                if told["requestId"] == "2" {
+                    let error = &told["exit"]["cause"][0]["error"]["_tag"];
+                    assert_eq!(error, "FoldbotsGateRefused");
+                }
             }
             // The owner writes there once with an instance of their own picked, after all was stopped.
             commands(&talk, &thread, "thread.stop", json!({}))

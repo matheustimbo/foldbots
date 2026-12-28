@@ -14,6 +14,7 @@ use super::*;
 /// How the ids of what another client of T3 Code sends begin.
 const OTHER: &str = "other";
 const RESPOND: &str = "runtime-request.respond";
+const SEND: &str = "message.dispatch";
 const DISMISS: &str = "thread.user-input.dismiss";
 
 /// A request as T3 Code keeps it.
@@ -133,6 +134,21 @@ impl Lab {
 
     pub fn raise_question(&self, id: &str) {
         self.raise(None, record(id, "user_input"), asks(id, json!([color()])));
+    }
+
+    /// The bot asks something that no turn waits for.
+    fn raise_aside(&self, id: &str, questions: Value) {
+        let aside = json!({ "responseCapability": { "type": "message" } });
+        let aside = over(record(id, "user_input"), aside);
+        self.raise(None, aside, asks(id, questions));
+    }
+
+    /// What T3 Code was sent since the first message, of messages, answers and questions put aside.
+    fn answer_then_aside(&self) -> Vec<String> {
+        let state = self.t3.state();
+        let kinds = state.done.iter().filter_map(|c| c["type"].as_str());
+        let of = kinds.filter(|kind| [SEND, RESPOND, DISMISS].contains(kind));
+        of.skip(1).map(str::to_owned).collect()
     }
 
     /// What this program told T3 Code of requests, once it is `n` commands.
@@ -1059,27 +1075,166 @@ async fn an_answer_passes_a_message_that_waits_for_the_turn() {
     clean(server.stop().await);
 }
 
-/// The answer to a question that waits for no turn begins one, which names no provider instance and keeps
-/// to none behind another turn. It waits until none is there, and is not lost.
+/// The answer to a question that no turn waits for goes as a message of the owner's, on the bot's own instance and
+/// in T3 Code's words for it, and then the question is put aside. The owner reads that they answered.
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_no_turn_waits_for_goes_as_a_message() {
+    let both = json!([color(), sizes()]);
+    let maybe = over(color(), json!({ "required": false }));
+    let mut cases = tokio::task::JoinSet::new();
+    for (questions, replies, text) in [
+        (
+            json!([color()]),
+            vec![in_words("Blue, but light")],
+            "Which color?\nBlue, but light",
+        ),
+        (
+            both.clone(),
+            vec![picks(&["Red"]), picks(&["S", "M"])],
+            "Which color?\nRed\n\nWhich sizes?\nS, M",
+        ),
+        // Left out, as it may be.
+        (both, vec![picks(&["Red"]), picks(&[])], "Which color?\nRed"),
+        (
+            json!([maybe, sizes()]),
+            vec![picks(&[]), picks(&["S"])],
+            "Which sizes?\nS",
+        ),
+    ] {
+        cases.spawn(async move {
+            let lab = Lab::new().await;
+            // Its own turn still runs. That is no reason to wait.
+            let (server, mut owner) = lab.at_work().await;
+            lab.raise_aside("r", questions);
+            let asked = owner.asked("lia").await;
+            owner.replies(&asked, replies).await;
+            let put_aside = lab.told(1).await.pop().expect("one");
+            assert_eq!(put_aside["type"], DISMISS, "{text}");
+            assert_eq!(put_aside["requestId"], "r");
+            let sent = lab.t3.done(SEND).pop().expect("a message");
+            assert_eq!(sent["text"], text);
+            assert_eq!(sent["modelSelection"]["instanceId"], instance("lia"));
+            assert_eq!(lab.answer_then_aside(), [SEND, DISMISS]);
+            // On another device too, and after T3 Code told of the end.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let mut other = Owner::open(server.addr()).await;
+            for owner in [&mut owner, &mut other] {
+                let how = owner.until_ended("lia", &asked.request.request_id).await;
+                assert!(by_a_client(RequestAnswer::Reply)(&how), "{how:?}");
+            }
+            let said = clean(server.stop().await);
+            assert!(!said.contains("bot lia:"), "{said}");
+        });
+    }
+    while let Some(case) = cases.join_next().await {
+        case.expect("passed");
+    }
+}
+
+/// While a turn for another instance waits in the thread the answer waits too, and the question stays as it is.
 #[tokio::test]
-async fn an_answer_that_begins_a_turn_waits_until_none_runs() {
+async fn an_answer_waits_while_another_instance_has_something_there() {
     let lab = Lab::new().await;
     let (server, mut owner) = lab.at_work().await;
-    let aside = json!({ "responseCapability": { "type": "message" } });
-    let aside = over(record("r", "user_input"), aside);
-    lab.raise(None, aside, asks("r", json!([color()])));
+    lab.raise_aside("r", json!([color()]));
     let asked = owner.asked("lia").await;
-    let words = vec![in_words("Blue, but light")];
-    owner.replies(&asked, words).await;
+    let take_back = "queued-run.cancel";
+    let refuse = (take_back.to_owned(), vec!["Not now.".to_owned(); 2]);
+    lab.t3.state().refuse.extend([refuse]);
+    lab.t3.foreign(2, "queued", "outside");
+    lab.t3.until(|state| !state.refused.is_empty()).await;
+    owner.replies(&asked, vec![picks(&["Red"])]).await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(lab.t3.done(SEND).len(), 1);
     lab.told(0).await;
-    lab.t3.run(1, "completed");
-    let told = lab.told(1).await;
-    assert_eq!(
-        told[0]["answers"],
-        json!({ "Which color?": "Blue, but light" })
-    );
+    lab.told(1).await;
+    assert_eq!(lab.t3.done(take_back).len(), 1);
+    assert_eq!(lab.answer_then_aside(), [SEND, DISMISS]);
     clean(server.stop().await);
+}
+
+/// Either side dies at either step, before the command took effect or after, or the answer to it is lost alone:
+/// there is one message and one question put aside, in that order.
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_death_at_either_step_of_an_answer_doubles_and_loses_nothing() {
+    let mut cases = tokio::task::JoinSet::new();
+    for step in [SEND, DISMISS] {
+        for applied in [false, true] {
+            for dies in ["program", "t3 code", "nobody"] {
+                cases.spawn(dies_at(step, applied, dies));
+            }
+        }
+    }
+    while let Some(case) = cases.join_next().await {
+        case.expect("passed");
+    }
+}
+
+async fn dies_at(step: &'static str, applied: bool, dies: &'static str) {
+    let what = format!("{step}, applied: {applied}, dies: {dies}");
+    let mut lab = Lab::new().await;
+    let (mut server, mut owner) = lab.at_work().await;
+    lab.raise_aside("r", json!([color()]));
+    let asked = owner.asked("lia").await;
+    lab.t3.hold(step, applied);
+    owner.replies(&asked, vec![picks(&["Red"])]).await;
+    lab.t3.until(|state| state.holds).await;
+    let mut said = String::new();
+    match dies {
+        "program" => {
+            said = clean(server.kill().await);
+            server = lab.server().await;
+        }
+        "t3 code" => {
+            lab.t3.stop().await;
+            lab.t3.again().await;
+        }
+        _ => {}
+    }
+    lab.t3
+        .until(|state| state.done.iter().any(|c| c["type"] == DISMISS))
+        .await;
+    // Time to do something twice.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(lab.answer_then_aside(), [SEND, DISMISS], "{what}");
+    let asked_all = lab.t3.until_asked(2).await;
+    assert_eq!(asked_all, ["go", "Which color?\nRed"], "{what}");
+    let mut owner = Owner::open(server.addr()).await;
+    let how = owner.until_ended("lia", &asked.request.request_id).await;
+    assert!(by_a_client(RequestAnswer::Reply)(&how), "{what}: {how:?}");
+    said += &clean(server.stop().await);
+    assert!(!said.contains("your answer came after"), "{what}: {said}");
+    assert!(!said.contains("did not take your answer"), "{what}: {said}");
+}
+
+/// Someone answers in T3 Code's own app, or puts the question aside there, before this program hears of it. What
+/// the owner answered in this app reaches the bot all the same, and they read that they answered.
+#[tokio::test]
+async fn an_end_in_t3_code_between_the_steps_takes_nothing_from_the_owner() {
+    for theirs in [
+        json!({ "type": DISMISS, "requestId": "r" }),
+        json!({ "type": RESPOND, "requestId": "r", "answers": { "Which color?": "Blue" } }),
+    ] {
+        let lab = Lab::new().await;
+        let (server, mut owner) = lab.at_work().await;
+        lab.raise_aside("r", json!([color()]));
+        let asked = owner.asked("lia").await;
+        lab.t3.hold(SEND, true);
+        owner.replies(&asked, vec![picks(&["Red"])]).await;
+        lab.t3.until(|state| state.holds).await;
+        lab.t3.other("other-1", theirs).expect("taken");
+        lab.t3.answers_held();
+        assert_eq!(lab.t3.until_asked(2).await[1], "Which color?\nRed");
+        let how = owner.until_ended("lia", &asked.request.request_id).await;
+        assert!(by_a_client(RequestAnswer::Reply)(&how), "{how:?}");
+        // What the owner writes next is not kept behind it.
+        owner.write("lia", "more").await;
+        assert_eq!(lab.t3.until_asked(3).await[2], "more");
+        let said = clean(server.stop().await);
+        assert!(!said.contains("bot lia:"), "{said}");
+    }
 }
 
 /// A turn that waits for an answer nobody can give is stopped: one whose request cannot be read, or
@@ -1615,8 +1770,9 @@ async fn a_restart_of_t3_code_keeps_the_question_alone() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     lab.told(0).await;
     lab.t3.state().instances.insert(instance("lia"), own);
-    let told = lab.told(1).await;
-    assert_eq!(told[0]["answers"], json!({ "Which color?": "Red" }));
+    assert_eq!(lab.told(1).await[0]["type"], DISMISS);
+    assert_eq!(lab.t3.until_asked(2).await[1], "Which color?\nRed");
+    lab.t3.run(2, "running");
     owner.until_it("lia", BotActivity::Working).await;
     lab.t3.say(2, "m2", "Red it is.", false);
     lab.t3.run(2, "completed");
@@ -2044,8 +2200,9 @@ async fn a_bot_asks_first_before_an_answer_begins_its_turn() {
     {
         let state = lab.t3.state();
         let done: Vec<_> = state.done.iter().map(|c| c["type"].clone()).collect();
-        let at = |kind: &str| done.iter().position(|done| done == kind).expect(kind);
-        assert!(at("thread.runtime-mode.set") < at(RESPOND), "{done:?}");
+        let at = |kind: &str| done.iter().rposition(|done| done == kind).expect(kind);
+        assert!(at("thread.runtime-mode.set") < at(SEND), "{done:?}");
+        assert!(at(SEND) < at(DISMISS), "{done:?}");
         assert_eq!(
             state.threads[&thread].about["runtimeMode"],
             "approval-required"

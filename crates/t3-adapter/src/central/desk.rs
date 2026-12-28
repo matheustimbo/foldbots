@@ -22,6 +22,10 @@
 //! theirs came, as with the turn that a pause cut, their words go to the bot as a message of theirs would:
 //! see [`Came::TooLate`].
 //!
+//! **The answer to a question that no turn waits for goes as a message**, on the bot's own instance, and then the
+//! question is put aside: see [`Came::AsMessage`]. Both have ids made from the request's, so whichever of the two a
+//! crash comes after, the answer comes again and each is there once.
+//!
 //! **"Stop the task" ends the turn that asked**, whatever became of the request meanwhile, and is done
 //! only once that turn is over. No other turn is ever ended for it.
 //!
@@ -100,7 +104,7 @@ enum Stage {
 }
 
 /// What became of the owner's answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Came {
     /// It is to come again later.
     Again,
@@ -108,6 +112,8 @@ pub(super) enum Came {
     Done,
     /// Nobody waits for it any more, and nobody answered. Its words are still to reach the bot.
     TooLate,
+    /// It is to go as this message, and then to come here again, as one that was sent.
+    AsMessage(String),
 }
 
 impl Came {
@@ -350,12 +356,13 @@ impl Desk {
     }
 
     /// Hands T3 Code the owner's answer. One that comes again goes under the same id, so T3 Code has it
-    /// once.
+    /// once. Of one that was `sent` as a message, only the question is still to be put aside.
     pub async fn answer(
         &mut self,
         at: &At<'_>,
         key: &Key,
         answer: &Answer,
+        sent: bool,
         turns: &Story,
     ) -> Result<Came, Trouble> {
         let done = |done| if done { Came::Done } else { Came::Again };
@@ -369,6 +376,10 @@ impl Desk {
         let mut cases = self.cases.iter_mut();
         let case = cases.find(|(id, _)| ids::request(at.thread, id) == *key);
         let Some((_, case)) = case else {
+            let message = ids::message(&ids::answer(key), at.place.generation);
+            if sent || turns.has(&message) {
+                return Ok(Came::Done);
+            }
             match self.past.get(key) {
                 Some(past) if stops => {
                     // Of an old request T3 Code can leave out which turn asked.
@@ -395,10 +406,20 @@ impl Desk {
             Stage::TooLate => return Ok(Came::TooLate),
             Stage::Open | Stage::Answered => {}
         }
-        if !case.may_go(at, answer).await? {
+        if !case.may_go(at).await? {
             return Ok(Came::Again);
         }
         case.stage = Stage::Answered;
+        if sent {
+            // Whoever else ended the question meanwhile, the owner's answer went.
+            let way = |case: &Case| case.request.dismiss().map(Way::PutAside);
+            case.tell(at, Does::Answer, way).await?;
+            case.stage = Stage::Over;
+            return Ok(Came::Done);
+        }
+        if let Some(text) = answer::as_message(&case.request, answer) {
+            return Ok(Came::AsMessage(text));
+        }
         // T3 Code ends the turn with the `cancel` of a tool, and none with a question put aside.
         let aside = case.request.dismiss().is_ok();
         let heard = case.answer(at, answer).await?;
@@ -631,15 +652,12 @@ impl Case {
         Ok(())
     }
 
-    /// Whether an answer may reach T3 Code now. One to a question that waits for no turn begins a
-    /// turn, on whatever instance the thread is on, and waits here until nothing runs or waits there. A no
-    /// without a word begins none. No answer reaches a bot the owner paused.
-    async fn may_go(&self, at: &At<'_>, answer: &Answer) -> Result<bool, Trouble> {
+    /// Whether an answer may reach T3 Code now. One to a question that no turn waits for begins a turn, and
+    /// waits until the thread is on the bot's own instance and in its mode. No answer reaches a bot the owner
+    /// paused.
+    async fn may_go(&self, at: &At<'_>) -> Result<bool, Trouble> {
         let aside = *self.request.response_capability() == ResponseCapability::Message;
-        let goes = !aside
-            || at.link.runs_here(at.client, at.place, at.thread).await?
-                && (matches!(answer, Answer::Deny | Answer::Dismiss | Answer::CancelTask)
-                    || at.link.is_idle(at.client, at.thread).await?);
+        let goes = !aside || at.link.runs_here(at.client, at.place, at.thread).await?;
         Ok(goes && !at.place.is_paused())
     }
 

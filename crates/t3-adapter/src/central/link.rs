@@ -629,8 +629,7 @@ impl Link {
         Ok(matches!(held, Held::Here(thread) if own(&thread)))
     }
 
-    /// Whether nothing runs or waits in the thread. What names no instance begins there at once then, on the one
-    /// the thread is on, and the node's gate lets it pass only so.
+    /// Whether nothing runs or waits in the thread.
     pub async fn is_idle(&self, client: &Connection, id: &ThreadId) -> Result<bool, Trouble> {
         let now = self.work(client, id).await?;
         let mut runs = now.iter().flat_map(|now| &now.runs);

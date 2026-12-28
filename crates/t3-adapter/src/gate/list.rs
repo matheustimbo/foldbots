@@ -18,7 +18,7 @@
 //! | `queue.resume` | all that the thread holds, each on its own | [`Of::Next`] |
 //! | `thread.runtime-mode.set` | the next that waits, on its own; and it is the mode of whatever runs after | [`Of::Next`] |
 //! | `runtime-request.respond`, `live` | what waits in the session that asks goes on there | the instance of that session |
-//! | the same, `message` | a message that names no instance (`Orchestrator.dispatchRuntimeRequestRespond`). Nothing runs or waits: it begins at once, on the thread's. A turn runs: into that one, or behind it. Behind others it gets the instance of **the queue's end** (`queueTailModelSelection`), is marked `followsThreadSelection`, and so runs on whatever the thread is on by then | nothing runs or waits, and the thread is on a bot's |
+//! | the same, `message` | a message that names no instance (`Orchestrator.dispatchRuntimeRequestRespond`). Nothing runs or waits: it begins at once, on the thread's. A turn runs: into that one, or behind it. Behind others it gets the instance of **the queue's end** (`queueTailModelSelection`), is marked `followsThreadSelection`, and so runs on whatever the thread is on by then | **it never passes**. The connector sends the owner's words as a `message.dispatch`, which names the instance, and then puts the question aside |
 //! | the same, a no | with `live` as above; with `message` nothing | with `message`, what waits does not count |
 //! | `thread.user-input.dismiss` | nothing: it is a no, and for `message` alone | as a no |
 //! | `run.interrupt` | the next that waits, on its own, as it would when the turn ends by itself. No word of the caller's is in it | nothing |
@@ -149,11 +149,10 @@ pub(super) fn is_a_bots(now: &Value, of: &Of, bots: &Bots) -> bool {
             let session = sessions.find(|session| session["id"] == way["providerSessionId"]);
             session.is_some_and(|session| own(&session["providerInstanceId"]))
         }
-        // The answer begins a turn. Behind another it would keep to no instance, so nothing may run or wait.
-        Some("message") => *only_no || !runs.iter().any(|run| open(&run)),
         // Nothing takes it any more.
         Some("not_resumable") => true,
-        // A way that came to T3 Code later. The turn must not wait for ever, so a no passes.
+        // With `message`, T3 Code makes a message of any other answer, which keeps to no instance. The rest are
+        // ways that came to T3 Code later. The turn must not wait for ever, so a no passes.
         Some(_) => *only_no,
         None => false,
     }

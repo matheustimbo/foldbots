@@ -295,6 +295,11 @@ impl TurnStreamItem {
         self.requests.ended()
     }
 
+    /// The requests this item tells of that no turn waits for, ended ones too.
+    pub(crate) fn asides(&self) -> impl Iterator<Item = &RuntimeRequestId> {
+        self.requests.asides()
+    }
+
     /// The turns of the requests this item tells of, ended ones too.
     pub(crate) fn asked_in(&self) -> impl Iterator<Item = (&RuntimeRequestId, &RunId)> {
         self.requests.asked_in()
