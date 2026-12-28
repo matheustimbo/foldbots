@@ -1059,6 +1059,29 @@ async fn an_answer_passes_a_message_that_waits_for_the_turn() {
     clean(server.stop().await);
 }
 
+/// The answer to a question that waits for no turn begins one, which names no provider instance and keeps
+/// to none behind another turn. It waits until none is there, and is not lost.
+#[tokio::test]
+async fn an_answer_that_begins_a_turn_waits_until_none_runs() {
+    let lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    let aside = json!({ "responseCapability": { "type": "message" } });
+    let aside = over(record("r", "user_input"), aside);
+    lab.raise(None, aside, asks("r", json!([color()])));
+    let asked = owner.asked("lia").await;
+    let words = vec![in_words("Blue, but light")];
+    owner.replies(&asked, words).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    lab.told(0).await;
+    lab.t3.run(1, "completed");
+    let told = lab.told(1).await;
+    assert_eq!(
+        told[0]["answers"],
+        json!({ "Which color?": "Blue, but light" })
+    );
+    clean(server.stop().await);
+}
+
 /// A turn that waits for an answer nobody can give is stopped: one whose request cannot be read, or
 /// that never says what it asks and takes no refusal, one whose refusal T3 Code could not hand to the
 /// bot, and one that takes neither the owner's answer nor any other.

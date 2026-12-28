@@ -395,7 +395,7 @@ impl Desk {
             Stage::TooLate => return Ok(Came::TooLate),
             Stage::Open | Stage::Answered => {}
         }
-        if !case.may_go(at).await? {
+        if !case.may_go(at, answer).await? {
             return Ok(Came::Again);
         }
         case.stage = Stage::Answered;
@@ -632,13 +632,14 @@ impl Case {
     }
 
     /// Whether an answer may reach T3 Code now. One to a question that waits for no turn begins a
-    /// turn, on whatever instance the thread is on, and waits here until nothing runs or waits there.
-    /// None reaches a bot the owner paused.
-    async fn may_go(&self, at: &At<'_>) -> Result<bool, Trouble> {
+    /// turn, on whatever instance the thread is on, and waits here until nothing runs or waits there. A no
+    /// without a word begins none. No answer reaches a bot the owner paused.
+    async fn may_go(&self, at: &At<'_>, answer: &Answer) -> Result<bool, Trouble> {
         let aside = *self.request.response_capability() == ResponseCapability::Message;
         let goes = !aside
             || at.link.runs_here(at.client, at.place, at.thread).await?
-                && at.link.is_idle(at.client, at.thread).await?;
+                && (matches!(answer, Answer::Deny | Answer::Dismiss | Answer::CancelTask)
+                    || at.link.is_idle(at.client, at.thread).await?);
         Ok(goes && !at.place.is_paused())
     }
 
