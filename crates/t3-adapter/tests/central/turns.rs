@@ -28,7 +28,7 @@ pub struct Ear {
 
 impl Hears for Ear {
     fn report<'a>(&'a self, _: &'a BotId, report: Report) -> BoxFuture<'a, Result<(), Refused>> {
-        self.heard.lock().expect("a lock").push(report);
+        self.heard.lock().expect("a lock").push(timeless(report));
         std::future::ready(Ok(())).boxed()
     }
 
@@ -41,6 +41,16 @@ impl Hears for Ear {
         let open = if bot.0 == "lia" { open } else { Vec::new() };
         std::future::ready(Ok(open)).boxed()
     }
+}
+
+/// The same without when the bot came to it, which is T3 Code's to say.
+fn timeless(mut report: Report) -> Report {
+    if let Report::Began { at, .. } | Report::Steps { at, .. } | Report::Ended { at, .. } =
+        &mut report
+    {
+        *at = None;
+    }
+    report
 }
 
 impl Ear {
@@ -132,12 +142,19 @@ impl With {
 }
 
 fn began(turn: &Turn) -> Report {
-    Report::Began { turn: turn.clone() }
+    Report::Began {
+        turn: turn.clone(),
+        at: None,
+    }
 }
 
 fn ended(turn: &Turn, how: TurnEnd) -> Report {
     let turn = turn.clone();
-    Report::Ended { turn, how }
+    Report::Ended {
+        turn,
+        at: None,
+        how,
+    }
 }
 
 /// The bot gives its steps in the first turn of this thread.
@@ -152,6 +169,7 @@ fn gives_steps(thread: &str) -> Value {
 fn given(turn: &Turn) -> Report {
     Report::Steps {
         turn: turn.clone(),
+        at: None,
         title: "Links".into(),
         steps: vec![central::engine::GivenStep {
             text: "Read".into(),
@@ -216,6 +234,8 @@ async fn a_restart_of_t3_code_leaves_each_turn_one_end() {
     })
     .await;
     with.owner.until_it("lia", BotActivity::Working).await;
+    // Once more, for the service to know since when the bot is at it.
+    with.hears(&[began(&turn)]).await;
     with.lab.t3.run(2, "completed");
     with.hears(&[ended(&turn, TurnEnd::Completed)]).await;
 
@@ -266,7 +286,8 @@ async fn the_answer_after_a_restart_goes_on_with_the_turn_that_asked() {
     let sent = with.lab.t3.done(SEND).pop().expect("the answer");
     assert_eq!(sent["text"], "Which color?\nRed");
     with.lab.t3.run(2, "completed");
-    with.hears(&[ended(&turn, TurnEnd::Completed)]).await;
+    with.hears(&[began(&turn), ended(&turn, TurnEnd::Completed)])
+        .await;
     with.end().await;
 }
 
@@ -299,6 +320,8 @@ async fn a_turn_an_answer_began_is_the_one_that_asked() {
             with.lab.t3.run(1, "completed");
             with.hears(&[]).await;
             with.lab.t3.run(2, "running");
+            // Once more, for the service to know since when the bot is at it.
+            with.hears(&[began(&turn)]).await;
         } else {
             with.lab.t3.run(2, "running");
             *with.inside.engine.0.write().await = None;
@@ -468,7 +491,8 @@ async fn a_stopped_turn_does_not_go_on_after_a_restart() {
         done.any(|c| c["type"] == INTERRUPT && c["runId"] == "run-3")
     };
     with.lab.t3.until(of_three).await;
-    with.hears(&[ended(&turn, TurnEnd::Stopped)]).await;
+    with.hears(&[began(&turn), ended(&turn, TurnEnd::Stopped)])
+        .await;
     with.end().await;
 }
 
@@ -978,6 +1002,9 @@ async fn a_turn_whose_end_was_told_before_the_move_is_stopped_there_before_its_n
             }
         })
         .await;
+        // One taken just before the connector saw the new thread is kept, and ends the turn as it looks there.
+        let ends = |state: &t3::State| state.done.iter().any(|c| c["type"] == INTERRUPT);
+        with.t3().until(ends).await;
         let ends = with.t3().done(INTERRUPT);
         assert_eq!(ends.len(), 1, "{ends:?}");
         assert_eq!(ends[0]["threadId"], with.threads()[1].as_str());
@@ -1102,7 +1129,7 @@ async fn of_two_cut_turns_the_one_that_asked_goes_on_after_a_start() {
             .until(|state| state.done.iter().any(|c| c["type"] == aside))
             .await;
         with.lab.t3.run(3, "running");
-        with.hears(&[]).await;
+        with.hears(&[began(&first)]).await;
         *with.inside.engine.0.write().await = None;
         if long {
             let thread = with.lab.t3.thread();

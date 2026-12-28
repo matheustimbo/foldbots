@@ -2250,6 +2250,57 @@ async fn a_thread_is_in_its_mode_before_any_turn() {
     clean(server.stop().await);
 }
 
+/// The file has the bot ask first, and a turn that T3 Code did not tell of yet does not ask. Nothing is said of the
+/// mode that cannot be set back meanwhile. Once T3 Code tells of the turn, it is stopped and the owner hears of it, and
+/// the bot asks first again.
+#[tokio::test]
+async fn a_turn_that_does_not_ask_and_is_not_told_yet_is_stopped_once_it_is() {
+    let lab = Lab::new().await;
+    let (server, _) = lab.at_work().await;
+    lab.t3.run(1, "completed");
+    clean(server.kill().await);
+    lab.asks_first(&["lia"]);
+    let server = lab.server().await;
+    let set = "thread.runtime-mode.set";
+    server.says("and asks first").await;
+    let thread = lab.t3.thread();
+    {
+        let mut state = lab.t3.state();
+        let held = state.threads.get_mut(&thread).expect("it");
+        let mut run = held.runs[0].clone();
+        run["id"] = json!("run-2");
+        run["userMessageId"] = json!("another");
+        run["status"] = json!("running");
+        run["completedAt"] = Value::Null;
+        held.runs.push(run);
+    }
+    lab.t3.set("runtimeMode", json!("full-access"));
+    lab.t3
+        .until(|state| state.refused.iter().any(|c| c["type"] == set))
+        .await;
+    // Time to tell.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let line = "does not let the mode of its thread be set";
+    assert!(!server.said().contains(line), "{}", server.said());
+    assert_eq!(lab.t3.done("thread.stop").len(), 0);
+
+    lab.t3.run(2, "running");
+    server
+        .says("a turn ran in its thread in a mode in which it acts without asking you")
+        .await;
+    lab.t3
+        .until(|state| {
+            let held = &state.threads[&thread];
+            held.runs[1]["status"] == "interrupted"
+                && held.about["runtimeMode"] == "approval-required"
+        })
+        .await;
+    assert_eq!(lab.t3.done("thread.stop").len(), 1);
+    assert_eq!(lab.t3.done(set).len(), 2);
+    let said = clean(server.stop().await);
+    assert!(!said.contains(line), "{said}");
+}
+
 /// A turn that runs in a mode in which the bot does not ask is stopped and told, when the file says
 /// that it asks first. A bot the file says nothing of goes on: it acts at once.
 #[tokio::test]

@@ -400,6 +400,7 @@ async fn a_bot_made_from_the_app_answers_its_first_message_beside_those_of_the_f
         Ability::ChangeFolder,
         Ability::Channels,
         Ability::Spaces,
+        Ability::Tasks,
     ];
     assert_eq!(abilities, Some(owner::list(all)));
 
@@ -1241,7 +1242,7 @@ async fn a_record_the_node_cannot_read_is_told_on_the_terminal_alone() {
     clean(server.stop().await);
 }
 
-/// Today's files: nothing is offered, nothing is said of a computer, and the bots work as they did.
+/// Today's files: nothing is offered of the computer, nothing is said of it, and the bots work as they did.
 #[tokio::test]
 async fn a_node_without_the_section_leaves_everything_as_it_is_today() {
     let mut two = Two::new().await;
@@ -1256,7 +1257,8 @@ async fn a_node_without_the_section_leaves_everything_as_it_is_today() {
     let server = two.lab.server().await;
     let mut owner = Owner::open(server.addr()).await;
     let state = owner.client.state().await;
-    assert_eq!(state.abilities.map(List::into_vec).unwrap_or_default(), []);
+    let abilities = state.abilities.map(List::into_vec).unwrap_or_default();
+    assert_eq!(abilities, [Ability::Tasks]);
     assert_eq!(state.computer, None);
     let make = asks_for(&mut owner.client, "Pipa", fresh("convites")).await;
     match owner.client.ask(Command::MakeBot(make)).await {

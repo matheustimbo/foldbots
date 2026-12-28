@@ -52,6 +52,9 @@ lab() {
   printf '#!/bin/bash\nexport A=1\nexec %s/path/the-program "$@"\n' "$at" >"$at/path/system/claude"
   chmod 755 "$at/path/claude" "$at/path/system/claude"
   made_up_systemd
+  # The jail itself never runs here, so whether this computer lets one start is a case's own to say.
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"$0.asked"\n' >"$at/bwrap"
+  chmod 755 "$at/bwrap"
   page=$((ports + 2 * $2)) engine=$((ports + 2 * $2 + 1))
 }
 
@@ -151,7 +154,7 @@ as_owner() {
   exec env -i --default-signal HOME="$at/home" PATH="$at/path:$at/path/system:/usr/bin:/bin" LANG=C.UTF-8 \
     ANTHROPIC_BASE_URL=http://127.0.0.1:9 OWNERS_OWN=MADE-UP-word FOLDBOTS_TEST="$test" FOLDBOTS_TEST_BUILT="$built" \
     FOLDBOTS_TEST_PAGE_PORT="$page" FOLDBOTS_TEST_ENGINE_PORT="$engine" FOLDBOTS_TEST_SOURCE="$at/published" \
-    ${hold:+FOLDBOTS_TEST_HOLD="$hold"} ${keep:+FOLDBOTS_TEST_KEEP="$keep"} "$@"
+    FOLDBOTS_TEST_BWRAP="$at/bwrap" ${hold:+FOLDBOTS_TEST_HOLD="$hold"} ${keep:+FOLDBOTS_TEST_KEEP="$keep"} "$@"
 }
 
 # The script as a person runs it, with no terminal. What it says goes to $said, how it ended to $code.
@@ -4173,6 +4176,333 @@ autostart_leaves_a_broken_pipe_as_a_terminal_does() {
   is 0
   until_true updater_runs
   ! deaf_to_pipes "$(pid updater)" || die "what the computer starts is deaf to a broken pipe"
+  run stop
+  is 0
+}
+
+# --- No wall -----------------------------------------------------------------------------------------
+
+NO_WALL="can do on this computer what your user can"
+# Whether version $1 has no wall, by its own file.
+open_wide() { grep -qxF '  "wall": "none",' "$test/v/$1/node.json" && ! grep -qE 'upstream"|bwrap|jail-entry|claude-login-in-jail' "$test/v/$1/node.json"; }
+walled() { ! grep -q '"wall"' "$test/v/$1/node.json" && grep -q /usr/bin/bwrap "$test/v/$1/node.json"; }
+
+setup_with_no_wall_says_what_it_means_and_needs_a_yes() {
+  local answer
+  run setup --no-wall
+  is 1
+  says "$NO_WALL"
+  says "setup --no-wall --yes"
+  says "sudo"
+  says "Even if you tell a bot to ask first, it does not ask for what your own Claude Code settings already allow."
+  [ ! -e "$test" ] || die "it made the folder without a yes"
+  for answer in no ''; do
+    at_a_terminal setup --no-wall
+    answered "$answer"
+    is 1
+    says "Nothing was done"
+    [ ! -e "$test" ] || die "it made the folder after \"$answer\""
+  done
+  # Enter for each of the three that it asks then.
+  at_a_terminal setup --no-wall
+  answered $'yes\n\n\n'
+  is 0
+  open_wide 1 || die "a yes did nothing"
+}
+
+setup_takes_no_wall_from_its_variable_too() {
+  local word
+  for word in maybe none true; do
+    code=0
+    said="$(as_owner FOLDBOTS_TEST_NO_WALL="$word" "$script" setup --yes 2>&1 </dev/null)" || code=$?
+    is 1
+    says FOLDBOTS_TEST_NO_WALL
+    [ ! -e "$test" ] || die "it made the folder with \"$word\""
+  done
+  code=0
+  said="$(as_owner FOLDBOTS_TEST_NO_WALL=0 "$script" setup --yes 2>&1 </dev/null)" || code=$?
+  is 0
+  walled 1 || die "a no took the wall away"
+  run clean --yes
+  is 0
+  code=0
+  said="$(as_owner FOLDBOTS_TEST_NO_WALL=1 "$script" setup --yes 2>&1 </dev/null)" || code=$?
+  is 0
+  says "$NO_WALL"
+  open_wide 1 || die "the variable did nothing"
+}
+
+setup_has_a_wall_by_default() {
+  run setup --yes
+  is 0
+  hides "$NO_WALL"
+  walled 1 || die "there is no wall"
+  run status
+  hides "No wall"
+}
+
+# All that the bot is given, whole. Its environment is what the owner's terminal has, by a closed list: neither
+# their model server nor their private word is on it.
+setup_with_no_wall_gives_the_bot_what_the_owner_has() {
+  code=0
+  said="$(as_owner LC_ALL=pt_BR.UTF-8 SSH_AUTH_SOCK=/made/up "$script" setup --no-wall --yes 2>&1 </dev/null)" || code=$?
+  is 0
+  # shellcheck disable=SC2016 # It is JavaScript.
+  "$node" -e '
+    const [test, home, engine, path] = process.argv.slice(1), at = `${test}/bots/lia`, one = `${test}/v/1`;
+    const file = JSON.parse(require("fs").readFileSync(`${one}/node.json`));
+    const env = [["PATH", path], ["LANG", "C.UTF-8"], ["LC_ALL", "pt_BR.UTF-8"], ["SSH_AUTH_SOCK", "/made/up"]];
+    const launch = { home, env, provider: `${test}/claude/claude`, label: test };
+    require("assert").deepStrictEqual(file, {
+      format: 1, run: `${test}/run`, launcher: `${one}/bin/foldbots-launch`, policy: `${one}/policy.json`, wall: "none",
+      bots: [{ id: "lia", provider: "claude-code", socket_dir: `${at}/exit`, launch: { project: `${at}/project`, private: `${at}/private`, state: `${at}/state`, ...launch } }],
+      app: { home: `${test}/app`, never: file.app?.never, not_searched: [], models: { strongest: "claude-opus-5-6", fastest: "claude-sonnet-5-6" }, bot: { provider: "claude-code", launch } },
+      engine: { endpoint: `http://127.0.0.1:${engine}`, session: `${test}/keys/engine-node`, cli: `${one}/bin/t3`, base_dir: `${one}/engine`, model: "claude-opus-5-6" },
+    })' "$test" "$at/home" "$engine" "$at/path:$at/path/system:/usr/bin:/bin" || die "the bot is given something else"
+  forbids 1 "$test" || die "a bot made in the app may have the test folder"
+  ! grep -rqF -e MADE-UP-LOGIN -e MADE-UP-word "$test" || die "the login or the owner's own word was copied"
+  # Another account's login is named, and no more than that.
+  run clean --yes
+  is 0
+  mv "$at/home/.claude" "$at/home/.claude-work"
+  run setup --no-wall --yes --login "$at/home/.claude-work"
+  is 0
+  [ "$(grep -cF "\"claude_config_dir\": \"$at/home/.claude-work\"" "$test/v/1/node.json")" = 2 ] || die "it does not name the other login"
+}
+
+# A computer where nobody may make a namespace, as one whose AppArmor forbids it.
+setup_with_no_wall_needs_nothing_that_a_wall_does() {
+  local own="$at/home"
+  printf '#!/bin/bash\necho "unshare: Operation not permitted" >&2\nexit 1\n' >"$at/path/unshare"
+  chmod 755 "$at/path/unshare"
+  # shellcheck disable=SC2016 # They are the startup file's own words.
+  printf 'exec -a left-by-the-shell-%s sleep 300 &\nPATH="$HOME/flutter/bin:$PATH"\n' "$page" >"$own/.bashrc"
+  run setup --yes
+  is 1
+  says "user namespaces"
+  says "--no-wall"
+  [ ! -e "$test" ] || die "a computer with no walls got a test"
+  run setup --no-wall --yes
+  is 0
+  open_wide 1 || die "it is not set up"
+  forbids 1 "$own/flutter/bin" || die "it did not ask the shell"
+  takes_bots 1 || die "the app makes no bots"
+  [ -z "$(naming "left-by-the-shell-$page")" ] || die "what a startup file began still runs"
+}
+
+# A computer that lets bubblewrap start and refuses the mount that the launcher makes in it, as Ubuntu's AppArmor
+# does. The namespaces alone tell nothing of that.
+setup_finds_a_wall_that_cannot_mount() {
+  run setup --yes
+  is 0
+  local launchers
+  launchers="$(sed -n '/^const NAMESPACE/,/^];/p' "$root/crates/launch/src/run.rs" | sed -n 's/^ *"\(.*\)",$/\1/p')"
+  [ "$(cat "$at/bwrap.asked")" = "$launchers"$'\nunshare\n-m\ntrue' ] || die "it does not try what the launcher does: $(cat "$at/bwrap.asked")"
+  run clean --yes
+  is 0
+  printf '#!/bin/sh\necho "unshare: unshare failed: Operation not permitted" >&2\nexit 1\n' >"$at/bwrap"
+  run setup --yes
+  is 1
+  says "AppArmor"
+  says "unshare failed: Operation not permitted"
+  says "setup --no-wall"
+  hides "Ready"
+  [ ! -e "$test" ] || die "a computer whose wall cannot start got a test"
+  run setup --no-wall --yes
+  is 0
+}
+
+# What a bot is left without a word is what nobody can look for.
+setup_with_no_wall_refuses_an_environment_it_cannot_hand_on() {
+  local long
+  long="$(printf '/a%.0s' $(seq 2100))"
+  refuses() {
+    code=0
+    said="$(as_owner "$1" "$script" setup --no-wall --yes 2>&1 </dev/null)" || code=$?
+    is 1
+    says "$2"
+    [ ! -e "$test" ] || die "it made the folder"
+  }
+  refuses PATH="$at/path:$at/path/system:/usr/bin:/bin:$long" "Your PATH is longer"
+  refuses TZ=$'a\nb' "Your TZ has"
+  refuses TZ=$'a\xff' "Your TZ has"
+}
+
+# A conversation goes on where its bot can still find it, and that is another place with a wall.
+setup_does_not_take_the_wall_from_a_test_that_has_one() {
+  run setup
+  is 0
+  local before
+  before="$(cat "$test/made-by-first-bot" "$test/v/1/node.json")"
+  run setup --no-wall --yes
+  is 1
+  says "clean"
+  [ "$before" = "$(cat "$test/made-by-first-bot" "$test/v/1/node.json")" ] && [ "$(ls "$test/v")" = 1 ] || die "it changed something"
+  walled 1 || die "the wall is gone"
+}
+
+no_wall_is_kept() {
+  open_wide "$1" || die "version $1 has a wall, or half of one"
+  run status
+  is 0
+  [ "$(grep -c "$NO_WALL" <<<"$said")" = 1 ] || die "status does not say it in one line"
+}
+
+update_back_and_setup_keep_no_wall() {
+  versions
+  run setup --no-wall --yes
+  is 0
+  no_wall_is_kept 1
+  run start
+  is 0
+  publish 2
+  # A session of a bot has the owner's home, so its label is what tells that it is one.
+  (exec setsid env -i HOME="$at/home" FOLDBOTS_LAUNCH_LABEL="$test" "$node" "$root/scripts/first-bot-stand-in.mjs" session "$at/orders") &
+  local bot=$!
+  until_true grep -qx session "$at/orders/session"
+  run update --yes
+  is 0
+  says "The bot is at work"
+  ! runs "$bot" || die "the bot of the old version still works"
+  no_wall_is_kept 2
+  run back --yes
+  is 0
+  no_wall_is_kept 1
+  run stop
+  is 0
+  own_git -C "$at/checkout" pull -q
+  run setup
+  is 0
+  says "$NO_WALL"
+  no_wall_is_kept 3
+}
+
+stop_ends_a_session_with_no_wall() {
+  run setup --no-wall --yes
+  is 0
+  run start
+  is 0
+  local one
+  (exec setsid env -i HOME="$at/home" FOLDBOTS_LAUNCH_LABEL="$test" "$node" "$root/scripts/first-bot-stand-in.mjs" stubborn "$at/orders") &
+  one=$!
+  until_true grep -qx stubborn "$at/orders/session"
+  run stop
+  is 0
+  # What a bot started as root is not to be seen from here, so nothing is claimed of it.
+  hides "no process and no mount"
+  says "Stopped: no process of yours that can be seen from here, and no mount of the test, is left."
+  says "What a bot started with sudo, whoever it runs as,"
+  ! runs "$one" || die "a part of the session still runs"
+}
+
+# Has the disk of a case watched. `gnusync` writes down what it was asked to put there, as it was at that moment.
+# `mv` writes down each name that it gives, and `early` before it for what was not on the disk by then: a power
+# cut could leave that name with nothing in it. A log, a name for a moment, and what is to be deleted may be so.
+watch_disk() {
+  : >"$at/orders/disk"
+  printf '#!/bin/bash\ndisk=%q\n' "$at/orders/disk" | tee "$at/path/gnusync" >"$at/path/mv"
+  cat >>"$at/path/gnusync" <<'SYNC'
+[ "$1" = -- ] && shift && [ "$#" -gt 0 ] || exit 1
+for one; do
+  [ -e "$one" ] || exit 1
+  printf 'disk %s\n' "$one"
+  [ ! -f "$one" ] || stat -c 'whole %d:%i %s %y' -- "$one"
+done >>"$disk"
+SYNC
+  cat >>"$at/path/mv" <<'MV'
+from="${*: -2:1}" to="${*: -1}" looked=()
+case "$to" in
+  *.new | *.asked | *.before | *.old) exec /usr/bin/mv "$@" ;;
+  # The file `version` makes a version of its folder, so all of that counts then, and none of it before.
+  */v/*/version) looked=("${to%/*}") ;;
+  */v/*/*) [ -e "${to%"${to#*/v/*/}"}version" ] && looked=("$from") ;;
+  *) looked=("$from") ;;
+esac
+[ "${#looked[@]}" = 0 ] || while IFS= read -r -d '' one; do
+  grep -qxF -- "$(stat -c 'whole %d:%i %s %y' -- "$one")" "$disk" || printf 'early %s of %s\n' "$one" "$to" >>"$disk"
+done < <(find "${looked[@]}" -type f -print0)
+printf 'name %s\n' "$to" >>"$disk"
+exec /usr/bin/mv "$@"
+MV
+  chmod 755 "$at/path/gnusync" "$at/path/mv"
+}
+
+# Whether the name $1 was given, and is on the disk itself: its folder was put there after.
+is_kept() {
+  awk -v name="name $1" -v folder="disk ${1%/*}" '$0 == name { given = 1; kept = 0 } $0 == folder { kept = given } END { exit !kept }' \
+    "$at/orders/disk" || die "a power cut could take away $1"
+}
+
+nothing_early() { ! grep '^early ' "$at/orders/disk" || die "a power cut after \`$1\` could leave these with nothing in them"; }
+
+setup_and_all_after_it_put_a_file_on_the_disk_before_its_name() {
+  versions
+  watch_disk
+  run setup --no-wall --yes
+  is 0
+  nothing_early setup
+  is_kept "$test/made-by-first-bot"
+  is_kept "$test/owner-env"
+  is_kept "$test/bots/lia/project"
+  is_kept "$test/v/1/version"
+  is_kept "$test/current"
+  run start
+  is 0
+  nothing_early start
+  : >"$at/orders/disk"
+  run address "$OUTSIDE"
+  is 0
+  nothing_early address
+  is_kept "$test/made-by-first-bot"
+  is_kept "$test/v/1/central.json"
+  run autostart
+  is 0
+  nothing_early autostart
+  is_kept "$test/boot/first-bot.sh"
+  is_kept "$(unit)"
+  publish 2
+  run update --yes
+  is 0
+  nothing_early update
+  is_kept "$test/current"
+  run back --yes
+  is 0
+  nothing_early back
+  run stop
+  is 0
+  nothing_early stop
+}
+
+autostart_keeps_no_wall() {
+  run setup --no-wall --yes
+  is 0
+  run autostart
+  is 0
+  boot
+  is 0
+  all_run
+  no_wall_is_kept 1
+  run stop
+  is 0
+}
+
+# Neither a flag or a variable of another command, nor what the app's service writes for the updater.
+update_takes_no_wall_away_whoever_asks() {
+  talked
+  local command
+  for command in start update back autostart status; do
+    run "$command" --no-wall
+    is 2
+  done
+  publish 2
+  printf 'format=1\nnumber=1\nword=look\nwall=none\n' >"$test/update/asked.new"
+  chmod 600 "$test/update/asked.new"
+  mv "$test/update/asked.new" "$test/update/asked"
+  code=0
+  said="$(as_owner FOLDBOTS_TEST_NO_WALL=1 "$script" update --yes 2>&1 </dev/null)" || code=$?
+  is 0
+  walled 2 || die "an update took the wall away"
+  ! grep -q '^wall=none' "$test/made-by-first-bot" || die "it wrote down what nobody chose at setup"
   run stop
   is 0
 }

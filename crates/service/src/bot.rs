@@ -2,6 +2,9 @@
 //! settings and the exit, then the settings checked as the launcher checks them, then the program
 //! the engine runs, and last the engine's registration. A step that fails undoes the ones before it
 //! that would let the engine start the bot.
+//!
+//! In a node with no wall ([`Wall::None`]) the same steps are for the launcher's `open` in place of `run`:
+//! settings of that kind, no exit, and no credential in anything written here.
 
 use std::collections::HashSet;
 use std::fs::{DirBuilder, OpenOptions};
@@ -19,7 +22,7 @@ use node::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::config::{BotConfig, Config, Launch, ModelCredential, ProviderKind};
+use crate::config::{BotConfig, Config, Launch, ModelCredential, ProviderKind, Wall};
 use crate::steps::Steps;
 
 /// The loopback port the jail's entry listens on inside every bot's jail. Each jail has its own
@@ -68,6 +71,39 @@ pub const OWNER_VARIABLES: [&str; 15] = [
     "ANTHROPIC_MODEL",
 ];
 
+/// The only variables `launch.env` may name in a node with no wall: what a program finds around it in the
+/// owner's own terminal, less what holds a key, moves the provider's calls or loads code in it. Those the
+/// provider reads from the owner's own settings, as in a terminal. `HOME` is `launch.home`.
+pub const OPEN_VARIABLES: [&str; 24] = [
+    "PATH",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
+    "TZ",
+    "TERM",
+    "COLORTERM",
+    "NO_COLOR",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "SSH_AUTH_SOCK",
+];
+
+/// The variable that names Claude Code's configuration folder, its login in it.
+const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
+
 /// What the provider sends as its key. Not a credential: the exit removes it and sets the host's.
 const PLACEHOLDER_KEY: &str = "foldbots-the-exit-sets-the-key";
 
@@ -81,10 +117,11 @@ const OWN_FILES: [&str; 4] = ["launch.json", "provider", "launch.json.new", "pro
 /// most one bot delays the next.
 pub const CHECK_LIMIT: Duration = Duration::from_secs(10);
 
-/// A bot that runs: its exit is open and the engine starts its provider through the launcher.
+/// A bot that runs: its exit is open, if the node has walls, and the engine starts its provider through the launcher.
 pub struct Running {
     pub id: node::BotId,
-    pub exit: Exit,
+    /// `None` in a node with no wall.
+    pub exit: Option<Exit>,
     pub(crate) refused: Refused,
 }
 
@@ -97,6 +134,16 @@ pub(crate) struct Refused {
     /// What was told and is still there: a file that is not the launcher's, or could not be
     /// removed.
     stays: HashSet<PathBuf>,
+}
+
+impl Running {
+    /// How it runs, for the owner's terminal.
+    pub(crate) fn how(&self) -> String {
+        match &self.exit {
+            Some(exit) => format!("bot {}: serving at {}", self.id, exit.socket().display()),
+            None => format!("bot {}: runs with no wall", self.id),
+        }
+    }
 }
 
 impl Refused {
@@ -161,22 +208,29 @@ pub fn program(run: &Path, id: &str) -> PathBuf {
 }
 
 /// Every [`ExitConfig`] the service makes is made here. `credential` is the upstream's, which a bot
-/// with a login of its own does not use.
+/// with a login of its own does not use. With no wall there is none to make.
 pub fn exit_config(
     bot: &BotConfig,
     config: &Config,
     credential: Option<Credential>,
 ) -> Result<ExitConfig, String> {
+    let Some(to) = &config.upstream else {
+        return Err("this node has no wall, and so no exits".into());
+    };
     let auth = match (&bot.credential, credential) {
         (ModelCredential::ClaudeLogin(path), _) => {
             UpstreamAuth::ClaudeLogin(path.path().to_owned())
         }
         (ModelCredential::Host, Some(credential)) => UpstreamAuth::HostCredential(credential),
         (ModelCredential::Host, None) => return Err("the upstream has no credential".into()),
+        (ModelCredential::Providers(_), _) => {
+            return Err(
+                "its provider pays for its calls itself, which only one with no wall does".into(),
+            );
+        }
     };
-    let mut upstream =
-        Upstream::new(&config.upstream.origin, auth).map_err(|e| format!("the upstream: {e}"))?;
-    if let Some(root) = &config.upstream.extra_root {
+    let mut upstream = Upstream::new(&to.origin, auth).map_err(|e| format!("the upstream: {e}"))?;
+    if let Some(root) = &to.extra_root {
         upstream = upstream.with_extra_root(root.path());
     }
     Ok(ExitConfig {
@@ -191,7 +245,8 @@ pub fn exit_config(
 
 /// The upstream's credential, if it has one, read once for every bot of one start.
 pub fn credential(config: &Config) -> Result<Option<Credential>, String> {
-    let credential = config.upstream.credential.as_ref();
+    let upstream = config.upstream.as_ref();
+    let credential = upstream.and_then(|upstream| upstream.credential.as_ref());
     credential
         .map(|c| Credential::from_file(c.path.path(), c.kind.into()))
         .transpose()
@@ -230,7 +285,7 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
     // nothing of this run's to start, and nothing of an earlier one's.
     remove(&program)?;
     steps.done();
-    let settings = settings(bot, engine)?;
+    let settings = settings(bot, engine, config.wall)?;
     let settings_path = folder.join(SETTINGS);
     write(
         folder,
@@ -241,16 +296,22 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
     )?;
     // The exit first: the launcher's checks resolve the socket's folder, which the exit makes.
     // Dropped on any failure below, it takes its socket with it.
-    let exit = Exit::open(exit_config(bot, config, credential)?, tools)
-        .map_err(|e| format!("the exit: {e}"))?;
-    steps.done();
-    check(settings_path.clone())
+    let exit = match config.wall {
+        Wall::Jail => {
+            let exit = Exit::open(exit_config(bot, config, credential)?, tools)
+                .map_err(|e| format!("the exit: {e}"))?;
+            steps.done();
+            Some(exit)
+        }
+        Wall::None => None,
+    };
+    check(settings_path.clone(), config.wall)
         .await
         .map_err(|why| Failed { why, checked: true })?;
     write(
         folder,
         PROGRAM,
-        wrapper(config.launcher.path(), &settings_path).as_bytes(),
+        wrapper(config.launcher.path(), config.wall, &settings_path).as_bytes(),
         0o700,
         steps,
     )?;
@@ -274,11 +335,12 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
 /// git, so not on the runtime's own threads, and for [`CHECK_LIMIT`] at most: past it, or once
 /// this is dropped, as when a stop signal cuts the start short, that git is killed with its
 /// process group.
-async fn check(path: PathBuf) -> Result<(), String> {
+async fn check(path: PathBuf, wall: Wall) -> Result<(), String> {
     let waiting = Waiting::default();
     let caller = waiting.caller();
-    let checks = tokio::task::spawn_blocking(move || {
-        launch::run::check(&launch::settings::Settings::load(&path)?, caller)
+    let checks = tokio::task::spawn_blocking(move || match wall {
+        Wall::Jail => launch::run::check(&launch::settings::Settings::load(&path)?, caller),
+        Wall::None => launch::open::check(&launch::open::Settings::load(&path)?),
     });
     tokio::time::timeout(CHECK_LIMIT, checks)
         .await
@@ -293,8 +355,9 @@ async fn check(path: PathBuf) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// The bot's launcher settings, or why the engine cannot run it confined.
-fn settings<E: Provision>(bot: &BotConfig, engine: &E) -> Result<Value, String> {
+/// The bot's launcher settings, or why the engine cannot run it: with no wall too, the tool servers' token
+/// would let it act as another bot, or as the owner in another conversation.
+fn settings<E: Provision>(bot: &BotConfig, engine: &E, wall: Wall) -> Result<Value, String> {
     let ProviderKind::ClaudeCode = bot.provider;
     match engine.tool_server_channel() {
         // The launcher closes both whatever an engine says of them: what it says decides only
@@ -308,7 +371,33 @@ fn settings<E: Provision>(bot: &BotConfig, engine: &E) -> Result<Value, String> 
             ));
         }
     }
-    Ok(written(&bot.launch, &bot.socket_dir, &bot.credential))
+    Ok(match wall {
+        Wall::Jail => written(&bot.launch, &bot.socket_dir, &bot.credential),
+        Wall::None => written_open(bot),
+    })
+}
+
+/// The settings the service writes for `open` ([`launch::open::Settings`]), each from its checked value. Of the
+/// owner's login, the folder at most.
+pub(crate) fn written_open(bot: &BotConfig) -> Value {
+    let launch = &bot.launch;
+    let mut env: Vec<Value> = launch
+        .env
+        .iter()
+        .map(|(name, value)| json!([name, value]))
+        .collect();
+    if let ModelCredential::Providers(Some(folder)) = &bot.credential {
+        env.push(json!([CONFIG_DIR, folder.path()]));
+    }
+    json!({
+        "project": launch.project,
+        "private": launch.private,
+        "home": launch.home.path(),
+        "env": env,
+        "provider": launch.provider,
+        "label": launch.label,
+        "wait_seconds": launch::queue::WAIT.as_secs(),
+    })
 }
 
 /// The launcher settings the service writes: every field of `launch`, each from its checked
@@ -381,10 +470,14 @@ pub(crate) fn written(launch: &Launch, socket_dir: &Path, credential: &ModelCred
 
 /// `exec`s the launcher with the settings and every argument the engine gave, each quoted for
 /// `/bin/sh` so none is read as anything but one argument.
-fn wrapper(launcher: &Path, settings: &Path) -> String {
+fn wrapper(launcher: &Path, wall: Wall, settings: &Path) -> String {
+    let command = match wall {
+        Wall::Jail => "run",
+        Wall::None => "open",
+    };
     let quote = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', r"'\''"));
     format!(
-        "#!/bin/sh\nexec {} run {} -- \"$@\"\n",
+        "#!/bin/sh\nexec {} {command} {} -- \"$@\"\n",
         quote(launcher),
         quote(settings)
     )

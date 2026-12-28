@@ -28,6 +28,14 @@
 //!
 //! A bot is known here from when the node registered it until it withdraws it ([`Bots`]). The threads of
 //! one that is paused or gone still stop, and still read: a thread's id says that it is a bot's.
+//!
+//! # With no wall
+//!
+//! In a node whose file says `"wall": "none"` a bot is the owner's own user. It can read this node's files, the
+//! session of T3 Code among them, and it can call this socket. **So the gate keeps nothing from a bot there**, and
+//! what is said above of jails does not hold. What still holds is that the central service has no session, and that
+//! what it asks for itself is held to the list. But whoever speaks for the central service can write to a bot, as
+//! the owner does, and such a bot can do what the session can and more. The gate is no wall against that.
 
 mod list;
 

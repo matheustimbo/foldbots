@@ -33,6 +33,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/012.sql"),
     include_str!("schema/013.sql"),
     include_str!("schema/014.sql"),
+    include_str!("schema/015.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -845,6 +846,43 @@ mod tests {
         holds_what_schema_seven_had(&mut store);
     }
 
+    /// The owner may have answered what a bot left before this version came. That stays their word on it.
+    #[test]
+    fn an_older_store_knows_what_was_the_owners_word_on_the_steps_left() {
+        let words = |wait: &str, turn: &str| {
+            let lab = Lab::new();
+            schema_seven(&lab);
+            let mut sql = Connection::open(lab.path()).expect("the recorded store");
+            migrate(&mut sql, &MIGRATIONS[..14], &|| ()).expect("the version before");
+            let of = "SELECT bot_id FROM bots LIMIT 1";
+            let bot: String = sql.query_row(of, [], |r| r.get(0)).expect("a bot");
+            // The third began when the newest message was the fourth. The fifth came while the bot was at it.
+            sql.execute_batch(&format!(
+                "INSERT INTO channels (channel_id) VALUES ('here'), ('there');
+                 INSERT INTO messages (ord, message_id, channel_id, sent_at, text, length, state)
+                   SELECT 1000 + value, 'm' || value, 'here', '', '', 0, 'complete'
+                   FROM json_each('[1, 2, 3, 4, 5, 6]');
+                 INSERT INTO turns (ord, bot_id, channel_id, message_id, attempt, began, since_ord) VALUES
+                   (2, '{bot}', 'here', 'm2', 1, FALSE, NULL), (3, '{bot}', 'here', 'm3', 1, TRUE, 1004),
+                   (4, '{bot}', 'here', 'm4', 1, FALSE, NULL), (5, '{bot}', 'here', 'm5', 1, FALSE, NULL),
+                   (6, '{bot}', 'there', 'm6', 1, FALSE, NULL);
+                 INSERT INTO tasks (task_id, bot_id, channel_id, message_ord, title, steps, state, since, attempt,
+                   turns, turn, wait, left_ord)
+                 VALUES ('t', '{bot}', 'here', 1001, '', '[]', '{{}}', '', 1, 1, {turn}, {wait}, 2)"
+            ))
+            .expect("a task that was left");
+            drop(sql);
+            let store = lab.open().expect("this version");
+            let of = "SELECT coalesce(group_concat(ord, ' '), '') FROM
+                      (SELECT ord FROM turns WHERE for_task = (SELECT ord FROM tasks) ORDER BY ord)";
+            let words = store.sql.query_row(of, [], |r| r.get::<_, String>(0));
+            words.expect("the words")
+        };
+        assert_eq!(words("'steps'", "NULL"), "3 4 5");
+        assert_eq!(words("NULL", "3"), "3 4");
+        assert_eq!(words("'try'", "NULL"), "");
+    }
+
     #[test]
     fn a_store_the_second_version_wrote_opens_with_all_it_held() {
         let lab = Lab::new();
@@ -1083,6 +1121,7 @@ mod tests {
                     "SELECT paused FROM bots JOIN live_channels JOIN changes",
                 ),
                 (13, "SELECT turn, began FROM tasks JOIN turns"),
+                (15, "SELECT for_task FROM turns"),
             ] {
                 let made = sql.prepare(made).is_ok();
                 assert_eq!(made, version >= step, "step {at}: half a step stayed");
@@ -1128,6 +1167,7 @@ mod tests {
             (10, "CREATE VIEW removed_bots"),
             (13, "CREATE TABLE tasks"),
             (14, "CREATE TABLE routines"),
+            (15, "ADD COLUMN for_task"),
         ] {
             assert!(MIGRATIONS[number - 1].contains(makes), "{number}: {makes}");
         }

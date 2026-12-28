@@ -242,12 +242,15 @@ const TOOLS: [Tool; 7] = [
     Tool {
         name: "task_steps",
         operation: Operation::TaskSteps,
-        description: "Tell your owner the steps of the work you were asked for. Call it before you \
+        description: "Show your owner the steps of the work they asked for. Call it before you \
                       begin, when the work takes several steps: a short title, and all the steps in \
                       order, in the language your owner writes in. Call it again each time a step is \
-                      done, with the whole list. Your owner follows the work by it, and it is what \
-                      you get back if you are cut in the middle. Say that a step is done only once \
-                      it is. Do not call it for a question, or for work of one step.",
+                      done, with the whole list. Your owner follows the work by it and sees no other \
+                      list of yours, and it is what you get back if you are cut in the middle. Say \
+                      that a step is done only once it is, and say it of the last one before your \
+                      last answer: steps that are left tell your owner that you stopped early. Do \
+                      not call it for a question, however much you read to answer it, or for work \
+                      of one step.",
         schema: || {
             let line = || json!({ "type": "string", "minLength": 1, "maxLength": MAX_STEP });
             let step = object(

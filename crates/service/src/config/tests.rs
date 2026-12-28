@@ -1196,7 +1196,7 @@ fn a_socket_folder_not_made_yet_is_judged_by_the_mount_that_will_hold_it() {
             point.display()
         );
         let bot = serde_json::from_value(bot.clone()).unwrap();
-        super::place(info.as_bytes(), bot)
+        super::place(info.as_bytes(), bot, Wall::Jail)
             .map(|_| ())
             .map_err(|refusal| refusal.reason)
     };
@@ -1271,4 +1271,157 @@ fn a_mode_that_is_not_text_refuses_the_whole_file() {
             "{mode}: {error}"
         );
     }
+}
+
+/// A program that is a plain file everywhere: `/usr/bin/true` is a link on some systems.
+const PROGRAM: &str = "/usr/bin/git";
+
+/// The file of a node with its walls, whose launcher passes here too.
+fn walled(lab: &Lab, bots: Vec<Value>) -> Value {
+    let mut file = lab.file(bots);
+    file["launcher"] = json!(PROGRAM);
+    file
+}
+
+/// `file` of a node with no wall: nothing of the jail's or the exit's is in it.
+fn no_wall(mut file: Value) -> Value {
+    file["wall"] = json!("none");
+    file["launcher"] = json!(PROGRAM);
+    file.as_object_mut().unwrap().remove("upstream");
+    for bot in file["bots"].as_array_mut().unwrap() {
+        bot["launch"].as_object_mut().unwrap().remove("tools");
+        bot["launch"]["provider"] = json!(PROGRAM);
+    }
+    file
+}
+
+/// Only the owner's word for the whole node takes the wall away, and no other word passes for it.
+#[test]
+fn the_wall_is_there_unless_the_file_says_none() {
+    let lab = Lab::new();
+    let mut file = walled(&lab, vec![lab.bot("a")]);
+    assert_eq!(lab.load(&file).unwrap().wall, Wall::Jail);
+    file["wall"] = json!("jail");
+    assert_eq!(lab.load(&file).unwrap().wall, Wall::Jail);
+    for word in [
+        json!("None"),
+        json!("off"),
+        json!(""),
+        json!(false),
+        json!(null),
+    ] {
+        file["wall"] = word.clone();
+        assert!(error(lab.load(&file)).contains("is not valid"), "{word}");
+    }
+    let config = lab.load(&no_wall(lab.file(vec![lab.bot("a")]))).unwrap();
+    assert_eq!(config.wall, Wall::None);
+    assert!(config.refused.is_empty(), "{:?}", config.refused);
+    assert_eq!(config.bots.len(), 1);
+}
+
+/// No bot chooses for itself, in either kind of node.
+#[test]
+fn a_node_is_all_with_a_wall_or_all_without() {
+    let lab = Lab::new();
+    for at in ["/bots/0", "/bots/0/launch"] {
+        let mut file = walled(&lab, vec![lab.bot("a")]);
+        file.pointer_mut(at).unwrap()["wall"] = json!("none");
+        let refused = match lab.load(&file) {
+            Err(e) => e.0,
+            Ok(config) => config.refused[0].reason.clone(),
+        };
+        assert!(refused.contains("unknown field `wall`"), "{at}: {refused}");
+    }
+    // Without its tools a walled bot does not run, and does not run open either.
+    for tools in [None, Some(json!(null))] {
+        let mut file = walled(&lab, vec![lab.bot("a")]);
+        let launch = file["bots"][0]["launch"].as_object_mut().unwrap();
+        launch.remove("tools");
+        launch.extend(tools.map(|tools| ("tools".to_owned(), tools)));
+        let config = lab.load(&file).unwrap();
+        assert!(config.bots.is_empty());
+        assert!(config.refused[0].reason.contains("name no tools"));
+    }
+}
+
+/// What only a wall gives a meaning to is refused, not passed over: the owner may count on it.
+#[test]
+fn with_no_wall_what_is_the_jails_is_refused() {
+    let lab = Lab::new();
+    let plain = no_wall(lab.file(vec![lab.bot("a")]));
+    let mut upstream = plain.clone();
+    upstream["upstream"] = json!({"origin": "http://127.0.0.1:9"});
+    assert!(error(lab.load(&upstream)).contains("upstream"));
+    for (field, value) in [
+        ("tools", json!({})),
+        ("inside", json!("/srv/x")),
+        ("read_only", json!([])),
+        ("protect", json!([])),
+        ("path", json!(["/usr/bin"])),
+    ] {
+        let mut file = plain.clone();
+        file["bots"][0]["launch"][field] = value;
+        let reason = &lab.load(&file).unwrap().refused[0].reason;
+        assert!(
+            reason.contains(field) && reason.contains("no wall"),
+            "{reason}"
+        );
+    }
+    let mut login = plain.clone();
+    login["bots"][0]["model_credential"] = json!(CLAUDE_LOGIN);
+    let reason = &lab.load(&login).unwrap().refused[0].reason;
+    assert!(reason.contains("model_credential"), "{reason}");
+}
+
+/// The owner's own surroundings pass, and nothing that would move the provider's calls, load code in it or
+/// carry a key.
+#[test]
+fn with_no_wall_a_closed_list_of_variables_passes() {
+    let lab = Lab::new();
+    let load = |name: &str| {
+        let mut file = no_wall(lab.file(vec![lab.bot("a")]));
+        file["bots"][0]["launch"]["env"] = json!([[name, "x"]]);
+        lab.load(&file).unwrap()
+    };
+    for name in ["PATH", "LANG", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK"] {
+        assert_eq!(load(name).bots.len(), 1, "{name}");
+    }
+    for name in [
+        "HOME",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "LD_PRELOAD",
+        "NODE_OPTIONS",
+        "ENGINE_HOME",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "FOLDBOTS_X",
+    ] {
+        let config = load(name);
+        assert!(config.bots.is_empty(), "{name}");
+        assert!(config.refused[0].reason.contains(name), "{name}");
+    }
+}
+
+/// The settings the service writes for `open` are all that command reads, and none of the jail's.
+#[test]
+fn with_no_wall_the_service_writes_every_field_of_open() {
+    let lab = Lab::new();
+    let mut file = no_wall(lab.file(vec![lab.bot("a")]));
+    file["bots"][0]["launch"]["label"] = json!("lab");
+    let work = lab.root.join("work-account");
+    private(&work);
+    file["bots"][0]["claude_config_dir"] = json!(work);
+    let config = lab.load(&file).unwrap();
+    let written = crate::bot::written_open(&config.bots[0]);
+    let mut names: Vec<&str> = written
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, fields::<launch::open::Settings>());
+    assert_eq!(written["env"], json!([["CLAUDE_CONFIG_DIR", work]]));
+    // No login was opened: there is none, and the bot runs.
+    assert!(config.asks_for_login.is_empty());
 }

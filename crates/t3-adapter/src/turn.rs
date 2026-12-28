@@ -97,10 +97,15 @@ impl Run {
     /// Whether it ended before this moment, in milliseconds since 1970. Of one whose end does not read as a time
     /// nobody knows that it did.
     pub fn ended_before(&self, moment: i64) -> bool {
-        let at = self.completed_at.as_deref();
-        let at = at.and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
-        at.is_some_and(|at| at.unix_timestamp_nanos() / 1_000_000 < i128::from(moment))
+        let at = self.completed_at.as_deref().and_then(self::moment);
+        at.is_some_and(|at| at < moment)
     }
+}
+
+/// A time as T3 Code writes it, in milliseconds since 1970. `None` for what is not one.
+pub(crate) fn moment(at: &str) -> Option<i64> {
+    let at = OffsetDateTime::parse(at, &Rfc3339).ok()?;
+    i64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok()
 }
 
 /// What of a thread is under way, and what its provider keeps open for it.

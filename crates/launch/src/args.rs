@@ -14,7 +14,8 @@
 //!   engine's code sends when it resumes a session whose last turn was stopped.
 //! - The engine's `--mcp-config` and `--allowedTools` are dropped. Our own tool servers go in
 //!   their place, with `--strict-mcp-config`, so the provider takes servers from nowhere else,
-//!   and leave to call their tools without asking.
+//!   and leave to call their tools without asking. A bot with no wall ([`crate::open`]) has none of
+//!   ours, and takes those its owner configured.
 //! - The credentials in a dropped `--mcp-config` are remembered as those of a server list are
 //!   (`input/dropped.rs`): no other argument may hold one, before it or after it, and the
 //!   [`Start`]'s filter knows them. That holds for JSON written in the argument itself. A value
@@ -43,6 +44,9 @@ pub struct Own {
     pub servers: Map<String, Value>,
     /// Our settings, each in place of the engine's of the same name.
     pub settings: Map<String, Value>,
+    /// The provider also takes the servers its owner configured: only with no wall ([`crate::open`]).
+    #[serde(default)]
+    pub others: bool,
 }
 
 /// What the launcher starts the provider with.
@@ -239,7 +243,7 @@ pub fn provider(args: &[String], own: &Own) -> Result<Start, Refusal> {
         }
     }
     settings.extend(own.settings.clone());
-    add_own(&mut out, settings, &own.servers).map_err(|rule| Refusal {
+    add_own(&mut out, settings, own).map_err(|rule| Refusal {
         at: args.len(),
         rule,
     })?;
@@ -328,16 +332,15 @@ fn start_settings(
 
 /// Adds what the launcher gives. Each value is attached or starts with `{`, so none is read as
 /// an option, and each option is followed by another or by the end, so none takes another's.
-fn add_own(
-    out: &mut Vec<String>,
-    settings: Map<String, Value>,
-    servers: &Map<String, Value>,
-) -> Result<(), Rule> {
+fn add_own(out: &mut Vec<String>, settings: Map<String, Value>, own: &Own) -> Result<(), Rule> {
+    let servers = &own.servers;
     if !settings.is_empty() {
         out.push("--settings".to_owned());
         out.push(Value::Object(settings).to_string());
     }
-    out.push("--strict-mcp-config".to_owned());
+    if !own.others {
+        out.push("--strict-mcp-config".to_owned());
+    }
     if servers.is_empty() {
         return Ok(());
     }

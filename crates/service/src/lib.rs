@@ -15,6 +15,17 @@
 //! ([`records`]). The service of the app asks for that over a socket of this user's alone
 //! ([`socket`]), and gets for a bot only an ordinary folder of the owner's home ([`folders`]).
 //!
+//! # With no wall
+//!
+//! `"wall": "none"` in the configuration ([`config::Wall`]) takes the jail, the filter and the exits from
+//! every bot of the node. A bot is then the owner's user, and **every promise below about what a bot
+//! cannot read, write or reach is void**: another bot's files, the owner's login, this service's own
+//! files. The broker is there and no bot has a way to it, so a policy's word on publishing holds nobody back
+//! either. What stays is what keeps the node in order: the places, the records, the registrations, one
+//! session of a bot at a time, the refusal of what the engine sends that the launcher does not know, and
+//! that a session's end leaves no process of the owner's user ([`launch::open`]). Only the file says it, for the
+//! whole node; nothing falls back to it, and no request of the app's service has a word for it.
+//!
 //! # What it guarantees
 //!
 //! - **No bot half confined.** A bot runs only with every part: a failure at any step leaves no
@@ -231,8 +242,8 @@ const GO_ON_EVERY: Duration = Duration::from_secs(10);
 pub const REFUSALS_SHOWN: usize = 20;
 
 use app::AppBots;
-pub use bot::{OWNER_VARIABLES, PROVIDER_PORT, SERVICE_VARIABLES, exit_config};
-use config::{BotConfig, CLAUDE_LOGIN, Config, Owner, Refusal};
+pub use bot::{OPEN_VARIABLES, OWNER_VARIABLES, PROVIDER_PORT, SERVICE_VARIABLES, exit_config};
+use config::{BotConfig, CLAUDE_LOGIN, Config, Owner, Refusal, Wall};
 use node_protocol::Question;
 use policy::Joint;
 use socket::{Asked, Door};
@@ -452,6 +463,9 @@ impl<E: Engine + Provision> Node<E> {
         let whole = room;
         let mut refused = Refusals(config.refused.clone());
         let (mut warnings, no_engine) = judged(engine.version().await);
+        if config.wall == Wall::None {
+            warnings.insert(0, NO_WALL.into());
+        }
         warnings.extend(strays);
 
         // What the engine holds, read once before any bot starts.
@@ -574,6 +588,9 @@ impl<E: Engine + Provision> Node<E> {
         Ok(node)
     }
 }
+
+const NO_WALL: &str = "this node has no wall (\"wall\": \"none\"): any bot, and any device that talks to one, \
+                       can do on this computer what this user can";
 
 /// What one bot may take of each resource, at its worst.
 fn per_bot<E: Provision>(engine: &E) -> Room {
@@ -774,7 +791,8 @@ impl<E: Engine> Node<E> {
         &self.refused
     }
 
-    /// What the owner should know of a node that runs: an engine version that was not tested.
+    /// What the owner should know of a node that runs: that it has no wall, an engine version that was not
+    /// tested.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
@@ -792,12 +810,11 @@ impl<E: Engine> Node<E> {
         &self.unproven
     }
 
-    /// The bots that run, with their sockets.
+    /// The bots that run behind a wall, with their sockets. With no wall there is none.
     pub fn serving(&self) -> Vec<(BotId, PathBuf)> {
-        self.running
-            .iter()
-            .map(|r| (r.id.clone(), r.exit.socket().to_path_buf()))
-            .collect()
+        let served =
+            |r: &bot::Running| Some((r.id.clone(), r.exit.as_ref()?.socket().to_path_buf()));
+        self.running.iter().filter_map(served).collect()
     }
 
     /// Gives `tell` what the launcher refused and was not told yet, each with its bot and why: a
@@ -823,7 +840,7 @@ impl<E: Engine> Node<E> {
             .iter()
             .map(|r| {
                 let mut counted: Vec<Refused> = Vec::new();
-                for d in r.exit.decisions() {
+                for d in r.exit.iter().flat_map(node::Exit::decisions) {
                     if d.route != node::Route::Refused {
                         continue;
                     }
@@ -964,11 +981,11 @@ where
         for refusal in node.refused() {
             say(&format!("bot {}: refused: {}", refusal.bot, refusal.reason));
         }
-        let serving = node.serving();
-        for (bot, socket) in &serving {
-            say(&format!("bot {bot}: serving at {}", socket.display()));
+        for running in &node.running {
+            say(&running.how());
         }
-        if serving.is_empty() && !node.takes_bots() {
+        let none = node.running.is_empty();
+        if none && !node.takes_bots() {
             say("no bot runs");
             return ExitCode::from(1);
         }
@@ -976,7 +993,7 @@ where
             Some(why) => say(&format!(
                 "no bot runs, and none from the app can until the node starts again: {why}"
             )),
-            None if serving.is_empty() => say("no bot runs: waiting for one from the app"),
+            None if none => say("no bot runs: waiting for one from the app"),
             None => {}
         }
         say("ready");

@@ -23,11 +23,15 @@
 #   terminal, because the owner opens it.
 # - Every process it starts carries MARK in its environment, or a mark of the updater or of an update, and
 #   only those are ever ended.
+# - A bot has a wall around it, unless the owner says `setup --no-wall`, here on the computer. Nothing else takes
+#   it away: neither a computer where a wall cannot be, nor an update. See `choose_wall`. With no wall this script
+#   still holds to all of the above, and a bot to none of it: Claude Code then uses the owner's home as in a terminal.
 # - Outside of the test folder and the build folders it writes one thing, when the owner asks with
 #   `autostart`: a unit of their own systemd. It holds no secret, and `autostart off` and `clean` take it away.
 set +x
 set -euo pipefail
 umask 077
+owners_lc_all="${LC_ALL-}"
 export LC_ALL=C.UTF-8
 
 self="$(realpath -- "${BASH_SOURCE[0]}")"
@@ -56,6 +60,7 @@ Each answer of setup may come as a flag or a variable, and then it is not asked:
   --model MODEL      FOLDBOTS_TEST_MODEL     claude-opus-5-6 or claude-sonnet-5-6
   --login FOLDER     FOLDBOTS_TEST_LOGIN     where Claude Code keeps its login (~/.claude)
   --claude FILE      FOLDBOTS_TEST_CLAUDE    the Claude Code program (the one on PATH)
+  --no-wall          FOLDBOTS_TEST_NO_WALL=1 setup: no wall around the bots. They can then do all that you can
   --yes              setup: take every default. update, back and clean: do not ask
 
   FOLDBOTS_TEST               the test folder (~/foldbots-test)
@@ -65,7 +70,8 @@ Each answer of setup may come as a flag or a variable, and then it is not asked:
 For the rehearsal and the tests alone: FOLDBOTS_TEST_HOME (the owner's home), FOLDBOTS_TEST_UPSTREAM
 (a model server on this computer), FOLDBOTS_TEST_BUILT (programs that are built already),
 FOLDBOTS_TEST_SOURCE (a repository on this computer, where update looks), FOLDBOTS_TEST_HOLD (a step of
-update that waits to be killed), FOLDBOTS_TEST_KEEP (after how many seconds old versions go).
+update that waits to be killed), FOLDBOTS_TEST_KEEP (after how many seconds old versions go),
+FOLDBOTS_TEST_BWRAP (what setup tries in the place of bubblewrap: no bot runs with it).
 END
 }
 
@@ -94,11 +100,14 @@ model="${FOLDBOTS_TEST_MODEL-}"
 login="${FOLDBOTS_TEST_LOGIN-}"
 program="${FOLDBOTS_TEST_CLAUDE-}"
 yes=
+# Whether this very `setup` was told to have no wall, and whether the test has none: `none`, or empty.
+no_wall_asked='' wall=''
 # The address that other devices call. Only `address` changes it, and each new version gets it.
 called_at=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --yes) yes=yes; shift; continue ;;
+    --no-wall) [ "$command" = setup ] || { usage >&2; exit 2; }; no_wall_asked=yes; shift; continue ;;
     --project | --name | --model | --login | --claude) [ "$#" -ge 2 ] || { usage >&2; exit 2; } ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -145,6 +154,12 @@ remembered() { sed -n "s/^$1=//p" "$marker"; }
 
 # Whether this script made the folder, at this very path: a copy of one is not one.
 is_ours() { [ -f "$marker" ] && [ ! -L "$marker" ] && [ -O "$marker" ] && [ "$(remembered folder)" = "$folder" ]; }
+
+# Whether the test has no wall. Only what `setup` wrote down says so.
+no_wall() { [ "$wall" = none ]; }
+say_wall() { ! no_wall || say "No wall: any bot, and any device that you let in, can do on this computer what your user can."; }
+# Where T3 Code may run no Claude Code by itself.
+outside() { if no_wall; then say "beside the bots' own"; else say "outside the bot's walls"; fi; }
 
 need_folder() {
   is_ours || {
@@ -271,18 +286,23 @@ set_current() {
   [ "$(cat -- "$folder/current" 2>/dev/null || echo 0)" != "$1" ] || return 0
   if [ "$1" = 0 ]; then
     # With no `current`, what ran last tells, and until version 0 has started that is another one.
-    { touch -- "$folder/ran" && sync -- "$folder/ran" && rm -f -- "$folder/current"; } || return 1
+    { touch -- "$folder/ran" && to_disk "$folder/ran" && rm -f -- "$folder/current"; } || return 1
   else
-    { printf '%s\n' "$1" >"$folder/current.new" && sync -- "$folder/current.new" &&
+    { printf '%s\n' "$1" >"$folder/current.new" && to_disk "$folder/current.new" &&
       mv -fT -- "$folder/current.new" "$folder/current"; } || {
       printf '%s\n' "$folder/current could not be written. Is the disk full?" >&2 || true
       return 1
     }
   fi
-  sync -- "$folder"
+  to_disk "$folder"
 }
 
-flush() { find "$1" \( -type f -o -type d \) -exec sync -- {} +; }
+# Puts what is named on the disk: a file, or the names in a folder. Ubuntu 26.04's own `sync` writes out the
+# whole computer for each, which takes seconds while something else writes. It has GNU's beside it, which asks for
+# what is named alone. Where there is no such name, `sync` is GNU's, or is slow and does more.
+SYNC="$(type -P gnusync || say sync)"
+to_disk() { "$SYNC" -- "$@"; }
+flush() { find "$1" \( -type f -o -type d \) -exec "$SYNC" -- {} +; }
 
 # The number of the next version. A number that is in use is never given again.
 next_version() {
@@ -309,7 +329,7 @@ copy_data() {
     rm -rf -- "${to:?}/${part:?}"
     mv -T -- "$to/$part.new" "$to/$part" || return 1
   done
-  sync -- "$to"
+  to_disk "$to"
 }
 
 # Deletes what a setup or an update that did not end left of a version. That one never got the data, so there is
@@ -666,42 +686,61 @@ json() {
 
 missing=()
 lacks() { missing+=("- $1"$'\n'"  $2"); }
+# Whether one of them is for the wall alone.
+wall_lacks=
+lacks_for_wall() { wall_lacks=yes; lacks "$@"; }
 
 # What the computer needs, as the suites of the launcher and the node check it.
 check_computer() {
-  local tool helper version major minor
+  local tool
   [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] ||
     fail "This test runs on Linux on a 64-bit Intel or AMD computer only, and this is $(uname -s) on $(uname -m)."
-  for tool in git curl flock setsid tar sha256sum unshare; do
+  for tool in git curl flock setsid tar sha256sum $(no_wall || echo unshare); do
     command -v "$tool" >/dev/null ||
       lacks "$tool is missing." "Arch: sudo pacman -S git curl util-linux tar coreutils. Debian or Ubuntu: sudo apt-get install git curl util-linux tar coreutils"
   done
   [ -x /usr/bin/git ] || lacks "git is not at /usr/bin/git." "Install the system's own git."
   [ -n "$built" ] || command -v mise >/dev/null ||
     lacks "mise is not on PATH. It brings Rust, Node and Flutter in the versions this repository names." "See https://mise.jdx.dev, and open a new terminal after you install it."
-  [ -x /usr/bin/bwrap ] ||
-    lacks "bubblewrap is missing: it is the wall around the bot." "Arch: sudo pacman -S bubblewrap. Debian or Ubuntu: sudo apt-get install bubblewrap"
-  if ! [ -c /dev/fuse ] || ! [ -r /dev/fuse ] || ! [ -w /dev/fuse ]; then
-    lacks "/dev/fuse is not there, or this user cannot use it." "sudo modprobe fuse"
-  fi
-  # The launcher looks for it here, whatever PATH is.
-  if helper="$(PATH=/usr/local/bin:/usr/bin:/bin command -v fusermount3)"; then
-    [ -u "$helper" ] || lacks "$helper may not mount for this user." "sudo chmod u+s $helper"
-    version="$("$helper" -V | sed -n 's/.*version: *\([0-9]*\)\.\([0-9]*\).*/\1 \2/p')"
-    read -r major minor <<<"${version:-0 0}"
-    [ "$major" -gt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -ge 15 ]; } ||
-      lacks "fusermount3 is version $major.$minor, and the bot needs 3.15 or newer." "Update fuse3, or install libfuse 3.15 or newer."
-  else
-    lacks "fusermount3 is missing." "Arch: sudo pacman -S fuse3. Debian or Ubuntu: sudo apt-get install fuse3"
-  fi
-  unshare -Urm true 2>/dev/null ||
-    lacks "This user may not make user namespaces, and the wall around the bot needs them." "On Ubuntu: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0"
+  if no_wall; then check_environment; else check_for_wall; fi
   [ "${#missing[@]}" -eq 0 ] || {
     say "This computer is not ready. What is missing, and what to do:" >&2
     printf '%s\n' "${missing[@]}" >&2
+    [ -z "$wall_lacks" ] ||
+      say "Or have no wall around the bots, on this computer alone. They can then do all that your user can. Read docs/first-bot.md about it first: $ME setup --no-wall" >&2
     exit 1
   }
 }
+
+# What the wall around each bot needs.
+check_for_wall() {
+  local helper version major minor words
+  [ -x /usr/bin/bwrap ] ||
+    lacks_for_wall "bubblewrap is missing: it is the wall around the bot." "Arch: sudo pacman -S bubblewrap. Debian or Ubuntu: sudo apt-get install bubblewrap"
+  if ! [ -c /dev/fuse ] || ! [ -r /dev/fuse ] || ! [ -w /dev/fuse ]; then
+    lacks_for_wall "/dev/fuse is not there, or this user cannot use it." "sudo modprobe fuse"
+  fi
+  # The launcher looks for it here, whatever PATH is.
+  if helper="$(PATH=/usr/local/bin:/usr/bin:/bin command -v fusermount3)"; then
+    [ -u "$helper" ] || lacks_for_wall "$helper may not mount for this user." "sudo chmod u+s $helper"
+    version="$("$helper" -V | sed -n 's/.*version: *\([0-9]*\)\.\([0-9]*\).*/\1 \2/p')"
+    read -r major minor <<<"${version:-0 0}"
+    [ "$major" -gt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -ge 15 ]; } ||
+      lacks_for_wall "fusermount3 is version $major.$minor, and the bot needs 3.15 or newer." "Update fuse3, or install libfuse 3.15 or newer."
+  else
+    lacks_for_wall "fusermount3 is missing." "Arch: sudo pacman -S fuse3. Debian or Ubuntu: sudo apt-get install fuse3"
+  fi
+  if ! unshare -Urm true 2>/dev/null; then
+    lacks_for_wall "This user may not make user namespaces, and the wall around the bot needs them." "On Ubuntu: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0"
+  elif [ -x /usr/bin/bwrap ] && ! words="$("${FOLDBOTS_TEST_BWRAP:-/usr/bin/bwrap}" "${NAMESPACE[@]}" unshare -m true 2>&1 </dev/null)"; then
+    lacks_for_wall "The wall around the bot cannot start: this computer lets bubblewrap make a namespace, and mount nothing in it. It says: $(shown <<<"$words" | head -n 3 | paste -sd' ')" \
+      "On Ubuntu that is AppArmor, by its profile for bwrap (bwrap-userns-restrict). This script changes nothing of it."
+  fi
+}
+
+# How the launcher starts bubblewrap for a bot, word by word: NAMESPACE in crates/launch/src/run.rs. In it the
+# launcher mounts, which `unshare -m` does too.
+NAMESPACE=(--unshare-user --unshare-pid --die-with-parent --cap-add CAP_SYS_ADMIN --dev-bind / / --proc /proc)
 
 check_ports() {
   local port
@@ -747,6 +786,8 @@ check_login() {
   if ! [ -e "$file" ] && ! [ -L "$file" ]; then
     fail "There is no Claude Code login in $login. Open Claude Code and sign in, then run setup again. If your login is in another folder: $ME setup --login FOLDER"
   fi
+  # With no wall there is no launcher that reads it: Claude Code does, as in a terminal.
+  ! no_wall || return 0
   # Its kind, mode and owner. This script never opens it.
   IFS='|' read -r kind mode owner < <(stat -c '%F|%a|%u' -- "$file")
   [[ "$kind" = regular* ]] || fail "$file is a $kind, and the bot's launcher takes only a plain file."
@@ -925,27 +966,33 @@ make_project() {
     commit_all "$new"
     say "Copied all of $project, because it is in no git repository, and none is in it: hidden files too, such as a .env, and what a .gitignore names. The bot can read all of it."
   fi
+  # A project that is there is never made again, so it is whole on the disk before it has its name.
+  flush "$new"
   mv -T -- "$new" "$at"
+  to_disk "$folder/bots/$BOT"
 }
 
 # Copies file $1 to $2 under one name of its own: the launcher takes no program with a second one.
 place() {
   cp --reflink=auto -- "$1" "$2.new"
   chmod 700 "$2.new"
+  to_disk "$2.new"
   mv -fT -- "$2.new" "$2"
 }
 
 # Copies the Claude Code program $1, after the copy itself said that it is one: a shortcut can lead to
-# another program, such as `env` or `node`. It is asked with an empty home and no network.
+# another program, such as `env` or `node`. It is asked with an empty home and no network, but for a computer
+# that has no wall and cannot take the network away.
 place_claude() {
-  local copy="$folder/claude/claude" empty="$folder/engine-tmp/empty" version
+  local copy="$folder/claude/claude" empty="$folder/engine-tmp/empty" version offline=(unshare -Urn)
+  ! no_wall || unshare -Urn true 2>/dev/null || offline=()
   say "Copying the Claude Code program: $1"
   [ "$(readlink -f -- "$(type -P claude || true)")" = "$1" ] ||
     say "  The \`claude\` you type is a shortcut that starts it. If the shortcut switches between accounts, check that the login below is the right one."
   place "$1" "$copy.asked"
   mkdir -p "$empty"
   version="$(env -i PATH=/usr/bin:/bin HOME="$empty" CLAUDE_CONFIG_DIR="$empty" \
-    timeout 60 unshare -Urn "$copy.asked" --version </dev/null 2>/dev/null | shown)" || true
+    timeout 60 "${offline[@]}" "$copy.asked" --version </dev/null 2>/dev/null | shown)" || true
   version="${version%%$'\n'*}"
   rm -rf -- "$empty"
   if [[ "$version" != *"(Claude Code)"* ]]; then
@@ -1035,13 +1082,21 @@ wrap_engine() {
 
 # Where shell $1 of the owner's looks for programs, when it is started with $2. Its startup files run as in a
 # new terminal, but with no network, nothing of this environment, and ten seconds at most. What they
-# start ends with the shell.
+# start ends with the shell. Where nobody may take a network away, which only a test with no wall gets to, they
+# have it, and what they start is ended by its mark: see `note_programs`.
+SHELLS="FOLDBOTS_SHELLS=$folder"
 path_of() {
+  local alone=(unshare -c -n -p -f --kill-child --mount-proc)
+  local said
+  ! no_wall || "${alone[@]}" true 2>/dev/null || alone=()
+  # A file and no pipe: a pipe stays open for as long as what a startup file left behind.
+  said="$(mktemp "$folder/shell.XXXXXX")" || return 0
   # shellcheck disable=SC2016 # It is the other shell's.
-  (cd -- "$home" && exec timeout -s KILL 10 setsid -w unshare -c -n -p -f --kill-child --mount-proc \
-    env -i HOME="$home" USER="$(id -un)" LOGNAME="$(id -un)" SHELL="$1" TERM=dumb LANG=C.UTF-8 \
-    PATH=/usr/local/bin:/usr/bin:/bin "$1" "$2" 'printf "\nFOLDBOTS-PATH:%s\n" "$PATH"') </dev/null 2>/dev/null 9>&- |
-    sed -n 's/^FOLDBOTS-PATH://p' | tail -n 1 || true
+  (cd -- "$home" && exec timeout -s KILL 10 setsid -w "${alone[@]}" \
+    env -i "$SHELLS" HOME="$home" USER="$(id -un)" LOGNAME="$(id -un)" SHELL="$1" TERM=dumb LANG=C.UTF-8 \
+    PATH=/usr/local/bin:/usr/bin:/bin "$1" "$2" 'printf "\nFOLDBOTS-PATH:%s\n" "$PATH"') </dev/null >"$said" 2>/dev/null 9>&- || true
+  sed -n 's/^FOLDBOTS-PATH://p' "$said" | tail -n 1
+  rm -f -- "$said"
 }
 
 # The shells the owner may open: the account's, the one in use, and each with a startup file in the home.
@@ -1145,7 +1200,7 @@ END
   [ -n "$added" ] || return 0
   # An editor may have left no end of line.
   # shellcheck disable=SC1003 # It is sed's own.
-  { sed '$a\' "$never" && printf '%s' "$added"; } | write "$never" || return 1
+  { sed '$a\' "$never" && printf '%s' "$added"; } | write "$never" && to_disk "$folder" || return 1
   printf '%s' "$added" >>"$folder/found" || return 1
   printf '%s' "$added"
 }
@@ -1170,6 +1225,7 @@ note_programs() {
     done < <(shells)
     wait
   } 2>/dev/null)"
+  end_all "$SHELLS"
   silent="$(sed -n 's/^silent://p' <<<"$told" | sort -u | paste -sd, | sed 's/,/, /g')"
   [ -z "$silent" ] || say "$silent" >"$here/silent" || return 1
   note_typed || return 1
@@ -1191,8 +1247,55 @@ use_never() {
   line="    \"never\": $(never_list),"
   { grep -q '^    "never": \[' "$file" && ! grep -qxF -- "$line" "$file"; } || return 0
   LINE="$line" awk '/^    "never": \[/ { print ENVIRON["LINE"]; next } { print }' "$file" >"$file.new" &&
-    sync -- "$file.new" && mv -fT -- "$file.new" "$file"
+    to_disk "$file.new" && mv -fT -- "$file.new" "$file"
 }
+
+# The names that a bot with no wall gets of the owner's environment, by the list of the node service: OPEN_VARIABLES
+# in crates/service/src/bot.rs. It gets none that is not here.
+OPEN_VARIABLES="PATH USER LOGNAME SHELL LANG LANGUAGE LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME TZ
+  TERM COLORTERM NO_COLOR XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK"
+
+# The value of $1 in the owner's terminal. Nothing, if it has none there.
+of_owner() {
+  # Bash gives itself a SHELL and a TERM where there is none, and hands neither on.
+  [[ "$(declare -p "$1" 2>/dev/null)" =~ ^declare\ -[a-zA-Z]*x ]] || return 0
+  if [ "$1" = LC_ALL ]; then printf %s "$owners_lc_all"; else printf %s "${!1-}"; fi
+}
+
+# What the node service would refuse, or JSON cannot hold. A bot without it would fail later, and not say why.
+check_environment() {
+  local one value
+  for one in $OPEN_VARIABLES; do
+    # The point keeps a line break at the end, which $() would drop.
+    value="$(of_owner "$one"; echo .)"
+    value="${value%.}"
+    [ "$(LC_ALL=C && say "${#value}")" -le 4096 ] ||
+      lacks "Your $one is longer than 4096 bytes, which is the most that a bot can get." "Make it shorter in this terminal, and set up again."
+    { [[ "$value" != *[[:cntrl:]]* ]] && { [ -z "$value" ] || grep -qax '.*' <<<"$value"; }; } ||
+      lacks "Your $one has a line break, a control character or a byte that is no text, and a bot cannot get it." "Change it in this terminal, and set up again."
+  done
+}
+
+# Keeps them as they are in the terminal where `setup` is typed: an update has nothing of the owner's around it.
+note_environment() {
+  local one value
+  for one in $OPEN_VARIABLES; do
+    value="$(of_owner "$one")"
+    [ -z "$value" ] || say "$one=$value"
+  done | write "$folder/owner-env"
+}
+
+# The `env` of a bot with no wall, as node.json has it.
+owners_env() {
+  local line list=''
+  while IFS= read -r line; do
+    list+="${list:+, }[$(json "${line%%=*}"), $(json "${line#*=}")]"
+  done <"$folder/owner-env"
+  say "[$list]"
+}
+
+# What the entry of a bot with no wall says of the login: nothing, unless it is not where Claude Code looks by itself.
+other_login() { [ "$login" = "$(realpath -m -- "$home/.claude")" ] || say "\"claude_config_dir\": $(json "$login"),"; }
 
 # The `app` part of node.json. Where there can be none, `no-app` says why, and the rest runs as before there
 # was one: with a part that it refuses, the node would not start at all.
@@ -1217,6 +1320,24 @@ app_part() {
     "never": $(never_list),
     "not_searched": $(not_searched_list),
     "models": { "strongest": "claude-opus-5-6", "fastest": "claude-sonnet-5-6" },
+END
+  if no_wall; then
+    cat <<END
+    "bot": {
+      "provider": "claude-code",
+      $(other_login)
+      "launch": {
+        "home": $(json "$home"),
+        "env": $(owners_env),
+        "provider": $(json "$folder/claude/claude"),
+        "label": $(json "$folder")
+      }
+    }
+  },
+END
+    return
+  fi
+  cat <<END
     "bot": {
       "provider": "claude-code",
       "model_credential": "claude-login-in-jail",
@@ -1296,7 +1417,7 @@ put_address() {
   text="$(<"$file")"
   if [[ "$text" =~ ,[[:space:]]*$ADDRESS || "$text" =~ ${ADDRESS}[[:space:]]*,[[:space:]]* ]]; then text="${text/"${BASH_REMATCH[0]}"/}"; fi
   [ -z "$2" ] || text="{"$'\n'"  \"address\": \"$2\",${text#*\{}"
-  printf '%s\n' "$text" >"$file.new" && sync -- "$file.new" && mv -fT -- "$file.new" "$file"
+  printf '%s\n' "$text" >"$file.new" && to_disk "$file.new" && mv -fT -- "$file.new" "$file"
 }
 
 keep_address() { { grep -av '^outside_address=' "$marker" && say "outside_address=$1"; } | write "$marker"; }
@@ -1316,7 +1437,7 @@ address() {
   [ "$at" != none ] || at=
   [ -z "$at" ] || is_address "$at" ||
     fail "This is not an address that other devices can call. Nothing was changed. Write https:// and the computer's whole name in small letters, with :port only when it is not 443, and nothing after, as in https://machine.example-tailnet.ts.net:8443"
-  { keep_address "$at" && put_address "$here/central.json" "$at"; } || fail "The address could not be written. Is the disk full?"
+  { keep_address "$at" && put_address "$here/central.json" "$at" && to_disk "$folder" "$here"; } || fail "The address could not be written. Is the disk full?"
   if [ -n "$at" ]; then say "Other devices call this test at $at, in every later version too."; else say "This test has no address for other devices any more."; fi
   if ! piece_pid server >/dev/null; then
     say "The page's service does not run now. This counts from its next start on."
@@ -1325,33 +1446,49 @@ address() {
   restart_server
 }
 
-# Writes standard input to $1, whole or not at all.
-write() { cat >"$1.new" && mv -fT -- "$1.new" "$1"; }
+# Writes standard input to $1, whole or not at all, after a power cut too: the content is on the disk before it
+# gets the name. Whether the name is there by then, only `to_disk` of the folder says.
+write() { cat >"$1.new" && to_disk "$1.new" && mv -fT -- "$1.new" "$1"; }
 
-write_files() {
-  local at="$folder/bots/$BOT" app
-  app="$(app_part)"
+# The bot of `setup`, and what stands between it and this computer: a part of node.json. $1 is its folder.
+bot_part() {
+  if no_wall; then
+    cat <<END
+  "wall": "none",
+  "bots": [{
+    "id": "$BOT",
+    "provider": "claude-code",
+    $(other_login)
+    "socket_dir": $(json "$1/exit"),
+    "launch": {
+      "project": $(json "$1/project"),
+      "private": $(json "$1/private"),
+      "state": $(json "$1/state"),
+      "home": $(json "$home"),
+      "env": $(owners_env),
+      "provider": $(json "$folder/claude/claude"),
+      "label": $(json "$folder")
+    }
+  }],
+END
+    return
+  fi
   # Without `credential` and `kind`, upstream has no key: the one bot pays with the login.
-  write "$here/node.json" <<END
-{
-  "format": 1,
-  "run": $(json "$folder/run"),
-  "launcher": $(json "$here/bin/foldbots-launch"),
-  "policy": $(json "$here/policy.json"),
+  cat <<END
   "upstream": { "origin": $(json "$upstream") },
   "bots": [{
     "id": "$BOT",
     "provider": "claude-code",
     "model_credential": "claude-login-in-jail",
     "claude_config_dir": $(json "$login"),
-    "socket_dir": $(json "$at/exit"),
+    "socket_dir": $(json "$1/exit"),
     "launch": {
-      "project": $(json "$at/project"),
-      "private": $(json "$at/private"),
-      "state": $(json "$at/state"),
+      "project": $(json "$1/project"),
+      "private": $(json "$1/private"),
+      "state": $(json "$1/state"),
       "home": $(json "$home"),
       "read_only": [$(json "$folder/claude")],
-      "env": [["HOME", $(json "$at/state")], ["LANG", "C.UTF-8"]],
+      "env": [["HOME", $(json "$1/state")], ["LANG", "C.UTF-8"]],
       "provider": $(json "$folder/claude/claude"),
       "protect": [".claude", ".mcp.json"],
       "label": $(json "$folder"),
@@ -1363,6 +1500,20 @@ write_files() {
       }
     }
   }],
+END
+}
+
+write_files() {
+  local app bot
+  app="$(app_part)"
+  bot="$(bot_part "$folder/bots/$BOT")"
+  write "$here/node.json" <<END
+{
+  "format": 1,
+  "run": $(json "$folder/run"),
+  "launcher": $(json "$here/bin/foldbots-launch"),
+  "policy": $(json "$here/policy.json"),
+$bot
 ${app:+$app
 }  "engine": {
     "endpoint": "http://127.0.0.1:$engine_port",
@@ -1426,7 +1577,7 @@ changed=$changed
 page_port=$page_port
 engine_port=$engine_port
 END
-  sync -- "$here/version" "$here" "$folder/v"
+  to_disk "$here/version" "$here" "$folder/v"
 }
 
 # What is left when nothing goes on from the version in use.
@@ -1475,7 +1626,34 @@ login=$login
 page_port=$page_port
 engine_port=$engine_port
 outside_address=$called_at
+wall=$wall
 END
+  to_disk "$folder"
+}
+
+# Whether this test has walls, before anything is done: what this `setup` was told, or else what an earlier one was.
+# A test that has them keeps them, since each conversation goes on by what its bot kept on the other side of one.
+choose_wall() {
+  local answer=
+  case "${FOLDBOTS_TEST_NO_WALL-}" in
+    1 | yes) no_wall_asked=yes ;;
+    '' | 0 | no) ;;
+    *) fail "FOLDBOTS_TEST_NO_WALL is 1 for no wall around the bots, or 0. It is \"$FOLDBOTS_TEST_NO_WALL\". Nothing was done." ;;
+  esac
+  if no_wall; then say_wall; return; fi
+  [ -n "$no_wall_asked" ] || return 0
+  if is_ours && { [ -n "$before" ] || [ -n "$(left_behind)" ]; }; then
+    fail "The bots of this test have a wall, and it cannot be taken away. Nothing was changed. For a test with no wall, name another folder with FOLDBOTS_TEST, or delete this one first, with its conversations: $ME clean"
+  fi
+  wall=none
+  say_wall
+  say "They can read, change and delete every file of yours, run any program, and use your logins and the network, without asking. What they break stays broken. This is for the whole test, and only you can choose it, here."
+  say "Where sudo asks you no password, they are root too, and what they start with it goes on after \`stop\`."
+  say "Even if you tell a bot to ask first, it does not ask for what your own Claude Code settings already allow. It can also allow itself more, in the .claude of its folder."
+  [ -z "$yes" ] || return 0
+  [ -t 0 ] || fail "Nothing was done. With no terminal to ask on, say it with: $ME setup --no-wall --yes"
+  read -r -p "Set it up with no wall? Type yes: " answer || true
+  [ "$answer" = yes ] || fail "Nothing was done."
 }
 
 setup() {
@@ -1513,6 +1691,7 @@ setup() {
     page_port="${page_port:-$(remembered page_port)}"
     engine_port="${engine_port:-$(remembered engine_port)}"
   fi
+  choose_wall
   page_port="${page_port:-5180}"
   engine_port="${engine_port:-4773}"
   check_ports
@@ -1556,6 +1735,7 @@ setup() {
   mkdir -p "$folder"/{claude,keys,run,logs,pids,engine-home,v} \
     "$folder/bots/$BOT"/{private,state,exit}
   [ -z "$again" ] || say "Kept the answers of the last setup, but for what you named now."
+  ! no_wall || note_environment || fail "$folder/owner-env could not be written. Is the disk full?"
   say "The bot is called $name and runs $model."
   place_claude "$found"
   # What a setup that did not end left.
@@ -1680,9 +1860,9 @@ found_none() {
   done
   case "$kind" in
     '') return 0 ;;
-    found) why="It found a Claude Code or a Codex outside the bot's walls, and it must find none. It has already run it, to ask what it is: this check tells you, and does not prevent it. The bot did not start. Do not use this test before you know how it found it." ;;
-    unanswered) why="It looked for a Claude Code and a Codex outside the bot's walls, where it must find none, and did not get an answer in time. It says the same when there is one that hangs and when there is none and the computer is very busy, so this script cannot tell that it ran none of yours. The bot did not start." ;;
-    unclear) why="It did not say clearly that it found no Claude Code and no Codex outside the bot's walls, so this script cannot tell that it runs none of yours. The bot did not start." ;;
+    found) why="It found a Claude Code or a Codex $(outside), and it must find none. It has already run it, to ask what it is: this check tells you, and does not prevent it. The bot did not start. Do not use this test before you know how it found it." ;;
+    unanswered) why="It looked for a Claude Code and a Codex $(outside), where it must find none, and did not get an answer in time. It says the same when there is one that hangs and when there is none and the computer is very busy, so this script cannot tell that it ran none of yours. The bot did not start." ;;
+    unclear) why="It did not say clearly that it found no Claude Code and no Codex $(outside), so this script cannot tell that it runs none of yours. The bot did not start." ;;
   esac
   found_words="$why"$'\n'"What it said of each, which is also in $folder/logs/found.log:$all"
   return 1
@@ -1747,6 +1927,7 @@ session() {
   "$here/bin/t3" auth session issue --token-only --ttl 30d "${rights[@]}" --base-dir "$here/engine" \
     2>"$folder/logs/session.log" </dev/null | sed -n 1p >"$file.new" && [ -s "$file.new" ] ||
     did_not_start engine "It gave no session to the node service. Why is in $folder/logs/session.log"
+  to_disk "$file.new"
   mv -fT -- "$file.new" "$file"
 }
 
@@ -1825,7 +2006,7 @@ may_start() {
   done
   check_ports
   [ -z "$(ls -A -- "$own" 2>/dev/null)" ] ||
-    fail "There are programs in $own, and T3 Code would run them outside the bot's walls. Nothing was started. This script puts none there. Look at what they are, and delete that folder."
+    fail "There are programs in $own, and T3 Code would run them $(outside). Nothing was started. This script puts none there. Look at what they are, and delete that folder."
 }
 
 # Starts the three pieces of the version in use. No device can reach the first two, so until the page's
@@ -1927,6 +2108,7 @@ status() {
   local piece pid
   need_set_up
   show_version
+  say_wall
   say_limits
   show_autostart
   show_update
@@ -1955,7 +2137,11 @@ stop() {
   read_state
   case "${state[phase]}" in looking | fetching | building) settle ;; esac
   if stop_all; then
-    say "Stopped: no process and no mount of the test is left."
+    if no_wall; then
+      say "Stopped: no process of yours that can be seen from here, and no mount of the test, is left. What a bot started with sudo, whoever it runs as, or had systemd or a container start, cannot be seen, and may go on."
+    else
+      say "Stopped: no process and no mount of the test is left."
+    fi
   else
     fail "The lines above are what is left. Run it once more: $ME stop"
   fi
@@ -1979,7 +2165,11 @@ clean() {
   chmod -R u+rwX -- "$folder" 2>/dev/null || true
   rm -rf --one-file-system -- "$folder"
   [ ! -e "$folder" ] || fail "Something in $folder could not be deleted. See the lines above."
-  say "Deleted $folder. Your own Claude Code, its login and your projects were not touched."
+  if no_wall; then
+    say "Deleted $folder. This script touched nothing else of yours. What the bots did in other places stays, and so does what Claude Code wrote down of their conversations, in its own folder."
+  else
+    say "Deleted $folder. Your own Claude Code, its login and your projects were not touched."
+  fi
   [ ! -d "$home/FoldBots" ] || say "Not deleted: $home/FoldBots. What the bots made in the app did there is yours."
 }
 
@@ -2100,6 +2290,7 @@ ExecStart=$(quoted "${BASH//\$/\$\$}") $(quoted "${folder//\$/\$\$}/boot/first-b
 [Install]
 WantedBy=default.target
 END
+  to_disk "$folder/boot" "$units"
   if ! systemctl --user daemon-reload || ! systemctl --user enable --quiet "$UNIT"; then
     remove_unit
     fail "Your systemd did not take the unit, so FoldBots does not start by itself. Its own words are above."
@@ -2116,7 +2307,7 @@ at_boot() {
   boot_id >"$folder/booted" 2>/dev/null || true
   # A start would run again what T3 Code found outside the walls, so this one is the owner's. See `may_try`.
   if [ -e "$updates/outside" ]; then
-    say "FoldBots was not started: T3 Code found a program outside the bot's walls. See \`$ME status\`."
+    say "FoldBots was not started: T3 Code found a program $(outside). See \`$ME status\`."
     return
   fi
   if [ "$(boot_of stopped)" = "$(boot_id)" ]; then
@@ -2156,6 +2347,8 @@ case "$command" in
   # It does not hand over: to turn it off has to work whatever version runs, and with no folder there.
   autostart) if [ "$asked" != off ] || is_ours; then need_folder && take_lock; fi ;;
 esac
+# Here, and in no other place, what `setup` wrote down of the wall is read: exactly this word, or there is one.
+if is_ours && [ "$(remembered wall)" = none ]; then wall=none; fi
 case "$command" in
   setup) setup ;;
   start) start ;;

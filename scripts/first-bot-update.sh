@@ -329,7 +329,12 @@ called_off() {
   exit 130
 }
 
-at_work() { grep -qazx -e "$bot_homes" /proc/[0-9]*/environ 2>/dev/null; }
+# With no wall a bot has the owner's own home, and is known by the launcher's label.
+at_work() {
+  local label=()
+  ! no_wall || label=(-e "FOLDBOTS_LAUNCH_LABEL=$(as_words "$folder")")
+  grep -qazx -e "$bot_homes" "${label[@]}" /proc/[0-9]*/environ 2>/dev/null
+}
 
 # $1 is what to ask. With no terminal, only --yes is a yes.
 confirm() {
@@ -505,7 +510,7 @@ change() {
   heed copy_data "$old" "$new" || go_back "The conversations could not be copied."
   step copied
   say "$new" | write "$updates/trial"
-  sync -- "$updates/trial" "$updates"
+  to_disk "$updates/trial" "$updates"
   say "Starting the new version..."
   heed of_version "$(script_of "$new")" version-start "$new" || go_back "The new version did not start."
   change_ends

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // The owner's part of docs/first-bot.md in headless Chromium: opens the link that `start` printed and
-// types the five things, answers what the bot asks, has the bot ask first, and makes another bot in the app,
+// types the six things, answers what the bot asks, has the bot ask first, and makes another bot in the app,
 // against the test that scripts/first-bot.sh runs. scripts/first-bot-model.mjs
 // plays the model, and answers by a word of each message. Judged by what the page shows and by what is
 // in the bot's folder. scripts/first-bot-rehearsal.sh runs this.
 // The page is the Flutter app, which draws on a canvas: it is read and pressed by its accessibility tree, as a
 // screen reader does, with the roles and the words that the app gives there.
+// With FOLDBOTS_REHEARSAL=no-wall the test has no wall, and it types the first two alone.
 // Usage: node scripts/first-bot.mjs <lab folder> <test folder> <first-bot.sh> [chromium path], with the
 // link on standard input: it lets a device in, and a command line is no place for it.
 import assert from "node:assert/strict";
@@ -23,6 +24,9 @@ const project = join(test, "bots/lia/project");
 /** The made-up owner's home, where the app shows folders. The rehearsal makes it. */
 const home = process.env.FOLDBOTS_TEST_HOME;
 if (!home) throw new Error("this needs FOLDBOTS_TEST_HOME, the made-up home of the rehearsal");
+/** The version that is updated keeps no tasks: what it is asked is none in the next version either. */
+const fromBeforeTasks = Boolean(process.env.FOLDBOTS_REHEARSAL_FROM);
+const noWall = process.env.FOLDBOTS_REHEARSAL === "no-wall";
 /** For what must happen: a session starts in it, on a loaded machine. */
 const WITHIN = 45_000;
 /** T3 Code ends a session it can resume after two minutes with nothing to do. */
@@ -32,12 +36,16 @@ const began = Date.now();
 const tell = (what) => console.log(`${String(Math.round((Date.now() - began) / 1000)).padStart(4)} s  ${what}`);
 const command = async (...typed) => (await promisify(execFile)(script, typed, { env: process.env })).stdout;
 
-/** The processes of the bot's session, as the host sees them: those whose home is the bot's. */
+/**
+ * The processes of the bot's session, as the host sees them: those whose home is the bot's. With no wall it is the
+ * owner's, and the launcher's label tells them.
+ */
 const session = () =>
   readdirSync("/proc").filter((pid) => {
     if (!/^\d+$/.test(pid)) return false;
     try {
-      return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`HOME=${test}/bots/lia/state`);
+      const its = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+      return noWall ? its.includes(`HOME=${home}`) && its.includes(`FOLDBOTS_LAUNCH_LABEL=${test}`) : its.includes(`HOME=${test}/bots/lia/state`);
     } catch {
       return false; // it ended, or is another user's
     }
@@ -61,14 +69,17 @@ const plain = (text) => text.replace(/[\u2066-\u2069]/g, "");
 const inLine = (text) => plain(text).trim().replace(/\s*\n\s*/g, " | ");
 const shows = async (locator) => (await locator.count()) > 0;
 
+/** The line that a task leaves in the conversation when it ends. */
+const endLine = (at, how, title) => at.getByRole("button", { name: new RegExp(`^${how} · .?${title}`) });
+
 /**
  * The messages at the end of the open conversation, in order: the text of each, and why it was cut if it was. What
- * is far above is not in the tree.
+ * is far above is not in the tree, and the line of a task that ended is no message.
  */
 const messages = async (page) =>
   (await page.evaluate(() => {
     const log = document.querySelector('[aria-label^="Mensagens com"] [aria-label^="Mensagens com"]');
-    const spans = [...(log?.querySelectorAll("span") ?? [])].filter((el) => !el.closest('[aria-label^="Pedido de"], [aria-label^="Respondido"]'));
+    const spans = [...(log?.querySelectorAll("span") ?? [])].filter((el) => !el.closest('[aria-label^="Pedido de"], [aria-label^="Respondido"]') && !/^(Tarefa concluída|Cancelada) · /.test(el.textContent));
     const all = new Map();
     for (const span of spans) {
       const bot = span.closest("[role=group][aria-label]");
@@ -132,6 +143,9 @@ const rests = async (page, word = /^Terminou$/) => {
   tell(`     its states: ${seen.join(", ")}`);
   return seen;
 };
+
+/** Over the field: the step that a task is at. It opens on all of them. */
+const strip = (at, step, title) => at.getByRole("button", { name: new RegExp(`${step} · .?${title}`, "s"), expanded: false });
 
 /** The cards of what the bot asks. */
 const cards = (page) => page.locator('[role=group][aria-label^="Pedido de"]');
@@ -197,7 +211,7 @@ const open = (at, name) => {
 };
 
 let page;
-try {
+whole: try {
   page = await device({ width: 1280, height: 1600 });
   await enter(page, link);
   await open(page, "Lia");
@@ -217,6 +231,17 @@ try {
   assert.equal(readFileSync(join(project, "hello.txt"), "utf8"), "Hello from the bot\n");
   assert.equal(readFileSync(join(project, "size.txt"), "utf8").trim(), "19 hello.txt");
   tell("2    a file and a command: both files are in the bot's folder");
+
+  if (noWall) {
+    assert.ok(session().length > 0, "no session of the bot has the owner's home");
+    const status = await command("status");
+    assert.match(status, /^No wall: any bot, and any device/m, "status does not say it");
+    await page.screenshot({ path: join(lab, "page.png") });
+    tell("     the bot's session has the owner's home, and status says that there is no wall");
+    // Nothing of the broker's reaches it, and the tool for the steps is one of those.
+    tell("     no task: with no wall there are none yet");
+    break whole;
+  }
 
   await say(page, "Ask me which colour I like, with your question tool.");
   const question = await asked(page, "Which colour?");
@@ -268,9 +293,9 @@ try {
   await open(phone, "Lia");
   await answer(phone, "REHEARSAL-6");
   // The first device tells of it, and the owner says that it was them.
-  const strip = page.getByRole("group", { name: "Aparelho novo" });
-  await strip.getByText(/^.?Chrome no Linux.? entrou$/).waitFor();
-  await press(page, strip.getByRole("button", { name: "Fui eu", exact: true }), async () => !(await shows(strip)));
+  const news = page.getByRole("group", { name: "Aparelho novo" });
+  await news.getByText(/^.?Chrome no Linux.? entrou$/).waitFor();
+  await press(page, news.getByRole("button", { name: "Fui eu", exact: true }), async () => !(await shows(news)));
   const stranger = await device({ width: 390, height: 844 });
   await stranger.goto(again);
   await stranger.getByRole("button", { name: "Entrar", exact: true }).click();
@@ -370,6 +395,7 @@ try {
   await step(2);
   await say(phone, "Tell me a story with no end.");
   await until("the endless story begins", async () => (await messages(phone)).some(({ text }) => text.includes("Part 4 of 5000")));
+  if (!fromBeforeTasks) await strip(phone, "Passo 2 de 2", "The story").waitFor();
   await step(3);
   const away = Date.now();
   assert.deepEqual(await page.evaluate(() => window.steps), ["Passo 1 de 3", "Passo 2 de 3", "Passo 3 de 3"]);
@@ -391,6 +417,8 @@ try {
   await above(page, "the cut story", ({ text, cut }) => cut === "Parou antes de terminar esta mensagem. O serviço parou e começou de novo." && text.includes("of 5000"));
   await above(page, "what was said before the update", ({ bot, text, cut }) => bot && cut === null && text.includes("REHEARSAL-6"));
   tell("     the bot was cut in the middle of an answer, and went on with it by itself in the new version");
+  if (fromBeforeTasks) assert.equal(await endLine(page, "Tarefa concluída", "The story").count(), 0, "a message of the version before became a task");
+  else await endLine(page, "Tarefa concluída", "The story").waitFor();
   await say(page, "Are you still there, after the update?");
   const remembers = await until("the answer after the update", () => last(page, "REHEARSAL-7"));
   assert.doesNotMatch(remembers, /I do not know/, "the bot forgot the conversation at the update");
@@ -404,6 +432,45 @@ try {
   await answer(page, "REHEARSAL-7");
   await rests(page);
   tell("     the bot made in the app is there too, with its conversation, and answers");
+
+  // "Six" of section 5. It is here for the version that was updated, which may be from before there were tasks.
+  await open(page, "Lia");
+  await say(page, "Make a page about bread in three steps: a title, a text and a list.");
+  const atWork = strip(page, "Passo 2 de 3", "A page about bread");
+  const see = page.getByRole("button", { name: "Ver a tarefa", exact: true });
+  await atWork.waitFor();
+  tell(`6    a task, over the field: "${inLine(await atWork.innerText())}"`);
+  await press(page, atWork, () => shows(see));
+  const counted = (words) => page.getByText(words, { exact: true }).first();
+  await press(page, see, () => shows(counted("1 de 3 feito")));
+  await page.screenshot({ path: join(lab, "task.png") });
+  await command("restart-server");
+  await until("the page is connected again", async () => !(await shows(page.getByText(/^Sem conexão/))));
+  assert.ok(await shows(counted("1 de 3 feito")), "the restart was not in the middle of the task");
+  await counted("3 de 3 feitos").waitFor({ timeout: 2 * WITHIN });
+  await counted("O resultado está na conversa.").waitFor();
+  assert.equal(readFileSync(join(project, "bread.txt"), "utf8"), "title\ntext\nlist\n", "a step was done twice, or not at all");
+  await page.screenshot({ path: join(lab, "task-done.png") });
+  await page.goto(conversation);
+  await open(page, "Lia");
+  await endLine(page, "Tarefa concluída", "A page about bread").waitFor();
+  assert.equal(await endLine(page, "Tarefa concluída", "A page about bread").count(), 1);
+  await answer(page, "REHEARSAL-10");
+  tell("     restart-server in its second step: it went on, each step was done once, and it ended once");
+  await say(phone, "Write a whole book about bread, chapter by chapter.");
+  const book = strip(phone, "Passo 2 de 2", "A book about bread");
+  await book.waitFor();
+  const cancel = phone.getByRole("button", { name: "Cancelar a tarefa", exact: true });
+  await press(phone, book, () => shows(cancel));
+  // The first press asks, and only then is there a way out of it.
+  await press(phone, cancel, () => shows(phone.getByRole("button", { name: "Deixar continuar", exact: true })));
+  await phone.screenshot({ path: join(lab, "task-cancel.png") });
+  await press(phone, cancel, () => shows(endLine(phone, "Cancelada", "A book about bread")));
+  assert.ok(!(await shows(book)), "the strip of the task that was cancelled is still there");
+  await say(phone, "Are you still there?");
+  await until("the answer after the cancel", () => last(phone, "REHEARSAL-7"));
+  assert.ok(!(await messages(phone)).some(({ text }) => text.includes("REHEARSAL-11")), "the bot went on with what was cancelled");
+  tell("     another, cancelled on the phone in two presses: the bot stopped, and answered what came next");
 
   assert.ok((await command("address")).includes(outside), "the update lost the address");
 

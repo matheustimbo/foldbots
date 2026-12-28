@@ -130,8 +130,14 @@ impl Lab {
         turn: &Turn,
         text: &str,
     ) -> Result<(), Stop> {
-        self.of_turn(bot, Report::Began { turn: turn.clone() })
-            .await?;
+        self.of_turn(
+            bot,
+            Report::Began {
+                turn: turn.clone(),
+                at: None,
+            },
+        )
+        .await?;
         let word = first_word(text);
         let how = if word == "task" || word.starts_with("task-") {
             self.task(bot, channel, id, turn, &word).await?
@@ -175,6 +181,7 @@ impl Lab {
             });
             let steps = Report::Steps {
                 turn: turn.clone(),
+                at: None,
                 title: "A task of the lab".into(),
                 steps: steps.collect(),
             };
@@ -427,7 +434,11 @@ fn first_word(text: &str) -> String {
 
 fn ended(turn: &Turn, how: TurnEnd) -> Report {
     let turn = turn.clone();
-    Report::Ended { turn, how }
+    Report::Ended {
+        turn,
+        at: None,
+        how,
+    }
 }
 
 fn channel_key(channel: &ChannelId) -> String {
@@ -667,13 +678,13 @@ mod tests {
                     panic!("not a report")
                 };
                 let (of, word) = match *report {
-                    Report::Began { turn } => (turn, "began".to_owned()),
+                    Report::Began { turn, .. } => (turn, "began".to_owned()),
                     Report::Steps { turn, steps, .. } => {
                         assert_eq!(steps.len(), 4);
                         let done = steps.iter().filter(|step| step.done).count();
                         (turn, done.to_string())
                     }
-                    Report::Ended { turn, how } => (turn, format!("{how:?}")),
+                    Report::Ended { turn, how, .. } => (turn, format!("{how:?}")),
                     _ => {
                         answer.send(Ok(())).ok();
                         continue;

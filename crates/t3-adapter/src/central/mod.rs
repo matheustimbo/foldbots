@@ -130,7 +130,11 @@ pub async fn engine(setup: Setup) -> Result<Prepared<impl FnOnce(Reports) -> Con
         let service = Arc::new(turns::Service(reports.clone()));
         plan.connect(reports, service)
     };
-    Ok(Prepared { engine, node })
+    Ok(Prepared {
+        engine,
+        node,
+        tasks: true,
+    })
 }
 
 /// The same, with `hears` told of the bots' turns in place of the service.
@@ -142,7 +146,11 @@ pub async fn engine_heard_by(
     let mut plan = Plan::read(setup)?;
     let node = plan.node.take();
     let engine = |reports| plan.connect(reports, hears);
-    Ok(Prepared { engine, node })
+    Ok(Prepared {
+        engine,
+        node,
+        tasks: true,
+    })
 }
 
 /// What the files say, all of it checked.
@@ -1035,7 +1043,11 @@ impl Connector {
     }
 
     async fn is_over(&self, bot: &BotId, turn: Turn, how: TurnEnd) -> Result<(), EngineError> {
-        let ended = Report::Ended { turn, how };
+        let ended = Report::Ended {
+            turn,
+            at: None,
+            how,
+        };
         match self.link.hears.report(bot, ended).await {
             Err(Refused::Unavailable | Refused::TooMany) => Err(EngineError),
             _ => Ok(()),

@@ -20,6 +20,8 @@ Plan for 20 minutes. The first `setup` is the longest wait: it downloads the too
 - **It uses your plan.** What the bot does counts in your Claude usage.
 - If you look into the bot's folder, use `ls` and `cat`. Do not run your own `git` there: the bot can write files that a customised git would run.
 
+All of this is about bots with a wall around them, which is what you get unless you ask for something else. [With no wall](#with-no-wall) much of it is different, and worse.
+
 To see the names of your login's rights, and nothing else of it:
 
 ```sh
@@ -87,6 +89,36 @@ scripts/first-bot.sh setup --login /path/to/the/folder
 
 Everything is in `~/foldbots-test`. Running `setup` again is safe: it keeps your answers and the bot's work, also when the folder you named is gone by then. After an `update` (part 10), run `git pull` in this folder first. `setup` takes the programs from here, and refuses when what is here does not come after what your test has, or when it cannot tell: older programs may not read the newer conversations.
 
+### With no wall
+
+The wall is what keeps a bot in its folder and off the network. On some computers it cannot start, as on an Ubuntu whose AppArmor lets bubblewrap, the program that makes the wall, mount nothing. `setup` tries that, and then says so and stops. It never leaves the wall out by itself. You can tell it to:
+
+```sh
+scripts/first-bot.sh setup --no-wall
+```
+
+It says once what that means, and asks. Type `yes`. `--no-wall --yes` is a yes too, and so is `FOLDBOTS_TEST_NO_WALL=1` in the place of the flag.
+
+**With no wall, any bot, and any device that you let in, can do on this computer what your user can.** A bot is then what Claude Code is in your own terminal, but it does not ask you first:
+
+- It can read, change and delete every file of yours, not only those in its folder. It can use your keys, the programs you are signed in to, and the network.
+- **Where `sudo` asks you no password, a bot is root too**, and so can do anything to the whole computer. `sudo -n true` tells: if it prints nothing, it asks for none.
+- So can whoever holds a device that is in, unlocked, by writing to a bot. What [the app shows](#what-the-app-shows-and-what-a-stolen-phone-means) of your folders, and the list `never`, say where a bot begins, and hold nobody back.
+- Whatever a bot reads can tell it what to do: a page, a file, a mail. Nothing but the bot's own judgement stands between that and your files.
+- It can also reach FoldBots' own files, with the keys to its T3 Code. So one bot can speak in the place of another, or let a device in.
+- [Having it ask you first](#have-the-bot-ask-you-first) helps against a mistake, and is no wall. **What your own Claude Code settings already allow runs with no card**, though the app says that every command waits for your yes: with a rule such as `Bash(*)` in `~/.claude/settings.json`, that is every command. A bot can also write such a rule for itself, in the `.claude` of its folder.
+
+What else is different:
+
+- **No tasks yet.** The tool with which a bot gives its steps is one of FoldBots' own, and does not reach a bot with no wall. So no strip comes over the field, `Tarefas` stays empty, and what [section 5](#5-six-things-to-type) says of tasks does not happen. What brings a task back after a cut is not there either: when an answer was cut and nothing more comes, ask again.
+- **Your login.** Claude Code uses it where it is, and renews it by itself, as in your terminal. Nothing copies it. The rows of [section 6](#6-when-something-does-not-answer) about a login that expired or was renewed are for bots with a wall.
+- **Your Claude Code's settings.** The bots have your settings, your permission rules, your hooks, your memory and your MCP servers. T3 Code's own tools stay closed to them, since what opens those opens all of that T3 Code.
+- **Your environment.** The bots get `PATH`, the language, and where your keys' agent is, as they were in the terminal where you typed `setup`. Type `setup` again after you change your `PATH`. They get no other variable of that terminal, so a key that you keep in one is not there. `setup` refuses one of these that is longer than 4096 bytes, or that is no plain text.
+- **What a bot starts ends with its session**, a server in the background too. Not so what it started with `sudo`, whoever that runs as, you included, or what it asked systemd, `cron` or Docker to start. That goes on, also after `stop`, which cannot see it and says so. To look for it, list what started last on the computer, with the newest at the end, and compare the times with when the bot worked: `ps --ppid 2 -p 2 -N -o pid,user,lstart,args --sort=start_time | tail -n 30`.
+- **`clean`** does not undo what the bots did in other places. What Claude Code wrote down of the conversations stays in its own folder, `~/.claude/projects`.
+
+It holds for the whole test, and so for the bots that you make in the app. `update`, `back`, `autostart` and another `setup` keep it, and `status` says it in one line. Nothing in the app can turn it on. A test that has walls keeps them: to have one with none, run `clean` first, which deletes the conversations, or name another folder in `FOLDBOTS_TEST`. The way back to walls is the same: `clean`, and then `setup`.
+
 ## 3. Start
 
 ```sh
@@ -135,7 +167,7 @@ The page then also names two other ways to a new link: `Adicionar aparelho`, on 
 
 A press in the first second after the strip appears does nothing. To see the devices that are in at any time, choose `Ajustes` in the bar, and then `Aparelhos`.
 
-## 5. Five things to type
+## 5. Six things to type
 
 While it works, the word under the bot's name changes: `Pensando`, `Trabalhando`, `Escrevendo`, and `Terminou` at the end. The first answer takes longest, because the bot's session starts then. A long answer appears one paragraph at a time.
 
@@ -189,6 +221,32 @@ scripts/first-bot.sh restart-server
 ```
 
 The page loses its connection and comes back by itself. The half story stays, with `Parou antes de terminar esta mensagem. O serviço parou e começou de novo.` under it. After it the whole story appears, because the bot never stopped writing.
+
+**Six. Work of several steps.** Ask for it:
+
+> Make a page about bread in three steps: a title, a text and a list.
+
+When a bot splits its work into steps, the work is a task. A strip comes over the field, with the step the bot is at and `Passo 2 de 3`. Press the strip and it opens on all the steps. `Ver a tarefa` there shows the task on a page of its own, with what you asked for.
+
+At the end the strip goes away, and `Tarefa concluída` stays in the conversation. Press that line for its page. All tasks, of all bots, are in `Tarefas`, and those that wait for you come first.
+
+You do not have to watch it. If the bot is cut in the middle, by `restart-server`, by an update or by an error, it goes on with the task from where it was. The page of the task says what it waits for:
+
+| What it says | What you do |
+|---|---|
+| `Vai tentar de novo` or `Espera a vez` | Nothing. It goes on by itself. An error is tried again after one minute, and then after five. |
+| `O limite do Claude acabou` | Nothing. It goes on by itself once your plan lets it. |
+| `Falta 1 passo`, or more | The bot stopped before the end, and may have asked you something. Answer it in the conversation. |
+| The name of the bot, and `está em pausa` | Resume the bot, with the button that is there. |
+| `Não deu certo` | It tried three times. The conversation may say why. Ask again. |
+
+To end a task, open it and press `Cancelar a tarefa`, and then the same button again. Try it with something long:
+
+> Write a whole book about bread, chapter by chapter.
+
+The bot stops at once. What it did in its folder stays there.
+
+A question, or work of one step, is no task. The bot decides which it is. If you want to follow some work and no strip comes, ask the bot for the steps.
 
 **One more, if you have time.** Wait three minutes and ask `Are you still there? What did I ask you first?`. The bot's session ends after two minutes with nothing to do, and a new one takes up the conversation. The bot should still know your first question. The new session does not continue the old one: T3 Code tells it the conversation again, so the first message after a pause uses more of your plan when the conversation is long.
 
@@ -273,6 +331,7 @@ The card says `Posso rodar este comando?`. Press `Abrir`, and under `Comando que
 
 - The bot cannot use its tools for editing files then: T3 Code does not say what would change, so you could not read it. The bot is told to use a command.
 - The command on the card is whole. What T3 Code does not say is what the bot set beside it, such as a time limit, or that it goes on in the background.
+- In a test [with no wall](#with-no-wall), what your own Claude Code settings already allow comes with no card.
 - It is a courtesy of Claude Code, and no wall. What Claude Code takes for harmless, such as reading a file, it does without a card.
 - To undo it, take the line out and run `restart-server` again. `setup` and `update` write the file anew, without the line. So after an `update` the bot acts without asking again, until you put the line in the new version's file.
 
@@ -374,7 +433,7 @@ The whole logs are in `~/foldbots-test/logs`.
 scripts/first-bot.sh stop
 ```
 
-You see `Stopped: no process and no mount of the test is left.` If something is left, it says what. If the connection drops while it works, it goes on to its end, and so does `clean` after your `yes`. The conversation is kept, and `start` brings it back.
+You see `Stopped: no process and no mount of the test is left.` In a test [with no wall](#with-no-wall) it speaks of your own processes alone. If something is left, it says what. If the connection drops while it works, it goes on to its end, and so does `clean` after your `yes`. The conversation is kept, and `start` brings it back.
 
 ## 8. Delete it all
 
@@ -414,10 +473,11 @@ scripts/first-bot.sh update
 
 1. **It prepares the new version, and everything goes on working.** The first time takes as long as the first `setup`, and later times less. You can close the terminal: it goes on. To end it, press Ctrl-C or run `stop` (which also stops the test). Nothing changed then.
 2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. The page connects by itself, and loads itself again. If you wrote something and did not send it, the page waits, and says so. A bot that is at work stops in the middle, and what becomes of that depends on what it was doing:
+   - **It was at a task.** The task goes on by itself in the new version, from the step it was at, whatever the bot was doing in it. Do not ask it again, or the work is done twice. What you asked for in a version from before there were tasks goes on too, and is not in `Tarefas`.
    - **It was writing an answer.** It goes on by itself in the new version: the half answer stays on the page, and the whole one comes after it.
-   - **It waited for a permission.** What it was doing ends there and does not go on. Ask it again.
+   - **It waited for a permission.** The card closes, and nothing of what it asked for is done. A task then goes on by itself, as above. What was no task does not go on: ask it again.
    - **It waited for your answer to a question.** The question still waits, and it goes on when you answer.
-   - **It had not begun to answer your message.** That message waits until you write another one.
+   - **It had not begun to answer your message.** That message waits until you write another one. If it was your answer to a task that had steps left, it goes on by itself.
 
 At the end the terminal says `Updated: version 2, of ...`. No device needs a new link.
 
@@ -455,10 +515,12 @@ Count on going back once. The version from before the last is deleted ten minute
 
 - **Your real login and a real model.** The rehearsal of this page (`mise run first-bot`) uses the real T3 Code, the real services and the real Claude Code program, with a made-up login and a made-up model. Your first test is the first time that the real ones answer.
 - **What a real model says.** The rehearsal's answers are written in advance. A real bot words them in its own way, and may do a thing differently from what this page says.
+- **That a real bot tells you its steps,** and only for work that has some. It is told to. The rehearsal's bot does it because its model is written so.
 - **A login that is renewed while the bot works.** It was tried only with made-up logins.
 - **A phone.** The rehearsal opens the page in a window of a phone's size, on the same computer, and not through SSH.
 - **Another computer than Linux** on a 64-bit Intel or AMD processor. `setup` refuses it.
 - **More than two bots at once, or days of use.** The rehearsal makes one bot in the app, in a new folder.
 - **A bot in a folder of yours, by a real model.** The tests do it with made-up folders.
 - **What the token opens besides the model,** and how soon it stops working after you sign out.
+- **A test with no wall, with your real login.** Its own rehearsal (`mise run first-bot-no-wall`) has one short conversation, with a made-up login and a made-up model.
 - **That a bot keeps your token to itself.** It does not have to. This is why nothing private goes in its folder.

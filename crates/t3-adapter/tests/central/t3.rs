@@ -135,6 +135,23 @@ impl Thread {
         self.runs.iter().find(|run| began(run) && !ended(run))
     }
 
+    /// The last turn that ran met the usage limit, and what waits behind it stays held.
+    fn is_limited(&self) -> bool {
+        let last = match self.under_way() {
+            Some(_) => None,
+            None => {
+                let over = self.runs.iter().filter(|run| ended(run));
+                over.max_by_key(|run| run["completedAt"].as_str().map(str::to_owned))
+            }
+        };
+        last.is_some_and(|run| {
+            let met = |item: &Value| {
+                item["runId"] == run["id"] && item["failure"]["class"] == "usage_limit"
+            };
+            run["status"] == "failed" && self.items.iter().any(met)
+        })
+    }
+
     /// The turn an interrupt can end: one under way, or the last with something of it in the
     /// background. For the real one too, a turn taken back from the queue is then the last.
     fn interruptible(&self, id: &Value) -> bool {
@@ -722,6 +739,10 @@ impl Shared {
             _ if moves => held.and_then(Thread::busy).map(str::to_owned),
             "run.interrupt" if !held.is_some_and(|held| held.interruptible(run)) => {
                 Some(format!("Run {} is not interruptible.", text("runId")))
+            }
+            // The contract suite pins it in `what_waits_behind_the_usage_limit_is_answered_once`.
+            "queue.resume" if held.is_some_and(Thread::is_limited) => {
+                Some("Continue the limited thread before resuming its queue.".into())
             }
             "queued-run.cancel" if !held.is_some_and(waits) => {
                 Some(format!("Run {} is not queued.", text("runId")))

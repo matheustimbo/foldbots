@@ -388,8 +388,23 @@ impl Lab {
                 self.world.pass(MINUTE * 5);
                 self.world.hand.wait(before + 1).await;
             }
-            self.says(&bot, Report::Began { turn: turn.clone() }).await;
-            self.says(&bot, Report::Ended { turn, how }).await;
+            self.says(
+                &bot,
+                Report::Began {
+                    turn: turn.clone(),
+                    at: None,
+                },
+            )
+            .await;
+            self.says(
+                &bot,
+                Report::Ended {
+                    turn,
+                    at: None,
+                    how,
+                },
+            )
+            .await;
         }
     }
 
@@ -406,13 +421,28 @@ impl Lab {
             attempt: 1,
         };
         let bot = BotId(format!("bot_{bot}"));
-        self.says(&bot, Report::Began { turn: turn.clone() }).await;
+        self.says(
+            &bot,
+            Report::Began {
+                turn: turn.clone(),
+                at: None,
+            },
+        )
+        .await;
         (bot, turn)
     }
 
     async fn completes(&self, (bot, turn): (BotId, Turn)) {
         let how = TurnEnd::Completed;
-        self.says(&bot, Report::Ended { turn, how }).await;
+        self.says(
+            &bot,
+            Report::Ended {
+                turn,
+                at: None,
+                how,
+            },
+        )
+        .await;
     }
 }
 
@@ -420,6 +450,7 @@ fn steps(turn: &Turn, done: usize) -> Report {
     let each = ["Read", "Sort", "Tell"].into_iter().enumerate();
     Report::Steps {
         turn: turn.clone(),
+        at: None,
         title: "Look at the night".into(),
         steps: each
             .map(|(at, text)| GivenStep {
@@ -572,7 +603,14 @@ async fn a_run_says_how_far_it_came_how_long_it_worked_and_what_the_bot_said() {
     lab.until(&id, &["21 08:00 at it"]).await;
     let (bot, turn) = lab.turn(&id).await;
     lab.world.pass(MINUTE);
-    lab.says(&bot, Report::Began { turn: turn.clone() }).await;
+    lab.says(
+        &bot,
+        Report::Began {
+            turn: turn.clone(),
+            at: None,
+        },
+    )
+    .await;
     lab.world.pass(MINUTE * 2);
     lab.says(&bot, steps(&turn, 1)).await;
     // What it waits for the owner is no work.
@@ -589,7 +627,15 @@ async fn a_run_says_how_far_it_came_how_long_it_worked_and_what_the_bot_said() {
     lab.world.wrote("w1", 0, &long).await;
     lab.world.finished("w1").await;
     let how = TurnEnd::Completed;
-    lab.says(&bot, Report::Ended { turn, how }).await;
+    lab.says(
+        &bot,
+        Report::Ended {
+            turn,
+            at: None,
+            how,
+        },
+    )
+    .await;
     lab.until(&id, &["21 08:00 done"]).await;
     let run = lab.runs(&id).await.remove(0);
     let ended = work(&run);
@@ -1035,7 +1081,14 @@ async fn a_routine_never_runs_beside_itself() {
     lab.world.pass(MINUTE * 15);
     lab.until(&id, &["21 08:00 at it"]).await;
     let (bot, turn) = lab.turn(&id).await;
-    lab.says(&bot, Report::Began { turn: turn.clone() }).await;
+    lab.says(
+        &bot,
+        Report::Began {
+            turn: turn.clone(),
+            at: None,
+        },
+    )
+    .await;
     lab.world.pass(DAY);
     lab.until(&id, &["21 08:00 at it", "22 08:00 not: LastRunOpen"])
         .await;
@@ -1052,7 +1105,15 @@ async fn a_routine_never_runs_beside_itself() {
     ];
     lab.until(&id, &story).await;
     let how = TurnEnd::Completed;
-    lab.says(&bot, Report::Ended { turn, how }).await;
+    lab.says(
+        &bot,
+        Report::Ended {
+            turn,
+            at: None,
+            how,
+        },
+    )
+    .await;
     assert_eq!(lab.routine(&id).await.open_run, None);
     lab.world.pass(DAY);
     lab.until(
@@ -1070,11 +1131,26 @@ async fn after_a_start_the_engine_is_heard_on_the_run_before() {
     lab.world.pass(MINUTE * 15);
     lab.until(&id, &["21 08:00 at it"]).await;
     let (bot, turn) = lab.turn(&id).await;
-    lab.says(&bot, Report::Began { turn: turn.clone() }).await;
+    lab.says(
+        &bot,
+        Report::Began {
+            turn: turn.clone(),
+            at: None,
+        },
+    )
+    .await;
     lab.off(DAY).await;
     lab.stays(&id, &["21 08:00 at it"]).await;
     let how = TurnEnd::Completed;
-    lab.says(&bot, Report::Ended { turn, how }).await;
+    lab.says(
+        &bot,
+        Report::Ended {
+            turn,
+            at: None,
+            how,
+        },
+    )
+    .await;
     let runs = lab.runs(&id);
     runs.await;
     lab.until(&id, &["21 08:00 done", "22 08:00 at it"]).await;
@@ -1099,7 +1175,15 @@ async fn at_the_usage_limit_of_the_bots_other_work_a_run_waits() {
     let (bot, turn) = lab.writes("bento").await;
     lab.says(&bot, steps(&turn, 1)).await;
     let how = TurnEnd::Limit;
-    lab.says(&bot, Report::Ended { turn, how }).await;
+    lab.says(
+        &bot,
+        Report::Ended {
+            turn,
+            at: None,
+            how,
+        },
+    )
+    .await;
     lab.world.pass(MINUTE * 15);
     lab.until(&id, &["21 08:00 waits"]).await;
     lab.does(pause(&id)).await;
@@ -1677,7 +1761,14 @@ async fn a_removed_routine_goes_with_its_history_and_its_task_goes_on() {
     let id = lab.creates(plan("bento", 8, 0)).await;
     lab.does(run_now(&id)).await;
     let (bot, turn) = lab.turn(&id).await;
-    lab.says(&bot, Report::Began { turn: turn.clone() }).await;
+    lab.says(
+        &bot,
+        Report::Began {
+            turn: turn.clone(),
+            at: None,
+        },
+    )
+    .await;
     let task = work(&lab.runs(&id).await[0]).task_id.clone();
     lab.does(remove(&id)).await;
     assert_eq!(lab.all().await, []);
@@ -1691,7 +1782,15 @@ async fn a_removed_routine_goes_with_its_history_and_its_task_goes_on() {
     let never = RoutineId("never".into());
     lab.refuses(remove(&never), Why::RoutineNotFound).await;
     let how = TurnEnd::Completed;
-    lab.says(&bot, Report::Ended { turn, how }).await;
+    lab.says(
+        &bot,
+        Report::Ended {
+            turn,
+            at: None,
+            how,
+        },
+    )
+    .await;
     let read = Command::ReadTask(ReadTask { task_id: task });
     let Reply::TaskRead(read) = lab.client.ask(read).await else {
         panic!("not a task")
@@ -1852,7 +1951,18 @@ async fn a_kill_at_any_step_of_the_wait_of_a_run_begins_it_once() {
         let (mut next, hands) = killed(&mut lab, step, began, async |_| {
             let (bot, turn) = owners;
             let how = TurnEnd::Completed;
-            tokio::spawn(async move { reports.report(&bot, Report::Ended { turn, how }).await });
+            tokio::spawn(async move {
+                reports
+                    .report(
+                        &bot,
+                        Report::Ended {
+                            turn,
+                            at: None,
+                            how,
+                        },
+                    )
+                    .await
+            });
         })
         .await;
         next.until(&id, &["21 08:00 at it"]).await;
@@ -1886,16 +1996,32 @@ async fn a_kill_at_any_step_of_the_third_failure_pauses_the_routine_once() {
                 lab.world.pass(MINUTE * 5);
                 lab.world.hand.wait(before + 1).await;
             }
-            lab.says(&bot, Report::Began { turn: turn.clone() }).await;
+            lab.says(
+                &bot,
+                Report::Began {
+                    turn: turn.clone(),
+                    at: None,
+                },
+            )
+            .await;
             if attempt < 3 {
                 let how = TurnEnd::Failed;
-                lab.says(&bot, Report::Ended { turn, how }).await;
+                lab.says(
+                    &bot,
+                    Report::Ended {
+                        turn,
+                        at: None,
+                        how,
+                    },
+                )
+                .await;
             }
         }
         let reports = lab.world.reports();
         let paused_now = "SELECT count(*) FROM routines WHERE paused = 'failures'";
         let last = Report::Ended {
             turn,
+            at: None,
             how: TurnEnd::Failed,
         };
         let (to, says) = (bot.clone(), last.clone());
@@ -1999,7 +2125,7 @@ async fn a_run_that_stands_still_keeps_no_other_from_running() {
             lab.until(&ids[still], &["21 08:00 at it"]).await;
             lab.until(&ids[goes], &["21 08:00 waits"]).await;
             let (bot, turn) = lab.turn(&ids[still]).await;
-            lab.says(&bot, Report::Began { turn }).await;
+            lab.says(&bot, Report::Began { turn, at: None }).await;
             if by_pause {
                 lab.does(pause_bot(&bot)).await;
             } else {
@@ -2028,7 +2154,14 @@ async fn the_words_of_a_run_are_of_its_own_turns() {
                 lab.world.pass(MINUTE * 5);
                 lab.world.hand.wait(before + 1).await;
             }
-            lab.says(&bot, Report::Began { turn: turn.clone() }).await;
+            lab.says(
+                &bot,
+                Report::Began {
+                    turn: turn.clone(),
+                    at: None,
+                },
+            )
+            .await;
             if let Some(own) = own.filter(|_| attempt == 1) {
                 lab.world.wrote("own", 0, own).await;
                 lab.world.finished("own").await;
@@ -2039,6 +2172,7 @@ async fn the_words_of_a_run_are_of_its_own_turns() {
                 &bot,
                 Report::Ended {
                     turn: turn.clone(),
+                    at: None,
                     how,
                 },
             )
@@ -2118,12 +2252,21 @@ impl Moving {
     }
 
     async fn began(&self, turn: &Turn) {
-        self.says(Report::Began { turn: turn.clone() }).await;
+        self.says(Report::Began {
+            turn: turn.clone(),
+            at: None,
+        })
+        .await;
     }
 
     async fn ended(&self, turn: &Turn, how: TurnEnd) {
         let turn = turn.clone();
-        self.says(Report::Ended { turn, how }).await;
+        self.says(Report::Ended {
+            turn,
+            at: None,
+            how,
+        })
+        .await;
     }
 
     /// The bot asks the owner something in the run, and its engine says that it waits for the answer.
