@@ -716,13 +716,14 @@ async fn a_question_outlives_t3_code() {
                     let raw = talk.raw_thread(&thread).await;
                     assert_eq!(raw["runs"].as_array().map(Vec::len), Some(turns + 1));
                     assert_eq!(talk.not_the_bots(&raw), 0);
-                    let mut messages = raw["messages"].as_array().expect("messages").iter();
+                    let client = talk.lab.operator().await;
                     let words = "Which color?\nRed\n\nWhich sizes?\nS";
-                    assert!(messages.any(|message| message["text"] == words));
+                    let held = projection(&client, &thread).await.messages;
+                    let sent = held.iter().filter(|message| message.text == words);
+                    assert_eq!(sent.count(), 1);
                     assert_eq!(raw["thread"]["runtimeMode"], "approval-required");
                     owner.until_it(BOT, BotActivity::Done).await;
                     // Its words went first, and then it was put aside.
-                    let client = talk.lab.operator().await;
                     soon(async {
                         let pending = || client.call(GetPendingRequests::new(thread.clone()));
                         while !pending().await.expect("the requests").requests.is_empty() {
