@@ -536,8 +536,8 @@ async fn what_waits_at_the_usage_limit_in_one_channel_does_not_hold_back_another
     .await;
 }
 
-/// Only what waits behind the limit is no work. After a turn that failed for another reason T3 Code goes on with the
-/// next.
+/// Only what waits behind the limit is no work without a mark. What waits behind another failure counts as work for as
+/// long as T3 Code does not mark it as held.
 #[tokio::test]
 async fn what_waits_behind_another_failure_in_one_channel_holds_back_another() {
     within(async {

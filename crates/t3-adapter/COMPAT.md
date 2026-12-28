@@ -653,7 +653,7 @@ A refusal is for ever under its id, so each later try goes under the next of the
   begins right after it, and the next message in the first thread begins another session, which goes on with
   that conversation.
 - The connector sends it only once no run of the thread is under way. A queued run with `queueHeld: true` is
-  none: nothing works on it.
+  none: nothing works on it. Nor is one that waits behind a run that met the usage limit, which has no mark.
 - `queued-run.cancel` takes a held run back too. After `thread.stop` the connector does so with each that waits in
   a channel the bot left, so that none of them begins when the bot comes to that channel again.
 - T3 Code also starts Claude Code by itself, to ask what it can do. That is no session of a thread, and it does
