@@ -27,12 +27,16 @@ fn turn(message: &MessageId, attempt: u32) -> Turn {
 }
 
 fn began(turn: &Turn) -> Report {
-    Report::Began { turn: turn.clone() }
+    Report::Began {
+        turn: turn.clone(),
+        at: None,
+    }
 }
 
 fn ended(turn: &Turn, how: TurnEnd) -> Report {
     Report::Ended {
         turn: turn.clone(),
+        at: None,
         how,
     }
 }
@@ -50,9 +54,20 @@ fn given(turn: &Turn, title: impl Into<RawText>, steps: Vec<(RawText, bool)>) ->
     let steps = steps.into_iter();
     Report::Steps {
         turn: turn.clone(),
+        at: None,
         title: title.into(),
         steps: steps.map(|(text, done)| GivenStep { text, done }).collect(),
     }
+}
+
+/// This, of the work that the bot came to then by the engine's clock.
+fn at(then: i64, mut report: Report) -> Report {
+    if let Report::Began { at, .. } | Report::Steps { at, .. } | Report::Ended { at, .. } =
+        &mut report
+    {
+        *at = Some(then);
+    }
+    report
 }
 
 fn suspended(reason: SuspendReason) -> TaskState {
@@ -174,6 +189,17 @@ impl Lab {
         self.says(began(&turn)).await;
         self.says(steps(&turn, 2)).await;
         (turn, self.one_open().await)
+    }
+
+    /// Bento at the second one of two answers to the step that it left.
+    async fn second_answer(&mut self) -> (Task, Turn, Turn) {
+        let (first, task) = self.task().await;
+        self.says(ended(&first, TurnEnd::Completed)).await;
+        let three = turn(&self.writes("ch_bento", "all of them").await, 1);
+        let four = turn(&self.writes("ch_bento", "is it warm out?").await, 1);
+        self.says(began(&four)).await;
+        assert_eq!(self.one_open().await.state, TaskState::Running);
+        (task, three, four)
     }
 
     async fn page(&mut self, read: Command) -> (Vec<Task>, bool) {
@@ -655,6 +681,775 @@ async fn a_message_that_waited_already_is_no_answer_to_the_steps_left() {
     lab.says(ended(&third, TurnEnd::Completed)).await;
     let over = lab.over_and_done().await;
     assert_eq!((over.len(), &over[0].task_id), (1, &task.task_id));
+}
+
+/// Two answers to the steps left, which the engine takes in either order, each over before the other begins. The second
+/// is still the owner's word on them, also after a start of the service at any point.
+#[tokio::test]
+async fn an_answer_to_the_steps_left_stays_one_whatever_is_answered_before_it() {
+    for (in_order, starts) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut lab = Lab::new().await;
+        let (first, task) = lab.task().await;
+        lab.says(ended(&first, TurnEnd::Completed)).await;
+        let one = turn(&lab.writes("ch_bento", "all of them").await, 1);
+        let other = turn(&lab.writes("ch_bento", "is it warm out?").await, 1);
+        let (before, after) = if in_order { (one, other) } else { (other, one) };
+        for report in [began(&before), ended(&before, TurnEnd::Completed)] {
+            lab.says(report).await;
+            if starts {
+                lab.again().await;
+            }
+        }
+        let waits = lab.one_open().await;
+        assert_eq!(waits.state, suspended(SuspendReason::StepsLeft));
+        lab.says(began(&after)).await;
+        assert_eq!(lab.one_open().await.state, TaskState::Running);
+        lab.says(steps(&after, 4)).await;
+        lab.says(ended(&after, TurnEnd::Completed)).await;
+        let over = lab.over_and_done().await;
+        assert_eq!((over.len(), &over[0].task_id), (1, &task.task_id));
+        assert_eq!(over[0].outcome, Some(TaskOutcome::Done));
+        assert_eq!(lab.open().await, []);
+    }
+}
+
+/// A task with a step left, two answers of the owner's to it, and the bot at the second one they wrote.
+async fn at_the_second_answer() -> (Lab, Task, Turn, Turn) {
+    let mut lab = Lab::new().await;
+    let (task, three, four) = lab.second_answer().await;
+    (lab, task, three, four)
+}
+
+/// An engine can hear late that an answer is over, and tell all of the next one before it. That one did the steps, and
+/// they stay done, also when the engine or the service starts in between and all is told again.
+#[tokio::test]
+async fn an_answer_is_not_lost_when_the_end_of_the_one_before_is_told_after_it() {
+    for starts in [false, true] {
+        let (mut lab, task, three, four) = at_the_second_answer().await;
+        let done = TurnEnd::Completed;
+        for report in [began(&three), steps(&three, 4), ended(&three, done)] {
+            lab.says(report).await;
+            if starts {
+                lab.again().await;
+            }
+        }
+        let over = lab.over_and_done().await;
+        assert_eq!((over.len(), &over[0].task_id), (1, &task.task_id));
+        assert_eq!(over[0].outcome, Some(TaskOutcome::Done));
+        for report in [began(&four), steps(&four, 2), ended(&four, done)] {
+            lab.says(report).await;
+        }
+        assert_eq!(
+            (lab.open().await, lab.over_and_done().await),
+            (vec![], over)
+        );
+    }
+}
+
+/// The same when the next answer leaves a step as well. What the bot gave in the one before is older than that.
+#[tokio::test]
+async fn steps_of_an_earlier_answer_never_take_the_place_of_later_ones() {
+    for starts in [false, true] {
+        let (mut lab, _, three, four) = at_the_second_answer().await;
+        for report in [steps(&four, 2), began(&four)] {
+            lab.says(at(1, report)).await;
+        }
+        for report in [
+            began(&three),
+            steps(&three, 3),
+            ended(&three, TurnEnd::Completed),
+        ] {
+            lab.says(at(2, report)).await;
+        }
+        if starts {
+            lab.again().await;
+        }
+        let waits = lab.one_open().await;
+        assert_eq!(
+            (waits.state.clone(), done(&waits)),
+            (suspended(SuspendReason::StepsLeft), 3)
+        );
+        for report in [
+            began(&four),
+            steps(&four, 2),
+            ended(&four, TurnEnd::Completed),
+        ] {
+            lab.says(at(1, report)).await;
+            assert_eq!(lab.one_open().await, waits);
+        }
+    }
+}
+
+/// The first answer was cut with a question open. The bot is at the next one, which leaves a step, and the owner's reply
+/// has the first go on, which does all. It is the later one from then on, also when all is told again.
+#[tokio::test]
+async fn an_answer_that_goes_on_after_a_later_one_is_the_later_one() {
+    for (starts, says_it_goes_on) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut lab = Lab::new().await;
+        let (first, task) = lab.task().await;
+        lab.says(ended(&first, TurnEnd::Completed)).await;
+        let one = turn(&lab.writes("ch_bento", "do the rest").await, 1);
+        let other = turn(&lab.writes("ch_bento", "how far is it?").await, 1);
+        let told = [
+            at(1, began(&one)),
+            at(1, steps(&one, 2)),
+            at(2, began(&other)),
+            at(2, steps(&other, 3)),
+            // Once more, and still of before the other.
+            at(1, steps(&one, 2)),
+            at(2, ended(&other, TurnEnd::Completed)),
+        ];
+        for report in told {
+            lab.says(report).await;
+            if starts {
+                lab.again().await;
+            }
+        }
+        let waits = lab.one_open().await;
+        let left = suspended(SuspendReason::StepsLeft);
+        assert_eq!((waits.state.clone(), done(&waits)), (left, 3));
+        if says_it_goes_on {
+            lab.says(at(3, began(&one))).await;
+            assert_eq!(lab.one_open().await.state, TaskState::Running);
+            lab.says(at(1, steps(&one, 2))).await;
+            assert_eq!(done(&lab.one_open().await), 3);
+        }
+        lab.says(at(3, steps(&one, 4))).await;
+        lab.says(at(3, ended(&one, TurnEnd::Completed))).await;
+        let over = lab.over_and_done().await;
+        assert_eq!((over.len(), &over[0].task_id), (1, &task.task_id));
+        assert_eq!(lab.open().await, []);
+    }
+}
+
+/// The first answer met the limit, or was cut, before the engine told of either. So it does not say that this one began,
+/// and the service hears of it after the next one, which did all.
+#[tokio::test]
+async fn an_earlier_answer_first_heard_of_late_does_not_take_the_task() {
+    for (how, gives) in [TurnEnd::Limit, TurnEnd::Cut, TurnEnd::Failed]
+        .into_iter()
+        .flat_map(|how| [(how, true), (how, false)])
+    {
+        for told_late in [false, true] {
+            let mut lab = Lab::new().await;
+            let (first, task) = lab.task().await;
+            lab.says(ended(&first, TurnEnd::Completed)).await;
+            let one = turn(&lab.writes("ch_bento", "do the rest").await, 1);
+            let other = turn(&lab.writes("ch_bento", "all of it, please").await, 1);
+            let handed = lab.handed();
+            lab.says(at(2, began(&other))).await;
+            if gives {
+                lab.says(at(1, steps(&one, 3))).await;
+            }
+            let mut rest = [
+                at(1, ended(&one, how)),
+                at(2, steps(&other, 4)),
+                at(2, ended(&other, TurnEnd::Completed)),
+            ];
+            if told_late {
+                rest.rotate_left(1);
+            }
+            for report in rest {
+                lab.says(report).await;
+            }
+            assert_eq!(lab.open().await, [], "{how:?} {gives} {told_late}");
+            let over = lab.over_and_done().await;
+            assert_eq!((over.len(), &over[0].task_id), (1, &task.task_id));
+            // The engine is not to go on with that one after all is done.
+            let stops = usize::from(!told_late && how != TurnEnd::Failed);
+            let taken = lab.world.hand.wait(handed + stops).await;
+            let taken: Vec<_> = taken[handed..].iter().map(|it| it.body.clone()).collect();
+            assert_eq!(taken, vec![stop(&one); stops], "{how:?} {gives}");
+            lab.world.pass(HOUR);
+            lab.quiet(handed + stops).await;
+        }
+    }
+}
+
+/// The engine goes on with the first answer after it was told as over, while the task is at the next one. It is heard all
+/// the same: the task ends by it, and has no new try while the bot is there.
+#[tokio::test]
+async fn an_answer_that_goes_on_after_its_end_was_told_is_still_one() {
+    for how in [TurnEnd::Cut, TurnEnd::Limit] {
+        for next in [TurnEnd::Completed, TurnEnd::Failed] {
+            let (mut lab, task, three, four) = at_the_second_answer().await;
+            lab.says(at(2, began(&three))).await;
+            lab.says(at(2, steps(&three, 3))).await;
+            // The first one is `four`, which the bot came to before.
+            lab.says(at(1, ended(&four, how))).await;
+            lab.says(at(2, ended(&three, next))).await;
+            let handed = lab.handed();
+            lab.says(at(3, began(&four))).await;
+            let shown = format!("{how:?} {next:?}");
+            assert_eq!(lab.one_open().await.state, TaskState::Running, "{shown}");
+            lab.world.pass(HOUR);
+            lab.quiet(handed).await;
+            lab.says(at(3, steps(&four, 4))).await;
+            lab.says(at(3, ended(&four, TurnEnd::Completed))).await;
+            let over = lab.over_and_done().await;
+            assert_eq!(
+                (over.len(), &over[0].task_id),
+                (1, &task.task_id),
+                "{shown}"
+            );
+        }
+    }
+}
+
+/// The engine goes on with a cut answer after the next one, and both are heard at once. The bot is not stopped at it.
+#[tokio::test]
+async fn an_answer_that_goes_on_again_is_not_stopped_for_the_one_in_between() {
+    let (lab, _, three, four) = at_the_second_answer().await;
+    lab.says(at(1, began(&four))).await;
+    lab.says(at(1, ended(&four, TurnEnd::Cut))).await;
+    let handed = lab.handed();
+    lab.says(at(2, began(&three))).await;
+    lab.says(at(3, began(&four))).await;
+    lab.says(at(2, ended(&three, TurnEnd::Failed))).await;
+    lab.quiet(handed).await;
+}
+
+/// The bot goes on with a cut answer, and the owner stops the one that has the task. What the first gives then is a task
+/// of its own, and has all its tries.
+#[tokio::test]
+async fn an_answer_that_outlives_its_task_begins_one_with_all_its_tries() {
+    let (mut lab, _, three, four) = at_the_second_answer().await;
+    lab.says(at(1, began(&four))).await;
+    lab.says(at(1, ended(&four, TurnEnd::Cut))).await;
+    lab.says(at(2, began(&three))).await;
+    lab.says(at(2, steps(&three, 3))).await;
+    lab.says(at(3, began(&four))).await;
+    lab.says(at(2, ended(&three, TurnEnd::Stopped))).await;
+    assert_eq!(
+        lab.over_and_done().await[0].outcome,
+        Some(TaskOutcome::Cancelled)
+    );
+    lab.says(at(3, steps(&four, 3))).await;
+    lab.says(at(3, ended(&four, TurnEnd::Failed))).await;
+    let task = lab.one_open().await;
+    assert_eq!((task.state, task.attempt), (TaskState::Waiting, 2));
+}
+
+/// When the task has a new try instead, the engine is to go on with no other turn of it.
+#[tokio::test]
+async fn a_new_try_stops_each_turn_that_the_engine_may_go_on_with() {
+    let (lab, _, three, four) = at_the_second_answer().await;
+    lab.says(at(2, began(&three))).await;
+    lab.says(at(2, steps(&three, 3))).await;
+    lab.says(at(1, ended(&four, TurnEnd::Cut))).await;
+    lab.says(at(2, ended(&three, TurnEnd::Failed))).await;
+    let handed = lab.handed();
+    lab.world.pass(MINUTE);
+    assert_eq!(lab.next(handed).await, stop(&four));
+    lab.tried(handed + 1).await;
+    lab.refuses(began(&four)).await;
+}
+
+/// The conversation is deleted where the engine keeps it, so every message that waited there is said to be cut. The bot
+/// was at one of them alone, and that is the only try it costs.
+#[tokio::test]
+async fn answers_that_the_bot_never_came_to_cost_no_try() {
+    for first in [true, false] {
+        let mut lab = Lab::new().await;
+        let (turn_of_task, _) = lab.task().await;
+        lab.says(ended(&turn_of_task, TurnEnd::Completed)).await;
+        let mut answers = vec![];
+        for words in ["all of them", "please", "is it warm out?"] {
+            answers.push(turn(&lab.writes("ch_bento", words).await, 1));
+        }
+        lab.says(at(1, began(&answers[0]))).await;
+        let cut = |of: &Turn| ended(of, TurnEnd::Cut);
+        let mut cuts = vec![cut(&answers[0]), cut(&answers[1]), cut(&answers[2])];
+        if !first {
+            cuts.reverse();
+        }
+        let handed = lab.handed();
+        for cut in cuts {
+            lab.says(cut).await;
+        }
+        let waits = lab.one_open().await;
+        assert_eq!((&waits.state, waits.attempt), (&TaskState::Waiting, 2));
+        lab.world.pass(MINUTE);
+        let steps_left = lab.next(handed + 3).await;
+        assert!(matches!(steps_left, Body::GoOn(_)), "{steps_left:?}");
+    }
+}
+
+/// The owner's only answer is lost before the bot comes to it, or all that are left once another one is over. The task goes
+/// on at once, and their words are with the new try. They are with the next one as well, when that is lost too.
+#[tokio::test]
+async fn an_answer_that_the_bot_never_came_to_goes_with_a_new_try() {
+    for (first, twice) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut lab = Lab::new().await;
+        let (turn_of_task, task) = lab.task().await;
+        lab.says(ended(&turn_of_task, TurnEnd::Completed)).await;
+        let one = turn(&lab.writes("ch_bento", "do the rest").await, 1);
+        let other = turn(&lab.writes("ch_bento", "and tell me how").await, 1);
+        let handed = lab.handed();
+        if first {
+            lab.says(at(1, began(&one))).await;
+        }
+        lab.says(ended(&other, TurnEnd::Cut)).await;
+        if twice {
+            // As an engine says it that starts again.
+            lab.says(ended(&other, TurnEnd::Cut)).await;
+        }
+        lab.quiet(handed).await;
+        let (stops, words) = if first {
+            lab.says(at(1, ended(&one, TurnEnd::Completed))).await;
+            (vec![&other], "mend the links\n\nand tell me how")
+        } else {
+            lab.says(ended(&one, TurnEnd::Cut)).await;
+            let words = "mend the links\n\ndo the rest\n\nand tell me how";
+            (vec![&one, &other], words)
+        };
+        for (n, of) in stops.iter().enumerate() {
+            assert_eq!(lab.next(handed + n).await, stop(of), "{first} {twice}");
+        }
+        let new = lab.tried(handed + stops.len()).await;
+        assert_eq!((new.request.as_str(), new.turn.attempt), (words, 2));
+        let waits = lab.one_open().await;
+        assert_eq!((&waits.task_id, waits.attempt), (&task.task_id, 1));
+        assert_eq!(waits.state, TaskState::Waiting);
+        let handed = lab.handed();
+        lab.says(ended(&new.turn, TurnEnd::Cut)).await;
+        assert_eq!(lab.next(handed).await, stop(&new.turn));
+        assert_eq!(lab.tried(handed + 1).await.request, words);
+        assert_eq!(
+            lab.read(&task.task_id).await.request.as_str(),
+            "mend the links"
+        );
+    }
+}
+
+/// It is lost while the bot is paused. The new try waits until the owner has it go on.
+#[tokio::test]
+async fn an_answer_lost_during_a_pause_goes_with_a_new_try_after_it() {
+    let tower = Tower::whole();
+    let mut lab = Lab::with(&tower).await;
+    let (first, _) = lab.task().await;
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let answer = turn(&lab.writes("ch_bento", "do the rest").await, 1);
+    assert_eq!(lab.client.ask(pause(bento())).await, ACCEPTED);
+    let handed = lab.handed();
+    lab.says(ended(&answer, TurnEnd::Cut)).await;
+    lab.quiet(handed).await;
+    assert_eq!(lab.client.ask(resume(bento())).await, ACCEPTED);
+    let is_there =
+        |body: &Body| matches!(body, Body::GoOn(new) if new.request.ends_with("do the rest"));
+    let taken = lab.world.hand.wait(handed + 2).await;
+    let mut all: Vec<_> = taken[handed..].iter().map(|it| it.body.clone()).collect();
+    if !all.iter().any(is_there) {
+        all.push(lab.next(handed + 2).await);
+    }
+    assert!(all.iter().any(is_there), "{all:?}");
+}
+
+/// The same of a new try that waited there: the next one comes at once, and has the number of that one. An engine whose
+/// provider never comes up would do that for ever. So from the fourth in a row on they count, and the task ends.
+#[tokio::test]
+async fn a_new_try_that_the_bot_never_came_to_is_made_again() {
+    let mut lab = Lab::new().await;
+    let (first, _) = lab.task().await;
+    lab.says(ended(&first, TurnEnd::Failed)).await;
+    let mut handed = lab.handed();
+    lab.world.pass(MINUTE);
+    let mut lost = lab.tried(handed).await.turn;
+    for _ in 0..3 {
+        handed = lab.handed();
+        lab.says(ended(&lost, TurnEnd::Cut)).await;
+        assert_eq!(lab.next(handed).await, stop(&lost));
+        lost = lab.tried(handed + 1).await.turn;
+        assert_eq!(lab.one_open().await.attempt, 2);
+    }
+    // The bot comes to one, which is cut, and the next are the first in a row again.
+    lab.says(at(1, began(&lost))).await;
+    lab.says(at(1, ended(&lost, TurnEnd::Cut))).await;
+    for (attempt, wait) in [(3, Some(MINUTE * 5)), (3, None), (3, None), (3, None)] {
+        handed = lab.handed();
+        if let Some(wait) = wait {
+            lab.world.pass(wait);
+        } else {
+            lab.says(ended(&lost, TurnEnd::Cut)).await;
+        }
+        assert_eq!(lab.next(handed).await, stop(&lost));
+        lost = lab.tried(handed + 1).await.turn;
+        assert_eq!(lab.one_open().await.attempt, attempt);
+    }
+    lab.says(ended(&lost, TurnEnd::Cut)).await;
+    let over = lab.over_and_done().await;
+    assert!(matches!(over[0].outcome, Some(TaskOutcome::Failed(_))));
+}
+
+/// The wait of such a one is that of any other that counts, over a start of the service too.
+#[tokio::test]
+async fn the_fourth_try_in_a_row_that_the_bot_never_came_to_counts() {
+    let mut lab = Lab::new().await;
+    let (first, _) = lab.task().await;
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let mut lost = turn(&lab.writes("ch_bento", "do the rest").await, 1);
+    for _ in 0..4 {
+        let handed = lab.handed();
+        lab.says(ended(&lost, TurnEnd::Cut)).await;
+        assert_eq!(lab.next(handed).await, stop(&lost));
+        lost = lab.tried(handed + 1).await.turn;
+        assert_eq!(lab.one_open().await.attempt, 1);
+        lab.again().await;
+    }
+    let handed = lab.handed();
+    lab.says(ended(&lost, TurnEnd::Cut)).await;
+    lab.quiet(handed).await;
+    let waits = lab.one_open().await;
+    assert_eq!((waits.state, waits.attempt), (TaskState::Waiting, 2));
+    lab.world.pass(MINUTE);
+    assert_eq!(lab.next(handed).await, stop(&lost));
+    assert!(lab.tried(handed + 1).await.request.ends_with("do the rest"));
+}
+
+/// The bot asks something in one answer and is at the next one as the owner pauses it. Once it is resumed, their reply has
+/// the first go on. The bot is at that, so the task has no new try.
+#[tokio::test]
+async fn an_answer_that_goes_on_after_a_pause_has_the_task() {
+    let tower = Tower::whole();
+    let mut lab = Lab::with(&tower).await;
+    let (_, three, four) = lab.second_answer().await;
+    lab.says(at(1, began(&four))).await;
+    lab.says(at(2, began(&three))).await;
+    lab.says(at(2, steps(&three, 3))).await;
+    assert_eq!(lab.client.ask(pause(bento())).await, ACCEPTED);
+    assert_eq!(lab.client.ask(resume(bento())).await, ACCEPTED);
+    lab.says(at(3, began(&four))).await;
+    let handed = lab.handed();
+    lab.says(at(2, ended(&three, TurnEnd::Stopped))).await;
+    assert_eq!(lab.one_open().await.state, TaskState::Running);
+    lab.quiet(handed).await;
+    lab.says(at(3, steps(&four, 4))).await;
+    lab.says(at(3, ended(&four, TurnEnd::Completed))).await;
+    assert_eq!(
+        lab.over_and_done().await[0].outcome,
+        Some(TaskOutcome::Done)
+    );
+}
+
+/// The clock of the engine was set back between two tries. The service made the second one after the first, so it is the
+/// later one all the same.
+#[tokio::test]
+async fn a_new_try_is_later_than_all_before_it_by_any_clock() {
+    let mut lab = Lab::new().await;
+    let (first, _) = lab.task().await;
+    lab.says(at(1000, began(&first))).await;
+    lab.says(at(1000, steps(&first, 2))).await;
+    lab.says(at(1000, ended(&first, TurnEnd::Failed))).await;
+    let handed = lab.handed();
+    lab.world.pass(MINUTE);
+    let new = lab.tried(handed).await.turn;
+    lab.says(at(500, began(&new))).await;
+    lab.says(at(500, steps(&new, 3))).await;
+    assert_eq!(done(&lab.one_open().await), 3);
+    lab.says(at(500, steps(&new, 4))).await;
+    lab.says(at(500, ended(&new, TurnEnd::Completed))).await;
+    assert_eq!(
+        lab.over_and_done().await[0].outcome,
+        Some(TaskOutcome::Done)
+    );
+}
+
+/// An engine that says when, and once does not: nothing tells that this one is later, so it takes neither the task nor
+/// the place of the steps.
+#[tokio::test]
+async fn an_answer_with_no_time_takes_nothing_from_one_that_has_it() {
+    let (mut lab, _, three, four) = at_the_second_answer().await;
+    lab.says(at(5, began(&three))).await;
+    lab.says(at(5, steps(&three, 3))).await;
+    lab.says(steps(&four, 2)).await;
+    assert_eq!(done(&lab.one_open().await), 3);
+    lab.says(ended(&four, TurnEnd::Failed)).await;
+    let task = lab.one_open().await;
+    assert_eq!((task.state.clone(), done(&task)), (TaskState::Running, 3));
+}
+
+/// The engine holds the next answer at the usage limit as the end of the one before is told. The task goes over to it,
+/// and has no new try beside it.
+#[tokio::test]
+async fn a_task_that_goes_over_to_an_answer_at_the_limit_waits_for_that() {
+    for how in [TurnEnd::Completed, TurnEnd::Failed, TurnEnd::Cut] {
+        let (mut lab, _, three, four) = at_the_second_answer().await;
+        lab.says(began(&three)).await;
+        lab.says(ended(&three, TurnEnd::LimitHeld)).await;
+        lab.says(ended(&four, how)).await;
+        let waits = suspended(SuspendReason::RateLimited);
+        assert_eq!(lab.one_open().await.state, waits, "{how:?}");
+        let handed = lab.handed();
+        lab.world.pass(HOUR * 5);
+        lab.quiet(handed).await;
+        lab.says(began(&three)).await;
+        assert_eq!(lab.one_open().await.state, TaskState::Running, "{how:?}");
+        lab.says(steps(&three, 4)).await;
+        lab.says(ended(&three, TurnEnd::Completed)).await;
+        assert_eq!(lab.over_and_done().await.len(), 1, "{how:?}");
+    }
+}
+
+/// The next answer has begun as the one before is told to be over. The task goes on with it at once, steps or not.
+#[tokio::test]
+async fn a_task_goes_over_to_an_answer_that_began_before_the_end_of_the_other() {
+    for gives in [true, false] {
+        let (mut lab, _, three, four) = at_the_second_answer().await;
+        lab.says(began(&three)).await;
+        lab.again().await;
+        lab.says(ended(&four, TurnEnd::Completed)).await;
+        assert_eq!(lab.one_open().await.state, TaskState::Running);
+        if gives {
+            lab.says(steps(&three, 4)).await;
+        }
+        lab.says(ended(&three, TurnEnd::Completed)).await;
+        let left = lab.open().await;
+        assert_eq!(left.len(), usize::from(!gives));
+        assert!(
+            left.iter()
+                .all(|task| task.state == suspended(SuspendReason::StepsLeft))
+        );
+        assert_eq!(lab.over_and_done().await.len(), usize::from(gives));
+    }
+}
+
+/// It goes over to no turn that is no answer to it, here or in another channel of the bot.
+#[tokio::test]
+async fn a_task_goes_over_to_nothing_but_an_answer_to_it() {
+    let tower = Tower::whole();
+    let mut lab = Lab::with(&tower).await;
+    let (_, three, four) = lab.second_answer().await;
+    let during = turn(&lab.writes("ch_bento", "and the pictures").await, 1);
+    let spaces = lab.client.state().await.spaces.expect("spaces");
+    let make = Command::MakeChannel(MakeChannel {
+        space_id: spaces[0].space_id.clone(),
+        name: text("Casa"),
+        bot_ids: list(vec![bento(), lola()]),
+    });
+    let Reply::ChannelMade(made) = lab.client.ask(make).await else {
+        panic!("no channel")
+    };
+    let before = lab.handed();
+    let words = post(&made.channel_id.0, "hello");
+    assert_eq!(lab.client.ask(words).await, ACCEPTED);
+    let taken = lab.world.hand.wait(before + 2).await;
+    let Body::Message { message, .. } = &taken[before].body else {
+        panic!("not a message")
+    };
+    let elsewhere = turn(message, 1);
+    for report in [
+        began(&during),
+        began(&elsewhere),
+        ended(&four, TurnEnd::Completed),
+    ] {
+        lab.says(report).await;
+    }
+    let waits = lab.one_open().await;
+    assert_eq!(waits.state, suspended(SuspendReason::StepsLeft));
+    for report in [steps(&during, 4), steps(&elsewhere, 4)] {
+        lab.says(report).await;
+        let same = |task: &Task| task.task_id == waits.task_id;
+        assert_eq!(lab.open().await.into_iter().find(same), Some(waits.clone()));
+    }
+    lab.says(ended(&during, TurnEnd::Completed)).await;
+    lab.says(began(&three)).await;
+    let is_at_it = |task: &Task| task.task_id == waits.task_id && task.state == TaskState::Running;
+    assert!(lab.open().await.iter().any(is_at_it));
+}
+
+/// The owner paused the bot at the next answer. That was stopped, and the task does not go over to it.
+#[tokio::test]
+async fn a_task_does_not_go_over_to_an_answer_that_was_stopped_with_its_bot() {
+    let tower = Tower::whole();
+    let mut lab = Lab::with(&tower).await;
+    let (_, three, four) = lab.second_answer().await;
+    lab.says(began(&three)).await;
+    assert_eq!(lab.client.ask(pause(bento())).await, ACCEPTED);
+    lab.says(ended(&four, TurnEnd::Completed)).await;
+    lab.says(ended(&three, TurnEnd::Stopped)).await;
+    let _ = lab.client.ask(resume(bento())).await;
+    let waits = lab.one_open().await;
+    assert_ne!(waits.outcome, Some(TaskOutcome::Cancelled));
+    assert_ne!(waits.state, TaskState::Running);
+}
+
+/// The first answer ended badly, and the task is to have a new try. The bot comes to the next answer before that, or
+/// before the bad end is told. The task goes on with that one, and the new try is called off, or all would be done twice.
+#[tokio::test]
+async fn the_next_answer_takes_the_place_of_the_new_try() {
+    for how in [
+        TurnEnd::Failed,
+        TurnEnd::Cut,
+        TurnEnd::Limit,
+        TurnEnd::LimitHeld,
+    ] {
+        for (told_late, gives) in [(false, true), (true, true), (false, false)] {
+            let shown = format!("{how:?} {told_late} {gives}");
+            let (mut lab, task, three, four) = at_the_second_answer().await;
+            let handed = lab.handed();
+            let mut told = [ended(&four, how), began(&three)];
+            if told_late {
+                told.reverse();
+            }
+            for report in told {
+                lab.says(report).await;
+                lab.again().await;
+            }
+            assert_eq!(lab.one_open().await.state, TaskState::Running, "{shown}");
+            if gives {
+                lab.says(steps(&three, 4)).await;
+            }
+            lab.says(ended(&three, TurnEnd::Completed)).await;
+            // Once all is done, what may still go on by itself is stopped.
+            let stops = usize::from(gives && how != TurnEnd::Failed);
+            let taken = lab.world.hand.wait(handed + stops).await;
+            let taken: Vec<_> = taken[handed..].iter().map(|it| it.body.clone()).collect();
+            assert_eq!(taken, vec![stop(&four); stops], "{shown}");
+            let handed = lab.handed();
+            lab.world.pass(HOUR);
+            lab.quiet(handed).await;
+            if gives {
+                let over = lab.over_and_done().await;
+                assert_eq!(
+                    (over.len(), &over[0].task_id),
+                    (1, &task.task_id),
+                    "{shown}"
+                );
+                assert_eq!(over[0].outcome, Some(TaskOutcome::Done), "{shown}");
+            } else {
+                let left = lab.one_open().await.state;
+                assert_eq!(left, suspended(SuspendReason::StepsLeft), "{shown}");
+            }
+        }
+    }
+}
+
+/// The new try was handed over already, and waits behind the next answer.
+#[tokio::test]
+async fn a_new_try_that_did_not_begin_is_stopped_for_the_next_answer() {
+    let (mut lab, _, three, four) = at_the_second_answer().await;
+    lab.says(ended(&four, TurnEnd::Failed)).await;
+    let handed = lab.handed();
+    lab.world.pass(MINUTE);
+    let new = lab.tried(handed).await.turn;
+    lab.says(began(&three)).await;
+    assert_eq!(lab.next(handed + 1).await, stop(&new));
+    lab.again().await;
+    lab.refuses(began(&new)).await;
+    lab.refuses(steps(&new, 4)).await;
+    lab.says(steps(&three, 4)).await;
+    lab.says(ended(&three, TurnEnd::Completed)).await;
+    assert_eq!(lab.over_and_done().await.len(), 1);
+}
+
+/// The bot is at the new try. It comes to the next answer after it, and the steps of each count.
+#[tokio::test]
+async fn an_answer_after_the_new_try_goes_on_with_the_task() {
+    for told_late in [false, true] {
+        let (mut lab, _, three, four) = at_the_second_answer().await;
+        lab.says(ended(&four, TurnEnd::Failed)).await;
+        let handed = lab.handed();
+        lab.world.pass(MINUTE);
+        let new = lab.tried(handed).await.turn;
+        lab.says(began(&new)).await;
+        lab.says(steps(&new, 3)).await;
+        let over = ended(&new, TurnEnd::Completed);
+        if !told_late {
+            lab.says(over.clone()).await;
+        }
+        lab.says(began(&three)).await;
+        lab.says(steps(&three, 4)).await;
+        if told_late {
+            lab.says(over).await;
+        }
+        lab.says(ended(&three, TurnEnd::Completed)).await;
+        assert_eq!(lab.over_and_done().await.len(), 1);
+        assert_eq!(lab.open().await, []);
+    }
+}
+
+/// The owner cancels the task while an answer to it still waits. The bot gets the answer all the same, and what it then
+/// does is not hidden: it is a task of its own.
+#[tokio::test]
+async fn an_answer_to_a_task_that_was_cancelled_makes_one_of_its_own() {
+    let mut lab = Lab::new().await;
+    let (first, task) = lab.task().await;
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let answer = turn(&lab.writes("ch_bento", "do the rest").await, 1);
+    assert_eq!(lab.client.ask(cancel(&task.task_id)).await, ACCEPTED);
+    lab.says(began(&answer)).await;
+    lab.says(steps(&answer, 3)).await;
+    let own = lab.one_open().await;
+    assert_ne!(own.task_id, task.task_id);
+    assert_eq!(
+        (own.message_id, own.state),
+        (answer.message, TaskState::Running)
+    );
+}
+
+/// What the owner writes while the bot is at their answer is about something else.
+#[tokio::test]
+async fn a_message_written_during_an_answer_to_the_steps_left_is_none() {
+    let mut lab = Lab::new().await;
+    let (first, _) = lab.task().await;
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let answer = turn(&lab.writes("ch_bento", "the third one").await, 1);
+    lab.says(began(&answer)).await;
+    let later = turn(&lab.writes("ch_bento", "and the pictures").await, 1);
+    lab.says(ended(&answer, TurnEnd::Completed)).await;
+    let waits = lab.one_open().await;
+    for report in [began(&later), steps(&later, 4)] {
+        lab.says(report).await;
+        assert_eq!(lab.one_open().await, waits);
+    }
+}
+
+/// The other answer did all of it, so what the bot says of its steps once more is of a task that is over.
+#[tokio::test]
+async fn an_answer_to_steps_that_another_one_did_makes_no_task() {
+    for in_order in [true, false] {
+        let mut lab = Lab::new().await;
+        let (first, _) = lab.task().await;
+        lab.says(ended(&first, TurnEnd::Completed)).await;
+        let one = turn(&lab.writes("ch_bento", "all of them").await, 1);
+        let other = turn(&lab.writes("ch_bento", "please").await, 1);
+        let (before, after) = if in_order { (one, other) } else { (other, one) };
+        lab.says(began(&before)).await;
+        lab.says(steps(&before, 4)).await;
+        lab.says(ended(&before, TurnEnd::Completed)).await;
+        let over = lab.over_and_done().await;
+        assert_eq!(over.len(), 1);
+        for report in [
+            began(&after),
+            steps(&after, 3),
+            steps(&after, 4),
+            ended(&after, TurnEnd::Completed),
+        ] {
+            lab.says(report).await;
+            assert_eq!(
+                (lab.open().await, lab.over_and_done().await),
+                (vec![], over.clone())
+            );
+        }
+        // What they write from now on can be one.
+        lab.task().await;
+        assert_eq!(lab.open().await.len(), 1);
+    }
+}
+
+/// The engine holds an answer while the bot is at another one, and nobody else would let it go on.
+#[tokio::test]
+async fn an_answer_that_the_engine_holds_behind_another_one_is_let_go() {
+    let tower = Tower::whole();
+    let mut lab = Lab::with(&tower).await;
+    let (first, _) = lab.task().await;
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let held = turn(&lab.writes("ch_bento", "all of them").await, 1);
+    let other = turn(&lab.writes("ch_bento", "is it warm out?").await, 1);
+    lab.says(began(&other)).await;
+    let handed = lab.handed();
+    lab.says(ended(&held, TurnEnd::Held)).await;
+    assert_eq!(lab.next(handed).await, Body::Resumed);
 }
 
 #[tokio::test]
@@ -1301,7 +2096,7 @@ async fn a_turn_that_is_cut_twice_counts_once() {
     }
 }
 
-/// A turn that began and was cut while the engine's side was off is said to be cut, and nothing else.
+/// A turn that began and was cut while the engine's side was off is said to be cut, and when it began.
 #[tokio::test]
 async fn a_turn_that_is_cut_with_no_word_of_its_beginning_had_begun() {
     // A new try: it counts, and what it wrote is not known.
@@ -1310,7 +2105,7 @@ async fn a_turn_that_is_cut_with_no_word_of_its_beginning_had_begun() {
     let mut handed = lab.handed();
     let mut last = first.clone();
     for (attempt, wait) in [(2, MINUTE), (3, MINUTE * 5)] {
-        lab.says(ended(&last, TurnEnd::Cut)).await;
+        lab.says(at(1, ended(&last, TurnEnd::Cut))).await;
         let waits = lab.one_open().await;
         assert_eq!(
             (&waits.state, waits.attempt),
@@ -1322,7 +2117,7 @@ async fn a_turn_that_is_cut_with_no_word_of_its_beginning_had_begun() {
         handed += 2;
     }
     lab.world.wrote("why", 0, "The disk is full").await;
-    lab.says(ended(&last, TurnEnd::Cut)).await;
+    lab.says(at(1, ended(&last, TurnEnd::Cut))).await;
     let over = lab.over_and_done().await;
     assert_eq!(over[0].outcome, failed(TaskFailure::Interrupted, None));
 
@@ -1332,7 +2127,7 @@ async fn a_turn_that_is_cut_with_no_word_of_its_beginning_had_begun() {
     lab.says(ended(&first, TurnEnd::Completed)).await;
     let answer = turn(&lab.writes("ch_bento", "all of them").await, 1);
     let handed = lab.handed();
-    lab.says(ended(&answer, TurnEnd::Cut)).await;
+    lab.says(at(1, ended(&answer, TurnEnd::Cut))).await;
     let waits = lab.one_open().await;
     assert_eq!(
         (&waits.task_id, waits.state),

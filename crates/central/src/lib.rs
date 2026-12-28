@@ -398,14 +398,15 @@
 //! | The turn of the task | What the service does | A try the owner sees |
 //! |---|---|---|
 //! | `Completed`, with no step undone | `done` | |
-//! | `Completed`, with steps undone | Waits for the owner (`stepsLeft`). The turn of the next message they write there goes on with the task, also when the bot gives no steps in it | No |
+//! | `Completed`, with steps undone | Waits for the owner (`stepsLeft`). The turn of what they write there meanwhile goes on with the task, also when the bot gives no steps in it | No |
 //! | `Failed`, `Cut` | A new try after 1 minute, and after the second one that ends so, after 5 (`task_tries`). After the third the task `failed`: `botFailed` or `interrupted`, by how the last one ended | Yes |
 //! | `Failed`, `Cut`, with the computer out of reach | A new try once it is back (`serverOffline`) | No |
 //! | Any of those or `Stopped`, of a bot that was paused in it, or that the computer was asked to change | A new try once the bot may work | No |
 //! | `Stopped` otherwise | `cancelled`: somebody stopped it on the computer | |
+//! | `Cut`, of one that the bot never came to | A new try at once: the conversation it waited in is gone. From the fourth in a row on, as any other `Cut` | No, and then yes |
 //! | `Limit` | A new try after 1 hour (`task_limit`) | No |
 //! | `LimitHeld` | Nothing: the engine goes on with the turn by itself, and says `Began` then. A `Limit` after it begins the hour | No |
-//! | `Held` | The word that the bot may work ([`Body::Resumed`](engine::Body::Resumed)), unless the owner paused it. So it is for what the owner writes after the bot left steps. The turn goes on being the same | |
+//! | `Held` | The word that the bot may work ([`Body::Resumed`](engine::Body::Resumed)), unless the owner paused it. So it is for what the owner writes while the steps left wait for them. The turn goes on being the same | |
 //!
 //! **A new try** is a [`Body::GoOn`](engine::Body::GoOn), with the number after the last one used. There is none before
 //! the end of the try before it was heard, so no two are at work. Each wait is written down, is by the space's
@@ -432,7 +433,44 @@
 //!
 //! **One at a time.** While a task of the bot in a channel did not end, the steps it gives there in the turn of another
 //! message are taken and change nothing: that is no task, and the try that waits still comes. So a task ends as `done`
-//! only by a turn of its own. The turn of what the owner wrote after the bot left steps is one.
+//! only by a turn of its own. The turn of what the owner wrote while the steps left waited for them is one.
+//!
+//! **More than one answer to the steps left.** Each message that the owner writes while they wait stays an answer to them
+//! until its turn ends, in whatever order the engine takes them. What they write while the bot is at one is none. The
+//! task goes on with the next answer that the bot comes to: when the one before left steps again, and also in place of a
+//! new try when that one ended badly, or all would be done twice. The new try is then called off. **That has a cost:** a
+//! next answer without steps leaves the task waiting for the owner, who has to say once more that it is to go on. When
+//! the engine holds that answer at the usage limit, the task waits for the limit with it.
+//!
+//! **Which answer is the later one** the engine says, with [when the bot came to it](engine::BeganAt), and the service never
+//! goes by when it hears of that. An answer that goes on, as after the owner's reply to a question, is the latest from
+//! then on. Only a later one takes the task from one at work, and only once the bot gives steps in it. Steps go by when
+//! the work began in which the bot gave them: those of earlier work never come over later ones, also when an engine
+//! that starts tells all once more. An answer that ended well brings the task to its end once all steps are done, also
+//! when a later one has it. An engine that does not say when is taken at the order it tells in.
+//!
+//! **An answer that was cut or met the limit** stays for the task while that is at another one, as the engine can go on
+//! with it late. It is stopped before a new try and at the end of the task, and not sooner, as the bot may be at it again
+//! already.
+//!
+//! **An answer that the bot never came to,** as when its conversation is deleted, is not lost. When the bot has no other to
+//! come to and the task waits for the owner, there is a new try at once, and it counts none. When the bot
+//! does not come to that one either, the next comes as soon, three times in a row at most, and then they count. Each new
+//! try brings the words of these answers after those of the first request, as many of the latest as one message can hold.
+//!
+//! **When the engine's clock is set back,** a new try is still later than all before it, as the service made it after them.
+//! An answer of the owner's counts as an earlier one. So the bot does the work, and the task goes on saying that steps are
+//! missing. That the owner writes once more does not help until the clock is past where it was. They can cancel the task.
+//!
+//! **An answer with no time** takes neither the task nor the place of the steps from one that has it, as nothing tells that
+//! it is later. The service says in its log that it did not take the steps. It does not refuse them, because an engine
+//! tells no more of a turn that is refused, and its end still counts. The engine there is always says when a turn began in
+//! which the bot gave steps.
+//!
+//! **An answer to a task that ended.** When another answer ended it as `done`, the steps the bot gives in this one make no
+//! second task. New work that the owner asked for in it is done and is not listed, and when its turn ends badly there is
+//! no new try. When the owner cancelled the task, or it failed, the steps make a task of their own: what a bot is at is
+//! not hidden.
 //!
 //! **Steps that are refused**, as `Invalid` or because the space is full, change nothing of the turn. It goes on, and
 //! its end counts.
@@ -1133,7 +1171,6 @@
 //! - A bot does not write to another: what one says waits until the owner writes to the other.
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.
-//! - No engine it runs with turns its [tasks](#tasks) on yet.
 //! - No program turns its [routines](#routines) on yet, and it has no push notifications.
 //! - It reads the usage limit only off the tasks of the bot itself, and not off its login.
 //! - It is reached from another device through Tailscale alone, by one address, and only a service with `web`

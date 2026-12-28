@@ -712,7 +712,8 @@ impl Story {
     }
 
     /// What the bot does now. A message that waits its turn behind another changes nothing, and
-    /// one that is held counts for nothing: nothing works on it.
+    /// one that is held counts for nothing: nothing works on it. Nor on one behind the usage limit, which T3 Code
+    /// does not say that it holds.
     pub fn activity(&self) -> BotActivity {
         let at_work = |turn: &&Turn| {
             turn.works()
@@ -724,19 +725,24 @@ impl Story {
         match self.own_turns().rfind(at_work) {
             Some(turn) if turn.streaming => BotActivity::Writing,
             Some(_) => BotActivity::Working,
-            None if self.own_turns().any(Turn::works) => BotActivity::Thinking,
+            None if self.at_the_limit().is_none() && self.own_turns().any(Turn::works) => {
+                BotActivity::Thinking
+            }
             None => self.rests.clone(),
         }
     }
 
     /// Whether the bot rests until the usage limit is over, and `next` is the turn T3 Code then goes on with.
     pub fn waits_for_the_limit(&self, next: Option<&RunId>) -> bool {
-        let last = self
-            .latest()
-            .filter(|run| Some(&run.id) == next && self.is_own(run));
-        last.is_some_and(|run| {
-            run.status == RunStatus::Failed
-                && self.failures.get(&run.id) == Some(&FailureClass::UsageLimit)
+        self.at_the_limit().is_some_and(|run| Some(&run.id) == next)
+    }
+
+    /// The bot's last turn, when that met the usage limit. T3 Code lets go on nothing that it holds behind one.
+    pub fn at_the_limit(&self) -> Option<&Run> {
+        self.latest().filter(|run| {
+            self.is_own(run)
+                && run.status == RunStatus::Failed
+                && self.failure(&run.id) == Some(&FailureClass::UsageLimit)
         })
     }
 
@@ -856,6 +862,28 @@ mod tests {
 
     fn fate(story: &Story, message: &str, run: &str, streaming: bool) -> Fate {
         story.fate(&MessageId::new(message), Some(&RunId::new(run)), streaming)
+    }
+
+    /// T3 Code begins nothing behind the limit but what comes next, and does not mark what waits there as held.
+    #[test]
+    fn a_bot_at_the_usage_limit_does_not_think_while_something_waits() {
+        for (class, activity) in [
+            ("usage_limit", BotActivity::Error),
+            ("provider_error", BotActivity::Thinking),
+        ] {
+            let mut story = Story::over(own());
+            let mut why = failure("one", "words");
+            why["failure"]["class"] = json!(class);
+            let turns = |third: &str| {
+                let mut first = run("one", "failed");
+                (first["startedAt"], first["completedAt"]) = (json!("1"), json!("2"));
+                [first, run("two", "queued"), run("three", third)]
+            };
+            snapshot(&mut story, &turns("queued"), &[], &[why.clone()]);
+            assert_eq!(story.activity(), activity, "{class}");
+            snapshot(&mut story, &turns("starting"), &[], &[why]);
+            assert_eq!(story.activity(), BotActivity::Thinking, "{class}");
+        }
     }
 
     #[test]

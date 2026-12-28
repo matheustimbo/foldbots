@@ -498,12 +498,27 @@ hold back nothing there but what is listed below. The confinement the bot runs i
   either. `thread.stop` does the same, and holds what waits. `queue.resume` is then refused for as long as the turn
   that met the limit is the last one, so the connector stops the thread only where the bot leaves the channel. (all
   of it read in the source, and `what_was_stopped_or_left_at_the_limit_does_not_go_on`)
+- Behind a turn that met the usage limit nothing that waits goes on, and T3 Code does not say so: the turns stay
+  `queued` without `queueHeld`. Only `thread.stop` or a restart of T3 Code gives them that mark. In both states the
+  owner's next message lets them go on, and is answered first. A turn by which T3 Code goes on by itself takes the mark
+  from none (read in the source). So the connector shows a bot at the limit as at rest while something waits without the
+  mark, and tells what has it as held only once another turn began.
+  (`what_waits_behind_the_usage_limit_is_answered_once`)
+- `queue.resume` is refused there, in both states: `Continue the limited thread before resuming its queue.` The
+  connector takes that as an answer, by the words or by the bot's last turn. It asks no second time, or what the owner
+  writes next would wait behind that. (same test)
 - `thread.stop` after a restart keeps T3 Code from going on with the turn that the restart cut: it looks for a stop
   of that run before it goes on, and once more as it begins the new one. (read in the source)
 - After a crash, a turn that ran goes on in a new run, one that waited is held, and one whose permission was open is
   `cancelled` and does not go on. The connector tells them as completed, held and cut, one end each, and has the
   last go on with a message of its own. (`a_crash_of_t3_code_in_a_turn_leaves_each_task_one_end`,
   `a_crash_with_a_permission_open_takes_a_new_try`)
+- With the service that keeps tasks (`contract/joined.rs`): of a kill of the node service, of the central service and
+  of T3 Code in one turn, only the last cuts it, and T3 Code goes on with it in one new run, beside which the service
+  sends no try (`a_task_outlives_a_kill_of_each_program`). After the usage limit one run follows, T3 Code's or the
+  service's (`a_task_at_the_usage_limit_goes_on_once`). A bot that moves leaves its thread, and the new one has one
+  run for the turn that was at work and one for the message that waited behind it
+  (`a_bot_that_moves_takes_its_task_and_what_waits_along`).
 
 ## The broker's engine
 

@@ -7,6 +7,7 @@
 # Then the test is updated to a version of its own making, one commit after this one: asked for by
 # the button in the app, and typed once more after it went back. It takes some ten
 # minutes: more than two are the pause after which a session has to resume, and some four the two builds.
+# With FOLDBOTS_REHEARSAL_FROM, a commit before this one, that version is set up, and updated to this tree.
 # With --no-wall it is the rehearsal of `setup --no-wall`, on a computer that can have walls or not: setup, start,
 # the first two things to type, stop and clean. The model is then named in the made-up owner's own settings.
 set -euo pipefail
@@ -89,10 +90,23 @@ sentence="$(sed '0,/\[/s//[\n  "A sentence of the rehearsal.",/' apps/web/change
 published update-index --add --cacheinfo "100644,$sentence,apps/web/changes.pt-BR.json"
 published update-ref refs/heads/main "$(published commit-tree -p FETCH_HEAD -m "The next version" "$(published write-tree)")"
 
+# The folder whose scripts/first-bot.sh the owner runs: this one, or a clone at the version from before.
+from="$root"
+if [ -n "${FOLDBOTS_REHEARSAL_FROM:-}" ]; then
+  from="$LAB/before"
+  env -i PATH=/usr/bin:/bin HOME="$LAB/home" GIT_CONFIG_NOSYSTEM=1 git clone -q --shared --no-checkout "$root" "$from"
+  env -i PATH=/usr/bin:/bin HOME="$LAB/home" GIT_CONFIG_NOSYSTEM=1 git -C "$from" checkout -q --detach "$FOLDBOTS_REHEARSAL_FROM"
+  # What needs no other build or download is taken from here.
+  for kept in .cache target/release; do
+    [ ! -d "$root/$kept" ] || { mkdir -p "$from/$(dirname "$kept")" && cp -a --reflink=auto "$root/$kept" "$from/$kept"; }
+  done
+fi
+
 # Given to each command and not exported: what looks for leftovers would find itself by the lab's path.
 given=(
   FOLDBOTS_TEST="$LAB/test" FOLDBOTS_TEST_HOME="$LAB/home" FOLDBOTS_TEST_UPSTREAM="http://127.0.0.1:$(cat "$LAB/model-port")"
   FOLDBOTS_TEST_PAGE_PORT="$page" FOLDBOTS_TEST_ENGINE_PORT="$engine" FOLDBOTS_TEST_SOURCE="$LAB/published"
+  MISE_TRUSTED_CONFIG_PATHS="$from"
   FOLDBOTS_REHEARSAL="${no_wall:+no-wall}"
 )
 
@@ -104,7 +118,7 @@ link=
 run() {
   local code=0 said
   echo "\$ scripts/first-bot.sh $*"
-  said="$(env "${given[@]}" scripts/first-bot.sh "$@" 2>&1 </dev/null)" || code=$?
+  said="$(env "${given[@]}" "$from/scripts/first-bot.sh" "$@" 2>&1 </dev/null)" || code=$?
   link="$(sed -n 's/^ready: //p' <<<"$said")"
   sed -E 's/^(ready: .*#).*/\1(cut)/' <<<"$said" | tee "$LAB/said/$1.txt"
   [ "$code" -eq 0 ] || fail "$1 ended with $code"
@@ -115,7 +129,7 @@ if [ -n "$no_wall" ]; then run setup --no-wall --yes; else run setup; fi
 # the rehearsal some minutes of that: of the crates that are not of this repository, nothing else.
 [ -n "$no_wall" ] || {
   mkdir -p "$LAB/test/update/target"
-  cp -a --reflink=auto target/release "$LAB/test/update/target/"
+  cp -a --reflink=auto "$from/target/release" "$LAB/test/update/target/"
 }
 run start
 first_link="$link"
@@ -123,7 +137,7 @@ first_link="$link"
 # The page's service lists itself below its home: the test's own, and not that of whoever runs this.
 listed="$LAB/test/v/1/central/.local/state/foldbots/running"
 [ "$(find "$listed" -type l | wc -l)" = 1 ] || fail "the page's service is not in the test's own list"
-env "${given[@]}" "$node" apps/web/scripts/first-bot.mjs "$LAB/browser" "$LAB/test" "$root/scripts/first-bot.sh" "$chromium" \
+env "${given[@]}" "$node" apps/web/scripts/first-bot.mjs "$LAB/browser" "$LAB/test" "$from/scripts/first-bot.sh" "$chromium" \
   <<<"$first_link" 2>&1 | tee "$LAB/said/page.txt" ||
   {
     run status

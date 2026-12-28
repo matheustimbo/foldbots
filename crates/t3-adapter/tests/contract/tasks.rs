@@ -25,7 +25,7 @@ struct Ear(Mutex<Vec<Report>>);
 
 impl Hears for Ear {
     fn report<'a>(&'a self, _: &'a Id, report: Report) -> BoxFuture<'a, Result<(), Refused>> {
-        self.0.lock().expect("a lock").push(report);
+        self.0.lock().expect("a lock").push(timeless(report));
         std::future::ready(Ok(())).boxed()
     }
 
@@ -52,21 +52,10 @@ impl Engine for Both {
     }
 }
 
-struct Tasks {
-    talk: Talk,
-    central: central::Central,
-    connector: Both,
-    owner: Owner,
-    ear: Arc<Ear>,
-}
-
-impl Tasks {
-    /// The bot asks its owner first.
-    async fn start(bin: &Binary) -> Self {
-        let mut talk = Talk::new(bin).await;
-        talk.asks_first();
-        talk.start_node().await;
-        let at = |path: &str| talk.lab.dir().join(path);
+impl Talk {
+    /// What a central service in this process is made of, by the owner's file.
+    pub fn in_process(&self) -> (Setup, Store, Options) {
+        let at = |path: &str| self.lab.dir().join(path);
         let file = fs::read_to_string(at("central/central.json")).expect("the file");
         let file: Value = serde_json::from_str(&file).expect("json");
         let bots = || serde_json::from_value::<Bots>(file["bots"].clone()).expect("bots");
@@ -82,6 +71,35 @@ impl Tasks {
             .expect("seeded");
         let mut options = Options::new(([127, 0, 0, 1], 0).into());
         options.bots = Some(bots());
+        (setup, store, options)
+    }
+}
+
+/// The same without when the bot came to it, which is T3 Code's to say.
+fn timeless(mut report: Report) -> Report {
+    if let Report::Began { at, .. } | Report::Steps { at, .. } | Report::Ended { at, .. } =
+        &mut report
+    {
+        *at = None;
+    }
+    report
+}
+
+struct Tasks {
+    talk: Talk,
+    central: central::Central,
+    connector: Both,
+    owner: Owner,
+    ear: Arc<Ear>,
+}
+
+impl Tasks {
+    /// The bot asks its owner first.
+    async fn start(bin: &Binary) -> Self {
+        let mut talk = Talk::new(bin).await;
+        talk.asks_first();
+        talk.start_node().await;
+        let (setup, store, options) = talk.in_process();
         let ear = Arc::new(Ear::default());
         let made = engine_heard_by(setup, ear.clone()).await;
         let make = made.expect("good files").engine;
@@ -148,12 +166,19 @@ impl Tasks {
 }
 
 fn began(turn: &Turn) -> Report {
-    Report::Began { turn: turn.clone() }
+    Report::Began {
+        turn: turn.clone(),
+        at: None,
+    }
 }
 
 fn ended(turn: &Turn, how: TurnEnd) -> Report {
     let turn = turn.clone();
-    Report::Ended { turn, how }
+    Report::Ended {
+        turn,
+        at: None,
+        how,
+    }
 }
 
 /// T3 Code is killed in a turn that gave its steps, with another message behind it. The first goes on by itself,
@@ -169,6 +194,7 @@ async fn a_crash_of_t3_code_in_a_turn_leaves_each_task_one_end() {
         let first = tasks.play("long", &steps).await;
         let given = Report::Steps {
             turn: first.clone(),
+            at: None,
             title: "Links".into(),
             steps: vec![GivenStep {
                 text: "Read".into(),
@@ -185,9 +211,10 @@ async fn a_crash_of_t3_code_in_a_turn_leaves_each_task_one_end() {
         })
         .await;
         tasks.killed_and_back().await;
-        // Which of the two comes first is the pace of T3 Code.
+        // Which of the two comes first is the pace of T3 Code. That the first goes on is told too.
         let both = [
             ended(&second, TurnEnd::Held),
+            began(&first),
             ended(&first, TurnEnd::Completed),
         ];
         tasks.hears("a crash in a turn", &both).await;

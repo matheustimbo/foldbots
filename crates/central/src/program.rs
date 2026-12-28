@@ -38,12 +38,18 @@ pub struct Prepared<M> {
     /// The node service of this computer, when it takes bots of the app. Without one the service makes no
     /// bot, and lists no ability.
     pub node: Option<NodeAt>,
+    /// The engine says of each turn what [`Options::tasks`] asks for, so the service keeps tasks.
+    pub tasks: bool,
 }
 
 impl<M> Prepared<M> {
-    /// An engine whose bots are all written by hand.
+    /// An engine whose bots are all written by hand, and which says nothing of turns.
     pub fn new(engine: M) -> Self {
-        Self { engine, node: None }
+        Self {
+            engine,
+            node: None,
+            tasks: false,
+        }
     }
 }
 
@@ -117,7 +123,11 @@ where
         let config = Config::read(&path)?;
         let bots = config.bots.clone().unwrap_or_default();
         let section = config.engine.clone();
-        let Prepared { engine, node } = tokio::select! {
+        let Prepared {
+            engine,
+            node,
+            tasks,
+        } = tokio::select! {
             made = prepare(Setup { section, bots }) => made.map_err(Into::into)?,
             () = told.wait() => return Ok(()),
         };
@@ -130,7 +140,8 @@ where
             config.web.clone(),
             config.update.as_ref().map(|update| update.folder.clone()),
         ];
-        let computer = |options: &mut Options, store: &Path| {
+        let of_engine = |options: &mut Options, store: &Path| {
+            options.tasks = tasks;
             if let Some((node, programs)) = node {
                 let mut named: Vec<PathBuf> = named.into_iter().flatten().collect();
                 named.push(store.to_owned());
@@ -138,7 +149,7 @@ where
                 options.computer = Arc::new(Node::new(node, own));
             }
         };
-        let started = start(config, None, computer, engine);
+        let started = start(config, None, of_engine, engine);
         let (central, folder) = started.await.map_err(|e| {
             if e.is::<NoList>() && has_lab {
                 format!("{e}. A space the lab made goes on with `--lab`").into()

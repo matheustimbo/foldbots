@@ -34,7 +34,7 @@ use crate::command::{
 use crate::engine::{BOT_DRIVER, known, program_of, thread_deleted, thread_not_found};
 use crate::ids::{CommandId, MessageId, ProjectId, ProviderInstanceId, RunId, ThreadId};
 use crate::model::{Actor, CreationSource, ListedProject, Message, Role, ThreadSummary};
-use crate::requests::{refused_before, taken_elsewhere};
+use crate::requests::{held_by_the_limit, refused_before, taken_elsewhere};
 use crate::rpc::{
     CreateProject, DispatchCommand, GetSettings, GetThreadSummary, GetThreadTurns, GetThreadWork,
     Rpc,
@@ -143,6 +143,11 @@ pub(super) enum Trouble {
     /// Never told: what is for the bot waits until this is over.
     #[error("it is at work in another of its channels")]
     AtWork,
+    #[error(
+        "T3 Code holds what waits for it behind the usage limit, until you write another message. The bot then \
+         answers both"
+    )]
+    AtTheLimit,
     /// It took the same command before, for a thread the bot was in earlier.
     #[error("T3 Code took {0} before, in another thread")]
     Elsewhere(&'static str),
@@ -157,6 +162,7 @@ impl Trouble {
             T3Error::Rejected { cause, .. } if says(cause, taken_elsewhere) => {
                 Self::Elsewhere(what)
             }
+            T3Error::Rejected { cause, .. } if says(cause, held_by_the_limit) => Self::AtTheLimit,
             T3Error::Rejected { .. } => Self::Refused(what),
             T3Error::Decode { .. } | T3Error::Defect { .. } => Self::Unreadable(what),
             T3Error::Auth { .. } => Self::Session,
@@ -223,6 +229,8 @@ pub(super) struct Place {
     /// A turn was stopped for its mode, and what comes of its message is not settled. What the owner writes
     /// meanwhile goes after it.
     pub unsettled: watch::Sender<bool>,
+    /// The bot's last turn met the usage limit, and T3 Code lets go on nothing that waits behind it.
+    pub limited: AtomicBool,
     /// What the owner wrote waits for something.
     pub halted: AtomicBool,
     /// The bot goes on in another place, or was removed.
@@ -275,6 +283,7 @@ impl Place {
             nudge: Notify::new(),
             view: watch::Sender::new(View::NotYet),
             unsettled: watch::Sender::new(false),
+            limited: AtomicBool::new(false),
             halted: AtomicBool::new(false),
             over: AtomicBool::new(false),
             delivering: Said::default(),
@@ -691,6 +700,11 @@ impl Link {
     /// Lets go on what T3 Code holds of the bot's messages since it was paused, in the order they were
     /// written. A message that goes there first would be answered before them. `of` is the delivery that
     /// says so.
+    ///
+    /// Behind a turn that met the usage limit T3 Code lets nothing go on, however often it is asked. The next message
+    /// or new try does it, so this must not stand in the way of that, and it is done. So it is by the words of the
+    /// refusal, and by the bot's last turn if T3 Code says it in others. When T3 Code goes on by itself
+    /// instead, what is still held is told once more: see [`Turns::end`](super::turns::Turns::end).
     pub async fn go_on(&self, place: &Place, of: u64) -> Result<(), Trouble> {
         let client = self.ready(place).await?;
         self.find(&client, place).await?;
@@ -705,7 +719,11 @@ impl Link {
         place.stir();
         let command = Command::QueueResume { thread_id };
         let what = "to let its thread go on";
-        self.dispatch(&client, place, id, command, what).await
+        match self.dispatch(&client, place, id, command, what).await {
+            Err(Trouble::AtTheLimit) => Ok(()),
+            Err(Trouble::Refused(_)) if place.limited.load(Ordering::SeqCst) => Ok(()),
+            asked => asked,
+        }
     }
 
     /// Waits until this program may send something to the bot: its own instance is there, and this program

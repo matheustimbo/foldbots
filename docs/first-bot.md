@@ -110,6 +110,7 @@ It says once what that means, and asks. Type `yes`. `--no-wall --yes` is a yes t
 
 What else is different:
 
+- **No tasks yet.** The tool with which a bot gives its steps is one of FoldBots' own, and does not reach a bot with no wall. So no strip comes over the field, `Tarefas` stays empty, and what [section 5](#5-six-things-to-type) says of tasks does not happen. What brings a task back after a cut is not there either: when an answer was cut and nothing more comes, ask again.
 - **Your login.** Claude Code uses it where it is, and renews it by itself, as in your terminal. Nothing copies it. The rows of [section 6](#6-when-something-does-not-answer) about a login that expired or was renewed are for bots with a wall.
 - **Your Claude Code's settings.** The bots have your settings, your permission rules, your hooks, your memory and your MCP servers. T3 Code's own tools stay closed to them, since what opens those opens all of that T3 Code.
 - **Your environment.** The bots get `PATH`, the language, and where your keys' agent is, as they were in the terminal where you typed `setup`. Type `setup` again after you change your `PATH`. They get no other variable of that terminal, so a key that you keep in one is not there. `setup` refuses one of these that is longer than 4096 bytes, or that is no plain text.
@@ -166,7 +167,7 @@ The page then also names two other ways to a new link: `Adicionar aparelho`, on 
 
 A press in the first second after the strip appears does nothing. To see the devices that are in at any time, choose `Ajustes` in the bar, and then `Aparelhos`.
 
-## 5. Five things to type
+## 5. Six things to type
 
 While it works, the word under the bot's name changes: `Pensando`, `Trabalhando`, `Escrevendo`, and `Terminou` at the end. The first answer takes longest, because the bot's session starts then. A long answer appears one paragraph at a time.
 
@@ -220,6 +221,32 @@ scripts/first-bot.sh restart-server
 ```
 
 The page loses its connection and comes back by itself. The half story stays, with `Parou antes de terminar esta mensagem. O serviço parou e começou de novo.` under it. After it the whole story appears, because the bot never stopped writing.
+
+**Six. Work of several steps.** Ask for it:
+
+> Make a page about bread in three steps: a title, a text and a list.
+
+When a bot splits its work into steps, the work is a task. A strip comes over the field, with the step the bot is at and `Passo 2 de 3`. Press the strip and it opens on all the steps. `Ver a tarefa` there shows the task on a page of its own, with what you asked for.
+
+At the end the strip goes away, and `Tarefa concluída` stays in the conversation. Press that line for its page. All tasks, of all bots, are in `Tarefas`, and those that wait for you come first.
+
+You do not have to watch it. If the bot is cut in the middle, by `restart-server`, by an update or by an error, it goes on with the task from where it was. The page of the task says what it waits for:
+
+| What it says | What you do |
+|---|---|
+| `Vai tentar de novo` or `Espera a vez` | Nothing. It goes on by itself. An error is tried again after one minute, and then after five. |
+| `O limite do Claude acabou` | Nothing. It goes on by itself once your plan lets it. |
+| `Falta 1 passo`, or more | The bot stopped before the end, and may have asked you something. Answer it in the conversation. |
+| The name of the bot, and `está em pausa` | Resume the bot, with the button that is there. |
+| `Não deu certo` | It tried three times. The conversation may say why. Ask again. |
+
+To end a task, open it and press `Cancelar a tarefa`, and then the same button again. Try it with something long:
+
+> Write a whole book about bread, chapter by chapter.
+
+The bot stops at once. What it did in its folder stays there.
+
+A question, or work of one step, is no task. The bot decides which it is. If you want to follow some work and no strip comes, ask the bot for the steps.
 
 **One more, if you have time.** Wait three minutes and ask `Are you still there? What did I ask you first?`. The bot's session ends after two minutes with nothing to do, and a new one takes up the conversation. The bot should still know your first question. The new session does not continue the old one: T3 Code tells it the conversation again, so the first message after a pause uses more of your plan when the conversation is long.
 
@@ -446,10 +473,11 @@ scripts/first-bot.sh update
 
 1. **It prepares the new version, and everything goes on working.** The first time takes as long as the first `setup`, and later times less. You can close the terminal: it goes on. To end it, press Ctrl-C or run `stop` (which also stops the test). Nothing changed then.
 2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. The page connects by itself, and loads itself again. If you wrote something and did not send it, the page waits, and says so. A bot that is at work stops in the middle, and what becomes of that depends on what it was doing:
+   - **It was at a task.** The task goes on by itself in the new version, from the step it was at, whatever the bot was doing in it. Do not ask it again, or the work is done twice. What you asked for in a version from before there were tasks goes on too, and is not in `Tarefas`.
    - **It was writing an answer.** It goes on by itself in the new version: the half answer stays on the page, and the whole one comes after it.
-   - **It waited for a permission.** What it was doing ends there and does not go on. Ask it again.
+   - **It waited for a permission.** The card closes, and nothing of what it asked for is done. A task then goes on by itself, as above. What was no task does not go on: ask it again.
    - **It waited for your answer to a question.** The question still waits, and it goes on when you answer.
-   - **It had not begun to answer your message.** That message waits until you write another one.
+   - **It had not begun to answer your message.** That message waits until you write another one. If it was your answer to a task that had steps left, it goes on by itself.
 
 At the end the terminal says `Updated: version 2, of ...`. No device needs a new link.
 
@@ -487,6 +515,7 @@ Count on going back once. The version from before the last is deleted ten minute
 
 - **Your real login and a real model.** The rehearsal of this page (`mise run first-bot`) uses the real T3 Code, the real services and the real Claude Code program, with a made-up login and a made-up model. Your first test is the first time that the real ones answer.
 - **What a real model says.** The rehearsal's answers are written in advance. A real bot words them in its own way, and may do a thing differently from what this page says.
+- **That a real bot tells you its steps,** and only for work that has some. It is told to. The rehearsal's bot does it because its model is written so.
 - **A login that is renewed while the bot works.** It was tried only with made-up logins.
 - **A phone.** The rehearsal opens the page in a window of a phone's size, on the same computer, and not through SSH.
 - **Another computer than Linux** on a 64-bit Intel or AMD processor. `setup` refuses it.

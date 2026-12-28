@@ -9,6 +9,7 @@
 //! | The last run | What is told |
 //! |---|---|
 //! | waits, and T3 Code holds it | held |
+//! | the same, behind one that met the usage limit | nothing: T3 Code lets it go on only once another turn began |
 //! | completed | completed |
 //! | this program stopped it, for the owner | stopped |
 //! | this program stopped it for its mode | cut, unless its message goes once more |
@@ -20,12 +21,15 @@
 //! | failed at the usage limit otherwise | the limit, once T3 Code had [`PLANS`] to say that it goes on |
 //! | failed | failed |
 //! | not over, in a thread that was deleted | cut |
+//!
+//! With each goes when the bot came to it: `startedAt` of its last run that has one, and for steps that of the run in
+//! which the bot gave them. The service orders the turns by that, and not by when it hears of them.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use central::Reports;
-use central::engine::{GivenStep, RawText, Refused, Report, Turn, TurnEnd};
+use central::engine::{BeganAt, GivenStep, RawText, Refused, Report, Turn, TurnEnd};
 use client_contract::{BotId, ChannelId};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -170,13 +174,14 @@ impl Given {
         Self::deserialize(input.as_json()).ok()
     }
 
-    fn report(&self, turn: Turn) -> Report {
+    fn report(&self, turn: Turn, at: BeganAt) -> Report {
         let step = |step: &GivenOne| GivenStep {
             text: RawText::from(step.text.as_str()),
             done: step.done,
         };
         Report::Steps {
             turn,
+            at,
             title: RawText::from(self.title.as_str()),
             steps: self.steps.iter().map(step).collect(),
         }
@@ -257,12 +262,18 @@ enum Now {
 }
 
 impl Stands<'_> {
+    /// Whether what T3 Code holds goes on when the service asks for that. This program lets it go on by itself when it
+    /// is not settled, and behind the usage limit T3 Code refuses it.
+    fn can_go_on(&self) -> bool {
+        !self.unsettled && self.story.at_the_limit().is_none()
+    }
+
     fn judge(&self, run: &Run, stopped: bool, prepared: bool) -> Now {
         let id = &run.id;
         if !run.status.ended() {
             return match run.status {
                 _ if self.story.is_gone() => Now::Over(TurnEnd::Cut),
-                RunStatus::Queued if run.held && !self.unsettled => Now::Held,
+                RunStatus::Queued if run.held && self.can_go_on() => Now::Held,
                 _ => Now::Open,
             };
         }
@@ -316,8 +327,12 @@ impl Stands<'_> {
 /// What the service has of one turn.
 #[derive(Debug, Default)]
 struct Told {
-    began: bool,
-    steps: Option<Given>,
+    /// That it began, and when.
+    began: Option<BeganAt>,
+    /// It was told as over, or at the limit, and T3 Code went on with it.
+    went_on: bool,
+    /// With when the work began in which the bot gave them.
+    steps: Option<(BeganAt, Given)>,
     held: bool,
     /// The run that met the usage limit, while T3 Code is to go on after it.
     limited: Option<RunId>,
@@ -395,6 +410,7 @@ impl Turns {
         let how = TurnEnd::Cut;
         let cut = Report::Ended {
             turn: turn.clone(),
+            at: None,
             how,
         };
         match say(hears, bot, cut).await {
@@ -409,6 +425,9 @@ impl Turns {
     }
 
     /// Tells of the turns that began. This comes before what the bot wrote in them.
+    ///
+    /// A new try is first, with its steps if it stands still. For an answer of the owner's the service calls off a try
+    /// that it takes for one that did not begin, and hears no more of it.
     pub async fn begin(
         &mut self,
         hears: &dyn Hears,
@@ -416,12 +435,17 @@ impl Turns {
         names: &std::sync::Mutex<Names>,
         stands: &Stands<'_>,
     ) {
-        for Chain { turn, runs } in chains(stands.story, names) {
+        let mut chains = chains(stands.story, names);
+        chains.sort_by_key(|chain| chain.turn.attempt == 1);
+        for Chain { turn, runs } in chains {
             let told = self.told.entry(turn.clone()).or_default();
             let stood = told.over.as_ref().or(told.limited.as_ref());
             if stood.is_some() && stood != runs.last() {
                 // T3 Code went on with it.
-                *told = Told::default();
+                *told = Told {
+                    went_on: true,
+                    ..Told::default()
+                };
             }
             let last = runs.last().and_then(|run| stands.story.run(run));
             told.prepared |= last.is_some_and(|run| {
@@ -443,19 +467,70 @@ impl Turns {
                 RunStatus::Cancelled => !stands.asking.contains(&run.id),
                 _ => false,
             });
-            if told.began || told.over.is_some() || stands_still || !runs.iter().any(began) {
+            if stands_still && turn.attempt > 1 {
+                if !self
+                    .gave(hears, bot, names, stands.story, &turn, &runs)
+                    .await
+                {
+                    return;
+                }
                 continue;
             }
-            match say(hears, bot, Report::Began { turn: turn.clone() }).await {
-                Went::Taken => told.began = true,
+            // Once more when T3 Code goes on with it, as after an answer to its question: from then on it is the latest.
+            let at = began_at(stands.story, &runs);
+            let is_told = told.began.is_some_and(|told| told >= at);
+            // T3 Code can have the run that goes on before the bot is at it.
+            let its = if told.went_on {
+                &runs[runs.len().saturating_sub(1)..]
+            } else {
+                &runs[..]
+            };
+            if is_told || told.over.is_some() || stands_still || !its.iter().any(began) {
+                continue;
+            }
+            let report = Report::Began {
+                turn: turn.clone(),
+                at,
+            };
+            match say(hears, bot, report).await {
+                Went::Taken => told.began = Some(at),
                 Went::Later => return,
                 Went::Over => self.forget(&turn, names),
             }
         }
     }
 
+    /// Tells of the last steps the bot gave in these runs of a turn. False when the service takes nothing now.
+    async fn gave(
+        &mut self,
+        hears: &dyn Hears,
+        bot: &BotId,
+        names: &std::sync::Mutex<Names>,
+        story: &Story,
+        turn: &Turn,
+        runs: &[RunId],
+    ) -> bool {
+        // Of the run it gave them in. The turn may have gone on after it, and the bot come to another one in between.
+        let given =
+            |(last, run)| Some((began_at(story, &runs[..=last]), story.given(run)?.clone()));
+        let given = runs.iter().enumerate().rev().find_map(given);
+        let told = self.told.entry(turn.clone()).or_default();
+        let is_told = told.over.is_some() || told.steps == given;
+        let Some((at, given)) = given.filter(|_| !is_told) else {
+            return true;
+        };
+        match hears.report(bot, given.report(turn.clone(), at)).await {
+            Err(Refused::Unavailable | Refused::TooMany) => return false,
+            Err(Refused::Unknown) => self.forget(turn, names),
+            // Whatever else it has against them, it is about them alone.
+            Ok(()) | Err(_) => told.steps = Some((at, given)),
+        }
+        true
+    }
+
     /// Tells of the steps, and of the turns that are over once all is told that the bot wrote in them: `owes`
-    /// says of a run whether something is left.
+    /// says of a run whether something is left. All the steps come first, so that the service has what is done when it
+    /// hears of an end.
     pub async fn end(
         &mut self,
         hears: &dyn Hears,
@@ -465,24 +540,20 @@ impl Turns {
         owes: impl Fn(&RunId) -> bool,
     ) {
         for Chain { turn, runs } in chains(stands.story, names) {
+            if !self
+                .gave(hears, bot, names, stands.story, &turn, &runs)
+                .await
+            {
+                return;
+            }
+        }
+        for Chain { turn, runs } in chains(stands.story, names) {
             let Some(run) = runs.last().and_then(|run| stands.story.run(run)) else {
                 continue;
             };
             let told = self.told.entry(turn.clone()).or_default();
             if told.over.is_some() {
                 continue;
-            }
-            let given = runs.iter().rev().find_map(|run| stands.story.given(run));
-            if let Some(given) = given.filter(|given| told.steps.as_ref() != Some(given)) {
-                match hears.report(bot, given.report(turn.clone())).await {
-                    Err(Refused::Unavailable | Refused::TooMany) => return,
-                    Err(Refused::Unknown) => {
-                        self.forget(&turn, names);
-                        continue;
-                    }
-                    // Whatever else it has against them, it is about them alone.
-                    Ok(()) | Err(_) => told.steps = Some(given.clone()),
-                }
             }
             let stopped = lock(names).is_stopped(&turn);
             let mut now = stands.judge(run, stopped, told.prepared);
@@ -515,6 +586,7 @@ impl Turns {
             }
             let ended = Report::Ended {
                 turn: turn.clone(),
+                at: began_at(stands.story, &runs),
                 how,
             };
             match (say(hears, bot, ended).await, how) {
@@ -542,8 +614,24 @@ fn lock(names: &std::sync::Mutex<Names>) -> std::sync::MutexGuard<'_, Names> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// When the last of these runs began that did, by T3 Code's clock.
+fn began_at(story: &Story, runs: &[RunId]) -> BeganAt {
+    let mut runs = runs.iter().rev().filter_map(|run| story.run(run));
+    runs.find_map(|run| run.started_at.as_deref())
+        .and_then(crate::turn::moment)
+}
+
+/// In the order in which the bot came to them, as the service has them by [`began_at`]: T3 Code lists them as they were written, and
+/// can answer what came later first. Those that did not begin are last, and those that no time tells apart stay as they
+/// are listed.
 fn chains(story: &Story, names: &std::sync::Mutex<Names>) -> Vec<Chain> {
-    story.chains(&lock(names))
+    let mut chains = story.chains(&lock(names));
+    chains.sort_by_cached_key(|chain| {
+        let runs = chain.runs.iter().rev().filter_map(|run| story.run(run));
+        let at = runs.filter_map(|run| run.started_at.clone()).next();
+        (at.is_none(), at)
+    });
+    chains
 }
 
 #[cfg(test)]
@@ -650,6 +738,11 @@ mod tests {
             for (field, value) in more.as_object().expect("fields") {
                 run[field] = value.clone();
             }
+            for time in ["startedAt", "completedAt"] {
+                if let Some(at) = run[time].as_str() {
+                    run[time] = format!("1970-01-01T00:00:00.00{at}Z").into();
+                }
+            }
             self.tell("run.updated", run);
         }
 
@@ -689,11 +782,34 @@ mod tests {
     }
 
     fn began() -> Report {
-        Report::Began { turn: turn(1) }
+        at(
+            1,
+            Report::Began {
+                turn: turn(1),
+                at: None,
+            },
+        )
     }
 
     fn ended(how: TurnEnd) -> Report {
-        Report::Ended { turn: turn(1), how }
+        at(
+            1,
+            Report::Ended {
+                turn: turn(1),
+                at: None,
+                how,
+            },
+        )
+    }
+
+    /// This, of the work that began then, in milliseconds.
+    fn at(then: impl Into<BeganAt>, mut report: Report) -> Report {
+        if let Report::Began { at, .. } | Report::Steps { at, .. } | Report::Ended { at, .. } =
+            &mut report
+        {
+            *at = then.into();
+        }
+        report
     }
 
     fn started() -> Value {
@@ -737,7 +853,9 @@ mod tests {
             if more == json!({}) {
                 lab = Lab::new();
             }
-            lab.run("r", status, more);
+            lab.run("r", status, more.clone());
+            let never = more == json!({});
+            let ended = |how| at((!never).then_some(1), ended(how));
             let first: Vec<_> = at_once.map(ended).into_iter().collect();
             assert_eq!(lab.heard().await, first, "{status} {class}");
             tokio::time::advance(long).await;
@@ -756,7 +874,7 @@ mod tests {
         lab.run("r", "cancelled", json!({}));
         assert_eq!(lab.heard().await, []);
         tokio::time::advance(GOES_ON).await;
-        assert_eq!(lab.heard().await, [ended(TurnEnd::Cut)]);
+        assert_eq!(lab.heard().await, [at(None, ended(TurnEnd::Cut))]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -773,10 +891,12 @@ mod tests {
             assert_eq!(lab.heard().await, []);
             let next = json!({ "userMessageId": "by-itself", link: "r", "startedAt": "2" });
             lab.run("r2", "running", next.clone());
+            assert_eq!(lab.heard().await, [at(2, began())], "{link}");
             tokio::time::advance(PLANS).await;
             assert_eq!(lab.heard().await, [], "{link}");
             lab.run("r2", "completed", next);
-            assert_eq!(lab.heard().await, [ended(TurnEnd::Completed)], "{link}");
+            let end = at(2, ended(TurnEnd::Completed));
+            assert_eq!(lab.heard().await, [end], "{link}");
         }
     }
 
@@ -812,14 +932,20 @@ mod tests {
             assert_eq!(lab.heard().await, [ended(TurnEnd::LimitHeld)]);
             lab.goes_on = None;
             if goes_on {
+                // T3 Code has the run before the bot is at it.
+                let next = json!({
+                    "userMessageId": "by-itself", "usageLimitContinuationOfRunId": "r"
+                });
+                lab.run("r2", "starting", next);
+                assert_eq!(lab.heard().await, []);
                 let next = json!({
                     "userMessageId": "by-itself", "usageLimitContinuationOfRunId": "r",
                     "startedAt": "2"
                 });
                 lab.run("r2", "running", next.clone());
-                assert_eq!(lab.heard().await, [began()]);
+                assert_eq!(lab.heard().await, [at(2, began())]);
                 lab.run("r2", "completed", next);
-                assert_eq!(lab.heard().await, [ended(TurnEnd::Completed)]);
+                assert_eq!(lab.heard().await, [at(2, ended(TurnEnd::Completed))]);
             } else {
                 assert_eq!(lab.heard().await, []);
                 tokio::time::advance(PLANS).await;
@@ -857,8 +983,11 @@ mod tests {
             "creationSource": "server", "attachments": [], "streaming": false
         });
         lab.tell("message.updated", words);
-        lab.run("r2", "completed", json!({ "userMessageId": "answers" }));
-        assert_eq!(lab.heard().await, [ended(TurnEnd::Completed)]);
+        let next = json!({ "userMessageId": "answers", "startedAt": "3" });
+        lab.run("r2", "running", next.clone());
+        assert_eq!(lab.heard().await, [at(3, began())]);
+        lab.run("r2", "completed", next);
+        assert_eq!(lab.heard().await, [at(3, ended(TurnEnd::Completed))]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -866,11 +995,169 @@ mod tests {
         let mut lab = Lab::new();
         for _ in 0..2 {
             lab.run("r", "queued", json!({ "queueHeld": true }));
-            assert_eq!(lab.heard().await, [ended(TurnEnd::Held)]);
+            assert_eq!(lab.heard().await, [at(None, ended(TurnEnd::Held))]);
             assert_eq!(lab.heard().await, []);
             lab.run("r", "queued", json!({}));
             assert_eq!(lab.heard().await, []);
         }
+        lab.run("r", "running", started());
+        assert_eq!(lab.heard().await, [began()]);
+    }
+
+    /// T3 Code lets it go on only once another turn followed the one at the limit, so that it is held is told then.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_held_behind_the_usage_limit_is_told_as_held_once_it_can_go_on() {
+        let mut lab = Lab::new();
+        let other =
+            |id: &str, at: &str| json!({ "userMessageId": id, "startedAt": at, "completedAt": at });
+        lab.run("r", "queued", json!({ "queueHeld": true }));
+        assert_eq!(lab.heard().await, [at(None, ended(TurnEnd::Held))]);
+        lab.fails("limited", "usage_limit");
+        lab.run("limited", "failed", other("before", "1"));
+        assert_eq!(lab.heard().await, []);
+        lab.run("next", "completed", other("after", "2"));
+        assert_eq!(lab.heard().await, [at(None, ended(TurnEnd::Held))]);
+    }
+
+    /// T3 Code answers what came later first, and one look sees both answers over. They are told in the order in which
+    /// they began, also to a service that heard of the first one before.
+    #[tokio::test(start_paused = true)]
+    async fn what_one_look_sees_is_told_in_the_order_in_which_it_began() {
+        let four = Turn {
+            message: OwnerMessage("four".into()),
+            attempt: 1,
+        };
+        let of_four = |mut report: Report| {
+            if let Report::Began { turn, .. } | Report::Ended { turn, .. } = &mut report {
+                *turn = four.clone();
+            }
+            report
+        };
+        for (three_at, four_at, four_is_first) in [
+            (json!("2"), json!("1"), true),
+            (json!("1"), json!("2"), false),
+            // The order of the thread, when the times do not tell.
+            (json!("1"), json!("1"), false),
+            (json!(null), json!(null), false),
+            (json!(null), json!("1"), true),
+        ] {
+            let time = |at: &Value| at.as_str().map(|at| at.parse::<i64>().expect("a number"));
+            let (of_three, its) = (time(&three_at), time(&four_at));
+            let of_four = |report| of_four(at(its, report));
+            let (began, done) = (
+                || at(of_three, began()),
+                || at(of_three, ended(TurnEnd::Completed)),
+            );
+            for knows in [false, true] {
+                let mut lab = Lab::new();
+                lab.names.lock().expect("a lock").add(&four, &bot(), 1);
+                let is_four = ids::message(&four.message, 1);
+                let of = |at: &Value| json!({ "userMessageId": is_four, "startedAt": at });
+                lab.run("three", "queued", json!({}));
+                if knows && four_is_first {
+                    lab.run("four", "running", of(&four_at));
+                    assert_eq!(lab.heard().await, [of_four(began())]);
+                }
+                lab.run("four", "completed", of(&four_at));
+                lab.run("three", "completed", json!({ "startedAt": three_at }));
+                let mut told = [of_four(began()), began(), of_four(done()), done()].to_vec();
+                if !four_is_first {
+                    told = [began(), of_four(began()), done(), of_four(done())].to_vec();
+                } else if knows {
+                    told.remove(0);
+                }
+                assert_eq!(lab.heard().await, told, "{three_at} {four_at} {knows}");
+            }
+        }
+    }
+
+    /// The bot was cut in a new try, or met the limit, and is at an answer of the owner's. The service hears of the try
+    /// first, and of what the bot did there.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_try_is_told_before_an_answer_that_came_first_or_after() {
+        let input = json!({ "title": "Links", "steps": [{ "text": "Read", "done": true }] });
+        let of = |report: Report| match report {
+            Report::Began { .. } => Report::Began {
+                turn: turn(2),
+                at: Some(2),
+            },
+            other => other,
+        };
+        let given = Given::deserialize(&input)
+            .expect("steps")
+            .report(turn(2), Some(2));
+        for (status, answered) in [("running", "1"), ("running", "3"), ("cancelled", "3")] {
+            let mut lab = Lab::new();
+            lab.names.lock().expect("a lock").add(&turn(2), &bot(), 1);
+            let message = ids::message(&ids::new_try(&turn(2), &bot()), 1);
+            lab.steps("new", "s", "completed", input.clone());
+            lab.run("r", "completed", json!({ "startedAt": answered }));
+            lab.run(
+                "new",
+                status,
+                json!({ "userMessageId": message, "startedAt": "2" }),
+            );
+            let answered: i64 = answered.parse().expect("a number");
+            let answer = [began(), ended(TurnEnd::Completed)].map(|report| at(answered, report));
+            let told = if status == "running" {
+                vec![
+                    of(began()),
+                    answer[0].clone(),
+                    given.clone(),
+                    answer[1].clone(),
+                ]
+            } else {
+                vec![given.clone(), answer[0].clone(), answer[1].clone()]
+            };
+            assert_eq!(lab.heard().await, told, "{status} {answered}");
+        }
+    }
+
+    /// The bot gave steps in a turn, was cut with a question open, and gave steps in another one before the answer. To a
+    /// service that starts, the first ones are of before the second, however far the turn went on since.
+    #[tokio::test(start_paused = true)]
+    async fn steps_are_told_with_when_the_work_began_that_gave_them() {
+        let mut lab = Lab::new();
+        let input = |done| json!({ "title": "Links", "steps": [{ "text": "Read", "done": done }] });
+        let told = |then: i64, done| {
+            let steps = Given::deserialize(input(done)).expect("steps");
+            steps.report(turn(1), Some(then))
+        };
+        lab.steps("r", "a", "completed", input(false));
+        lab.run("r", "cancelled", started());
+        let next = |status| {
+            (
+                status,
+                json!({
+                    "userMessageId": "by-itself", "restartContinuationOfRunId": "r", "startedAt": "3"
+                }),
+            )
+        };
+        let (status, fields) = next("running");
+        lab.run("r2", status, fields);
+        assert_eq!(lab.heard().await, [at(3, began()), told(1, false)]);
+        // The same ones of later work are later.
+        lab.steps("r2", "b", "completed", input(false));
+        assert_eq!(lab.heard().await, [told(3, false)]);
+        lab.steps("r2", "c", "completed", input(true));
+        let (status, fields) = next("completed");
+        lab.run("r2", status, fields);
+        let end = at(3, ended(TurnEnd::Completed));
+        assert_eq!(lab.heard().await, [told(3, true), end]);
+    }
+
+    /// At the limit T3 Code does not mark it. It then goes on by itself behind the next turn, so nothing is told.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_that_waits_behind_the_usage_limit_with_no_mark_is_open() {
+        let mut lab = Lab::new();
+        let other =
+            |id: &str, at: &str| json!({ "userMessageId": id, "startedAt": at, "completedAt": at });
+        lab.run("r", "queued", json!({}));
+        lab.fails("limited", "usage_limit");
+        lab.run("limited", "failed", other("before", "1"));
+        assert_eq!(lab.heard().await, []);
+        lab.run("next", "completed", other("after", "2"));
+        assert_eq!(lab.heard().await, []);
         lab.run("r", "running", started());
         assert_eq!(lab.heard().await, [began()]);
     }
@@ -895,6 +1182,7 @@ mod tests {
         let of = |done| json!({ "title": "Links", "steps": [{ "text": "Read", "done": done }] });
         let told = |done| Report::Steps {
             turn: turn(1),
+            at: Some(1),
             title: "Links".into(),
             steps: vec![GivenStep {
                 text: "Read".into(),
@@ -951,8 +1239,15 @@ mod tests {
         );
         let (turn, how) = (turn(2), TurnEnd::Completed);
         let told = [
-            Report::Began { turn: turn.clone() },
-            Report::Ended { turn, how },
+            Report::Began {
+                turn: turn.clone(),
+                at: Some(1),
+            },
+            Report::Ended {
+                turn,
+                at: Some(1),
+                how,
+            },
         ];
         assert_eq!(lab.heard().await, told);
 
