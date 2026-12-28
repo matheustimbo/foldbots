@@ -229,6 +229,8 @@ pub(super) struct Place {
     /// A turn was stopped for its mode, and what comes of its message is not settled. What the owner writes
     /// meanwhile goes after it.
     pub unsettled: watch::Sender<bool>,
+    /// The bot's last turn met the usage limit, and T3 Code lets go on nothing that waits behind it.
+    pub limited: AtomicBool,
     /// What the owner wrote waits for something.
     pub halted: AtomicBool,
     /// The bot goes on in another place, or was removed.
@@ -281,6 +283,7 @@ impl Place {
             nudge: Notify::new(),
             view: watch::Sender::new(View::NotYet),
             unsettled: watch::Sender::new(false),
+            limited: AtomicBool::new(false),
             halted: AtomicBool::new(false),
             over: AtomicBool::new(false),
             delivering: Said::default(),
@@ -699,7 +702,8 @@ impl Link {
     /// says so.
     ///
     /// Behind a turn that met the usage limit T3 Code lets nothing go on, however often it is asked. The next message
-    /// or new try does it, so this must not stand in the way of that, and it is done. When T3 Code goes on by itself
+    /// or new try does it, so this must not stand in the way of that, and it is done. So it is by the words of the
+    /// refusal, and by the bot's last turn if T3 Code says it in others. When T3 Code goes on by itself
     /// instead, what is still held is told once more: see [`Turns::end`](super::turns::Turns::end).
     pub async fn go_on(&self, place: &Place, of: u64) -> Result<(), Trouble> {
         let client = self.ready(place).await?;
@@ -717,6 +721,7 @@ impl Link {
         let what = "to let its thread go on";
         match self.dispatch(&client, place, id, command, what).await {
             Err(Trouble::AtTheLimit) => Ok(()),
+            Err(Trouble::Refused(_)) if place.limited.load(Ordering::SeqCst) => Ok(()),
             asked => asked,
         }
     }
