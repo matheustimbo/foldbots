@@ -690,7 +690,7 @@ async fn a_question_outlives_t3_code() {
     each_binary(|bin| async move {
         let (mut talk, server, mut owner) = Talk::start_asking(&bin).await;
         let thread = talk.thread(&mut owner).await;
-        for name in ["reply", "dismiss", "stop"] {
+        for name in ["reply", "elsewhere", "dismiss", "stop"] {
             let steps = one_tool("q", "AskUserQuestion", &questions(), json!({}));
             talk.play(&mut owner, name, &steps).await;
             let id = owner.asked(BOT).await.request.request_id;
@@ -731,6 +731,51 @@ async fn a_question_outlives_t3_code() {
                         }
                     })
                     .await;
+                }
+                "elsewhere" => {
+                    // T3 Code makes the message itself. Its id says which request it answers, exactly so.
+                    let request = talk.waits_in(&thread).await;
+                    let client = talk.lab.operator().await;
+                    let fields = json!({ "threadId": thread });
+                    let raw = client.call(RawThread(fields)).await.expect("the thread");
+                    let of = |all: &str| raw[all].as_array().expect("some").clone();
+                    let mut items = of("turnItems").into_iter();
+                    let item = items.find(|item| item["requestId"] == json!(request));
+                    let item = item.expect("what it asks");
+                    let mut records = of("runtimeRequests").into_iter();
+                    let record = records.find(|record| record["id"] == json!(request));
+                    let then = record.expect("the request")["createdAt"].clone();
+                    // Who asked can be told by the times too: one turn ran by then.
+                    let then = then.as_str().expect("a time");
+                    let at = |run: &Value, field: &str| run[field].as_str().map(str::to_owned);
+                    let mut ran = of("runs");
+                    ran.retain(|run| {
+                        at(run, "startedAt").is_some_and(|at| *at <= *then)
+                            && at(run, "completedAt").is_none_or(|at| *at >= *then)
+                    });
+                    assert_eq!(ran.len(), 1, "{:#}", raw["runs"]);
+                    assert_eq!(ran[0]["id"], item["runId"]);
+
+                    let questions = item["questions"].as_array().expect("questions").iter();
+                    let words = questions.map(|q| {
+                        let id = q["id"].as_str().expect("an id").to_owned();
+                        (id, json!("Red"))
+                    });
+                    let words: serde_json::Map<_, _> = words.collect();
+                    let answer = json!({
+                        "type": "runtime-request.respond", "threadId": thread,
+                        "requestId": request, "answers": words
+                    });
+                    talk.other(answer).await.expect("taken");
+                    let how = owner.until_ended(BOT, &id).await;
+                    let answer = RequestAnswer::Reply;
+                    assert_eq!(how, Resolution::Engine(EngineAnswer { answer }));
+                    owner.until_it(BOT, BotActivity::Done).await;
+                    let raw = talk.raw_thread(&thread).await;
+                    let runs = raw["runs"].as_array().expect("runs");
+                    assert_eq!(runs.len(), turns + 1);
+                    let message = format!("async-answer:{}", request.as_str());
+                    assert_eq!(runs[turns]["userMessageId"], message);
                 }
                 "dismiss" => {
                     // One opened after the restart of T3 Code offers it; this one ends elsewhere.

@@ -799,6 +799,14 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   and then puts the question aside. Both ids are made from the request's, so either may go again.
   (`an_answer_never_waits_for_the_owners_own_instance`, `a_question_outlives_t3_code`,
   `a_death_at_either_step_of_an_answer_doubles_and_loses_nothing`)
+- **Which request T3 Code's own message answers** its id says: `async-answer:<requestId>`, and nothing after that
+  on 0.1.17. The id of the turn is not in it, nor in the request's record. The connector takes it from the
+  request's item, and without the item from the times: the one turn that ran at the request's `createdAt`. When
+  neither says, the answer is told as of no task, which then stays open. In another form the id says nothing.
+  (`a_question_outlives_t3_code`; `an_answer_in_t3_code_ends_no_turn_but_the_one_that_asked`)
+- **A question whose answer went and that T3 Code does not put aside** is put aside later, under another id each
+  time, since T3 Code refuses for ever an id it refused.
+  (`an_answered_question_is_put_aside_once_t3_code_lets_it`)
 - **What shows of that in T3 Code.** Its own app shows the question as put aside, and the answer as a message
   below it. FoldBots shows on every device that the owner answered. When someone answers in T3 Code's own app
   between the two steps, the bot gets both answers.

@@ -24,7 +24,9 @@
 //!
 //! **The answer to a question that no turn waits for goes as a message**, on the bot's own instance, and then the
 //! question is put aside: see [`Came::AsMessage`]. Both have ids made from the request's, so whichever of the two a
-//! crash comes after, the answer comes again and each is there once.
+//! crash comes after, the answer comes again and each is there once. When T3 Code refuses to put it aside, the
+//! answer went all the same and the service is done with it. The question is then put aside later: see
+//! [`Stage::Sent`].
 //!
 //! **"Stop the task" ends the turn that asked**, whatever became of the request meanwhile, and is done
 //! only once that turn is over. No other turn is ever ended for it.
@@ -42,13 +44,13 @@ use tokio::time::Instant;
 use super::answer;
 use super::ask;
 use super::ids::{self, Does};
-use super::link::{Link, Place, Trouble};
+use super::link::{Link, Place, Trouble, once};
 use super::refuse::{self, Way, Why};
 use super::say::clean;
 use super::story::Story;
 use crate::T3Error;
 use crate::client::Connection;
-use crate::ids::{RunId, RuntimeRequestId, ThreadId};
+use crate::ids::{CommandId, MessageId, RunId, RuntimeRequestId, ThreadId};
 use crate::requests::{
     AnswerError, Ask as Asks, CreatedAt, EndedRequest, GivenAnswer, PendingRequest, RequestKind,
     RequestRefusal, RequestStatus, ResponseCapability,
@@ -61,6 +63,10 @@ const UNREAD: Duration = Duration::from_secs(10);
 
 /// How many answers T3 Code may refuse before the turn is stopped.
 const TRIES: u32 = 5;
+
+/// How long after T3 Code refused to put an answered question aside it is asked again. It doubles each time, up to
+/// 64 times this.
+const ASIDE: Duration = Duration::from_secs(5);
 
 /// How many times a turn is stopped that does not end, before its owner hears of it.
 const STOPS: u32 = 3;
@@ -97,6 +103,12 @@ enum Stage {
     /// The service has the owner's answer, and hands it over.
     Answered,
     Refusing(Why),
+    /// The owner's answer went as a message, and T3 Code did not put the question aside yet. The owner is not
+    /// asked again. After so many times in vain it is due then.
+    Sent {
+        due: Instant,
+        vain: u32,
+    },
     /// T3 Code took an answer, or takes none.
     Over,
     /// The request ended with no answer, and the owner's holds words of theirs.
@@ -312,11 +324,16 @@ impl Desk {
                 case.request = (*request).clone();
                 (case.run, case.named) = (run.clone(), *named);
                 if matches!(case.stage, Stage::Open | Stage::Answered) {
-                    case.ask(at).await;
+                    case.ask(at, turns).await;
                 }
             }
             if case.stage == Stage::New {
-                case.ask(at).await;
+                case.ask(at, turns).await;
+            }
+            if let Stage::Sent { due, vain } = case.stage
+                && due <= Instant::now()
+            {
+                case.put_aside(at, vain).await?;
             }
             if let Stage::Refusing(why) = case.stage {
                 case.refuse(at, why).await?;
@@ -402,7 +419,7 @@ impl Desk {
         match case.stage {
             // What is refused is told to the bot first: only then is the answer of no more use.
             Stage::New | Stage::Refusing(_) => return Ok(Came::Again),
-            Stage::Over => return Ok(Came::Done),
+            Stage::Over | Stage::Sent { .. } => return Ok(Came::Done),
             Stage::TooLate => return Ok(Came::TooLate),
             Stage::Open | Stage::Answered => {}
         }
@@ -413,8 +430,10 @@ impl Desk {
         if sent {
             // Whoever else ended the question meanwhile, the owner's answer went.
             let way = |case: &Case| case.request.dismiss().map(Way::PutAside);
-            case.tell(at, Does::Answer, way).await?;
-            case.stage = Stage::Over;
+            case.stage = match case.tell(at, Does::Answer, way).await? {
+                Heard::Never => case.stays(at, 0),
+                Heard::Taken | Heard::Gone { .. } => Stage::Over,
+            };
             return Ok(Came::Done);
         }
         if let Some(text) = answer::as_message(&case.request, answer) {
@@ -520,6 +539,10 @@ const LATE_STOP: &str =
 const NO_STOP: &str = "you stopped its task, and T3 Code does not end the turn, which may still act. \
                        Stop it in its thread in T3 Code";
 
+/// What it says of a question that stays in T3 Code though its answer went.
+const STAYS: &str = "your answer to a question went to the bot as a message, and T3 Code does not put the question \
+                     aside, so it still waits in its thread there. FoldBots tries again";
+
 impl Past {
     /// Whether the request ended as this answer has it.
     fn came_of(&self, answer: &Answer) -> bool {
@@ -570,7 +593,7 @@ impl Case {
     }
 
     /// Asks the owner, or finds why not. Asking again the same changes nothing.
-    async fn ask(&mut self, at: &At<'_>) {
+    async fn ask(&mut self, at: &At<'_>, turns: &Story) {
         let read = self.named && *self.request.ask() != Asks::Unread;
         if !read {
             if self.since.elapsed() >= UNREAD {
@@ -603,12 +626,49 @@ impl Case {
         match taken {
             Ok(()) => self.stage = Stage::Open,
             Err(Refused::Answered) => self.stage = Stage::Answered,
+            // The answer went before this connection, and only the question is left.
+            Err(Refused::Ended) if turns.has(&self.answer_sent(at)) => {
+                let due = Instant::now();
+                self.stage = Stage::Sent { due, vain: 0 };
+            }
             Err(Refused::Ended) => self.turn_down(at, Why::Closed).await,
             // Asked again when something happens, or at the next look.
             Err(Refused::Unavailable) => {}
             Err(Refused::Full) => self.turn_down(at, Why::Full).await,
             Err(Refused::Denied(denial)) => self.turn_down(at, Why::Denied(denial)).await,
             Err(_) => self.turn_down(at, Why::Unread).await,
+        }
+    }
+
+    /// The message that the owner's answer goes as.
+    fn answer_sent(&self, at: &At<'_>) -> MessageId {
+        ids::message(&ids::answer(&self.key(at)), at.place.generation)
+    }
+
+    /// Puts the question aside whose answer went. The id is another each time: T3 Code refuses for ever the ones
+    /// it refused, and a question that is over is put aside no more.
+    async fn put_aside(&mut self, at: &At<'_>, vain: u32) -> Result<(), Trouble> {
+        if !self.may_go(at).await? {
+            let due = Instant::now() + ASIDE;
+            self.stage = Stage::Sent { due, vain };
+            return Ok(());
+        }
+        let id = ids::command(Does::Answer, &once(self.key(at).as_str()));
+        let way = self.request.dismiss().map(Way::PutAside);
+        self.stage = match self.tell_once(at, way, id).await? {
+            Some(Heard::Taken | Heard::Gone { .. }) => Stage::Over,
+            Some(Heard::Never) | None => self.stays(at, vain),
+        };
+        Ok(())
+    }
+
+    /// T3 Code did not put the question aside, after so many times in vain before.
+    fn stays(&self, at: &At<'_>, vain: u32) -> Stage {
+        let about = format!("aside {}", self.key(at).as_str());
+        at.place.tell_once(about, STAYS);
+        Stage::Sent {
+            due: Instant::now() + ASIDE * (1 << vain.min(6)),
+            vain: vain + 1,
         }
     }
 
@@ -702,38 +762,53 @@ impl Case {
         let first = ids::command(does, self.key(at).as_str());
         while self.n <= TRIES {
             let id = ids::attempt(&first, self.n);
-            let sent = match way(self) {
-                Ok(Way::Respond(answer)) => at.client.call(answer.with_command_id(id)).await,
-                Ok(Way::PutAside(dismiss)) => at.client.call(dismiss.with_command_id(id)).await,
-                Ok(Way::Stop) | Err(_) => return Ok(Heard::Never),
-            };
-            let Err(error) = sent else {
-                return Ok(Heard::Taken);
-            };
-            // The gate says nothing of the request. The thread is read anew, and that tells.
-            let trouble = Trouble::of("the answer to a request", &error);
-            if matches!(trouble, Trouble::NotLet(_) | Trouble::NoAnswer(_)) {
-                return Err(trouble);
-            }
-            match RequestRefusal::read(&error) {
-                Some(RequestRefusal::Ended(RequestStatus::Resolved)) => {
-                    return Ok(Heard::Gone { answered: true });
-                }
-                Some(
-                    RequestRefusal::Ended(_)
-                    | RequestRefusal::NotFound
-                    | RequestRefusal::NotWaiting
-                    | RequestRefusal::ThreadNotFound,
-                ) => return Ok(Heard::Gone { answered: false }),
-                Some(RequestRefusal::NeedsAnswer) => return Ok(Heard::Never),
-                Some(RequestRefusal::FeedbackNotTaken) => self.plain = true,
-                Some(RequestRefusal::RefusedBefore) => {}
-                None if matches!(error, T3Error::Rejected { .. }) => {}
-                None => return Err(trouble),
+            if let Some(heard) = self.tell_once(at, way(self), id).await? {
+                return Ok(heard);
             }
             self.n += 1;
         }
         Ok(Heard::Never)
+    }
+
+    /// The same once, under this id. `None` when T3 Code refused it, and may take it under another.
+    async fn tell_once(
+        &mut self,
+        at: &At<'_>,
+        way: Result<Way, AnswerError>,
+        id: CommandId,
+    ) -> Result<Option<Heard>, Trouble> {
+        let sent = match way {
+            Ok(Way::Respond(answer)) => at.client.call(answer.with_command_id(id)).await,
+            Ok(Way::PutAside(dismiss)) => at.client.call(dismiss.with_command_id(id)).await,
+            Ok(Way::Stop) | Err(_) => return Ok(Some(Heard::Never)),
+        };
+        let Err(error) = sent else {
+            return Ok(Some(Heard::Taken));
+        };
+        // The gate says nothing of the request. The thread is read anew, and that tells.
+        let trouble = Trouble::of("the answer to a request", &error);
+        if matches!(trouble, Trouble::NotLet(_) | Trouble::NoAnswer(_)) {
+            return Err(trouble);
+        }
+        Ok(match RequestRefusal::read(&error) {
+            Some(RequestRefusal::Ended(RequestStatus::Resolved)) => {
+                Some(Heard::Gone { answered: true })
+            }
+            Some(
+                RequestRefusal::Ended(_)
+                | RequestRefusal::NotFound
+                | RequestRefusal::NotWaiting
+                | RequestRefusal::ThreadNotFound,
+            ) => Some(Heard::Gone { answered: false }),
+            Some(RequestRefusal::NeedsAnswer) => Some(Heard::Never),
+            Some(RequestRefusal::FeedbackNotTaken) => {
+                self.plain = true;
+                None
+            }
+            Some(RequestRefusal::RefusedBefore) => None,
+            None if matches!(error, T3Error::Rejected { .. }) => None,
+            None => return Err(trouble),
+        })
     }
 }
 

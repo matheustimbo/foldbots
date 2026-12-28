@@ -1036,3 +1036,91 @@ async fn a_new_try_after_the_move_goes_where_the_bot_is() {
     with.ear.hears(&told).await;
     with.end().await;
 }
+
+/// Two turns were cut, and each has a question that no turn waits for. Gives back the first question.
+async fn two_questions() -> (With, Turn, Turn, client_contract::RequestRead) {
+    let mut with = With::new().await;
+    let first = with.write("first").await;
+    with.lab.t3.run(1, "running");
+    with.lab.raise_question("q1");
+    let question = with.owner.asked("lia").await;
+    with.restart(|t3| t3.cut("cancelled")).await;
+    with.owner.until_it("lia", BotActivity::Asking).await;
+    with.hears(&[began(&first)]).await;
+
+    let second = with.write("second").await;
+    with.lab.t3.run(2, "running");
+    with.lab.raise_second_question("q2");
+    with.owner.until_waits("lia", 2).await;
+    with.restart(|t3| t3.cut("cancelled")).await;
+    with.owner.until_it("lia", BotActivity::Asking).await;
+    with.hears(&[began(&second)]).await;
+    (with, first, second, question)
+}
+
+/// The owner answers the first question here, and in T3 Code's own app before it is put aside. T3 Code makes a
+/// message of that by itself. The second question still waits, and its turn is not over.
+#[tokio::test]
+async fn an_answer_in_t3_code_ends_no_turn_but_the_one_that_asked() {
+    let (mut with, first, second, question) = two_questions().await;
+    with.lab.t3.hold(SEND, true);
+    let red = vec![owner::requests::picks(&["Red"])];
+    with.owner.replies(&question, red).await;
+    with.lab.t3.until(|state| state.holds).await;
+    assert_eq!(with.lab.t3.done(SEND)[2]["text"], "Which color?\nRed");
+    with.lab.t3.run(3, "running");
+    with.lab.t3.run(3, "completed");
+    let blue = json!({
+        "type": "runtime-request.respond", "requestId": "q1", "answers": { "Which color?": "Blue" }
+    });
+    with.lab.t3.other("other-1", blue).expect("answered");
+    with.lab.t3.answers_held();
+    with.lab.t3.run(4, "completed");
+    with.owner.until_waits("lia", 1).await;
+    with.owner.until_it("lia", BotActivity::Asking).await;
+    // Time to tell of the wrong one.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let heard = with.ear.heard.lock().expect("a lock").clone();
+    let thread = with.lab.t3.thread();
+    let waits = with.lab.t3.state().threads[&thread].requests[1]["status"].clone();
+    with.end().await;
+    assert_eq!(waits, "pending");
+    let over = |turn: &Turn| heard.contains(&ended(turn, TurnEnd::Completed));
+    assert!(over(&first) && !over(&second), "{heard:?}");
+}
+
+/// The same for a program that starts after the answer went, also when T3 Code no longer tells who asked the first.
+#[tokio::test]
+async fn of_two_cut_turns_the_one_that_asked_goes_on_after_a_start() {
+    for long in [false, true] {
+        let (mut with, first, second, question) = two_questions().await;
+        let red = vec![owner::requests::picks(&["Red"])];
+        with.owner.replies(&question, red).await;
+        let aside = "thread.user-input.dismiss";
+        with.lab
+            .t3
+            .until(|state| state.done.iter().any(|c| c["type"] == aside))
+            .await;
+        with.lab.t3.run(3, "running");
+        with.hears(&[]).await;
+        *with.inside.engine.0.write().await = None;
+        if long {
+            let thread = with.lab.t3.thread();
+            let mut state = with.lab.t3.state();
+            let held = state.threads.get_mut(&thread).expect("it");
+            held.items.retain(|item| item["requestId"] != "q1");
+        }
+        with.ear.waits_for(&[&first, &second]);
+        with.inside
+            .engine_heard(&with.lab, Some(with.ear.clone()))
+            .await;
+        with.owner.until_it("lia", BotActivity::Working).await;
+        with.lab.t3.run(3, "completed");
+        with.owner.until_it("lia", BotActivity::Asking).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let heard = with.ear.heard.lock().expect("a lock").clone();
+        with.end().await;
+        let over = |turn: &Turn| heard.contains(&ended(turn, TurnEnd::Completed));
+        assert!(over(&first) && !over(&second), "long: {long}, {heard:?}");
+    }
+}

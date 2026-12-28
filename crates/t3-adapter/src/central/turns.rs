@@ -634,6 +634,7 @@ mod tests {
             }});
             let item: TurnStreamItem = serde_json::from_value(item).expect("an item");
             let mut watch = TurnWatch::new(ThreadId::new("t"));
+            self.story.asks(&ThreadId::new("t"), 1, &item);
             for change in watch.apply(&item).expect("of this thread") {
                 self.story.take(change);
             }
@@ -847,17 +848,27 @@ mod tests {
     async fn the_answer_to_a_question_of_a_cut_turn_goes_on_with_it() {
         let mut lab = Lab::new();
         lab.run("r", "cancelled", started());
+        let asks = json!({
+            "type": "user_input_request", "id": "i", "threadId": "t", "requestId": "q",
+            "nodeId": "n", "runId": "r",
+            "status": "waiting", "questions": []
+        });
+        lab.tell("turn-item.updated", asks);
         lab.asking.insert(RunId::new("r"));
         assert_eq!(lab.heard().await, [began()]);
         tokio::time::advance(PLANS).await;
         assert_eq!(lab.heard().await, []);
         lab.asking.clear();
         let words = json!({
-            "id": "answers", "threadId": "t", "role": "user", "text": "Red", "createdBy": "user",
+            "id": "async-answer:q", "threadId": "t", "role": "user", "text": "Red", "createdBy": "user",
             "creationSource": "server", "attachments": [], "streaming": false
         });
         lab.tell("message.updated", words);
-        lab.run("r2", "completed", json!({ "userMessageId": "answers" }));
+        lab.run(
+            "r2",
+            "completed",
+            json!({ "userMessageId": "async-answer:q" }),
+        );
         assert_eq!(lab.heard().await, [ended(TurnEnd::Completed)]);
     }
 

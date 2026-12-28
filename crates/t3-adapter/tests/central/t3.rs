@@ -267,8 +267,11 @@ impl T3 {
         self.tries_held().expect("taken");
     }
 
-    /// The same, once what this program was asked meanwhile waits behind it. It is well within the time the gate
-    /// gives T3 Code to answer: after that the gate makes the command void, and it takes no effect any more.
+    /// The same, a second later: time for what this program was asked meanwhile to come to the gate, where it waits
+    /// behind this one. The gate tells nobody what waits there, so a test that uses this does not prove that
+    /// it did wait. What it proves holds also if that came only after. That one does wait is proven in
+    /// `gate.rs`, `no_command_acts_on_what_was_so_before_another`. The second is well within the time the gate gives
+    /// T3 Code to answer: after that the gate makes the command void, and it takes no effect any more.
     pub async fn does_held_in_time(&self) {
         tokio::time::sleep(Duration::from_secs(1)).await;
         self.does_held();
@@ -968,16 +971,21 @@ impl Shared {
             self.end_turn(state, thread, None, &Value::Null);
         }
         if begins {
+            // T3 Code 0.1.17, Orchestrator.dispatchRuntimeRequestRespond.
+            let message = format!(
+                "async-answer:{}",
+                command["requestId"].as_str().expect("a request")
+            );
             let held = &state.threads[thread];
             let n = held.runs.len() + 1;
             let run = json!({
                 "id": format!("run-{n}"), "threadId": thread, "status": "running",
-                "userMessageId": format!("answers-{n}"),
+                "userMessageId": message,
                 "providerInstanceId": held.about["modelSelection"]["instanceId"]
             });
             self.tell(state, thread, "run.updated", run);
             let words = json!({
-                "id": format!("answers-{n}"), "threadId": thread, "runId": format!("run-{n}"),
+                "id": message, "threadId": thread, "runId": format!("run-{n}"),
                 "role": "user", "text": "the answers", "createdBy": "user",
                 "creationSource": "server", "attachments": [], "streaming": false
             });

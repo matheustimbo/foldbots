@@ -1503,7 +1503,7 @@ fn words(text: &str) -> String {
 }
 
 /// The thing now, and not at any other time: for a command that does no harm once more.
-fn once(of: &str) -> String {
+pub(super) fn once(of: &str) -> String {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     format!("{of} {}", now.unwrap_or_default().as_nanos())
 }

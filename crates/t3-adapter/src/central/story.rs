@@ -15,7 +15,7 @@ use super::ids;
 use super::sight::{Kind, Record, Sight, Told, Unread};
 use super::turns::{Chain, Given, Names};
 use crate::ids::{MessageId, ProviderInstanceId, RunId, RuntimeRequestId, ThreadId};
-use crate::model::{Actor, CreationSource, Message, Role};
+use crate::model::{Actor, Message, Role};
 use crate::turn::{FailureClass, Run, RunStatus, TurnChange, TurnStreamItem};
 
 /// How a message of the bot stands.
@@ -129,11 +129,12 @@ pub(super) struct Story {
     stopped: HashSet<RunId>,
     /// Those of them that were cut: the owner is to know.
     cut: HashSet<RunId>,
-    /// The messages that hold the owner's answers to a question that no turn waited for: those T3 Code wrote
-    /// itself, and those this program sends.
-    replies: HashSet<MessageId>,
-    /// The turn that asked, by the message this program sends of an answer.
-    asked_by: HashMap<MessageId, RunId>,
+    /// The requests that no turn waited for, by the message this program sends of an answer to each.
+    replies: HashMap<MessageId, RuntimeRequestId>,
+    /// When each of them was asked.
+    asked_at: HashMap<RuntimeRequestId, String>,
+    /// The turn that asked, as far as T3 Code still tells.
+    asked_by: HashMap<RuntimeRequestId, RunId>,
     /// The steps the bot gave last in each turn.
     given: HashMap<RunId, Given>,
 }
@@ -161,7 +162,8 @@ impl Story {
             asked: HashMap::new(),
             stopped: HashSet::new(),
             cut: HashSet::new(),
-            replies: HashSet::new(),
+            replies: HashMap::new(),
+            asked_at: HashMap::new(),
             asked_by: HashMap::new(),
             given: HashMap::new(),
         }
@@ -182,18 +184,42 @@ impl Story {
         }
     }
 
-    /// Takes which turn asked what, for the messages that this program sends of the answers.
+    /// Takes which turn asked what and when, for the turns that the answers begin.
     pub fn asks(&mut self, thread: &ThreadId, generation: u64, item: &TurnStreamItem) {
-        let sent = |request: &RuntimeRequestId| {
+        for (request, run) in item.asked_in() {
+            self.asked_by.insert(request.clone(), run.clone());
+        }
+        for (request, at) in item.asides() {
             let answer = ids::answer(&ids::request(thread, request));
             let id = ids::message(&answer, generation);
-            [ids::again(&id), id]
-        };
-        for (request, run) in item.asked_in() {
-            let sent = sent(request).map(|id| (id, run.clone()));
-            self.asked_by.extend(sent);
+            for id in [ids::again(&id), id] {
+                self.replies.insert(id, request.clone());
+            }
+            let at = at.as_str().to_owned();
+            self.asked_at.insert(request.clone(), at);
         }
-        self.replies.extend(item.asides().flat_map(sent));
+    }
+
+    /// The turn that asked what this message answers, if it is the answer to a question that no turn waited for.
+    /// Of a long thread T3 Code can leave out which turn asked. It is then the one that ran when it was asked:
+    /// T3 Code runs one turn at a time in a thread.
+    fn asker(&self, message: &MessageId) -> Option<RunId> {
+        let there = ids::answered_there(message);
+        let request = self.replies.get(message).or(there.as_ref())?;
+        if let Some(run) = self.asked_by.get(request) {
+            return Some(run.clone());
+        }
+        let then = self.asked_at.get(request)?.as_str();
+        let mut ran = self.all().filter(|(_, told)| {
+            let began = told.started_at.as_deref().is_some_and(|at| at <= then);
+            let went_on = told.completed_at.as_deref().is_none_or(|at| at >= then);
+            began && went_on
+        });
+        // With two of them it is not known.
+        let (run, None) = (ran.next()?.0, ran.next()) else {
+            return None;
+        };
+        run
     }
 
     /// Whether T3 Code has a turn of this message.
@@ -239,11 +265,6 @@ impl Story {
             }
             TurnChange::Message(message) => {
                 self.follow.remove(&message.id);
-                if message.created_by == Actor::User
-                    && message.creation_source == CreationSource::Server
-                {
-                    self.replies.insert(message.id.clone());
-                }
                 let began = |turn: &Turn| {
                     turn.run.message_id == message.id && turn.run.started_at.is_some()
                 };
@@ -455,30 +476,19 @@ impl Story {
     }
 
     /// The turns this program has names for, each with what T3 Code made of it: the turn of the message itself,
-    /// the one that went in its place, and those that T3 Code began to go on with it by itself.
+    /// the one that went in its place, those that T3 Code began to go on with it by itself, and those that an
+    /// answer to a question of it began. An answer whose turn is not known is of none: a task left open is better
+    /// than one said to be done.
     pub fn chains(&self, names: &Names) -> Vec<Chain> {
         let mut chains: Vec<Chain> = Vec::new();
         for turn in self.own_turns() {
             let run = &turn.run;
-            let answers = self.replies.contains(&run.message_id);
-            let asked_by = self.asked_by.get(&run.message_id).filter(|_| answers);
-            let before = run.continues.as_ref().or(run.after_limit.as_ref());
-            let before = before.or(asked_by);
-            // T3 Code does not say which question its own message answers, nor in a long thread which turn asked.
-            // That turn was cut.
-            let answers = || {
-                let cut = |chain: &&Chain| {
-                    let last = chain.runs.last().and_then(|run| self.status(run));
-                    last == Some(RunStatus::Cancelled)
-                };
-                let unnamed = answers && asked_by.is_none();
-                let asked = chains.iter().rfind(cut).filter(|_| unnamed);
-                asked.map(|chain| chain.turn.clone())
-            };
-            let of = |chain: &&Chain| before.is_some_and(|before| chain.runs.contains(before));
+            let before = run.continues.clone().or_else(|| run.after_limit.clone());
+            let before = before.or_else(|| self.asker(&run.message_id));
+            let of = |chain: &&Chain| before.as_ref().is_some_and(|run| chain.runs.contains(run));
             let work: Option<Work> = names.of(&run.message_id).cloned();
             let work = work.or_else(|| chains.iter().find(of).map(|chain| chain.turn.clone()));
-            let Some(work) = work.or_else(answers) else {
+            let Some(work) = work else {
                 continue;
             };
             match chains.iter_mut().find(|chain| chain.turn == work) {
@@ -885,6 +895,90 @@ mod tests {
 
     fn fate(story: &Story, message: &str, run: &str, streaming: bool) -> Fate {
         story.fate(&MessageId::new(message), Some(&RunId::new(run)), streaming)
+    }
+
+    /// T3 Code names the request in the id of the message it makes, and leaves out who asked in a long thread.
+    /// Two turns were cut, and each has a question.
+    #[test]
+    fn an_answer_goes_on_with_the_turn_that_asked_or_with_none() {
+        let at = |second: u32| json!(format!("2026-12-22T00:00:0{second}.000Z"));
+        let bot = client_contract::BotId("b".into());
+        let turn = |id: &str| central::engine::Turn {
+            message: client_contract::MessageId(id.into()),
+            attempt: 1,
+        };
+        let request = ids::request(&ThreadId::new("t"), &RuntimeRequestId::new("q1"));
+        let ours = ids::message(&ids::answer(&request), 1);
+        let (ours, again) = (ours.as_str().to_owned(), ids::again(&ours));
+        let (first, second, none) = (Some("one"), Some("two"), None);
+        // The message, whether T3 Code tells who asked, when the first asked, and when the second began.
+        for (message, told, asked, began, of) in [
+            ("async-answer:q1", true, 2, 4, first),
+            ("async-answer:q1", false, 2, 4, first),
+            ("async-answer:q2", true, 2, 4, second),
+            ("async-answer:q2", false, 2, 4, second),
+            (&ours, true, 2, 4, first),
+            (&ours, false, 2, 4, first),
+            (again.as_str(), false, 2, 4, first),
+            // Nobody ran by then, or more than one as far as can be told.
+            ("async-answer:q1", false, 0, 4, none),
+            ("async-answer:q1", false, 2, 1, none),
+            // A request that is not known, a form that is not, and a message of another kind.
+            ("async-answer:q9", true, 2, 4, none),
+            ("async-answer:q1:2", true, 2, 4, none),
+            ("q1", true, 2, 4, none),
+        ] {
+            let run = |id: &str, message: &str, status: &str, began: u32, ended: u32| {
+                json!({
+                    "id": id, "threadId": "t", "userMessageId": message, "status": status,
+                    "providerInstanceId": "own", "startedAt": at(began), "completedAt": at(ended)
+                })
+            };
+            let sent = |id: &str| ids::message(&turn(id).message, 1).as_str().to_owned();
+            let runs = [
+                run("r1", &sent("one"), "cancelled", 1, 3),
+                run("r2", &sent("two"), "cancelled", began, 6),
+                run("r3", message, "completed", 7, 8),
+            ];
+            let asks = |id: &str, asked: u32| {
+                json!({
+                    "id": id, "kind": "user_input", "status": "resolved", "createdAt": at(asked),
+                    "responseCapability": { "type": "message" }
+                })
+            };
+            let item = |id: &str, run: &str| {
+                json!({
+                    "type": "user_input_request", "id": format!("i-{id}"), "requestId": id, "threadId": "t",
+                    "nodeId": "n", "runId": run, "status": "completed", "questions": []
+                })
+            };
+            let items = [item("q1", "r1"), item("q2", "r2")];
+            let snapshot: TurnStreamItem = serde_json::from_value(json!({
+                "kind": "snapshot", "projection": {
+                    "thread": { "id": "t" }, "runs": runs, "messages": [],
+                    "runtimeRequests": [asks("q1", asked), asks("q2", 5)],
+                    "turnItems": if told { &items[..] } else { &[] }
+                }
+            }))
+            .expect("an item");
+            let mut story = Story::new(own());
+            story.asks(&ThreadId::new("t"), 1, &snapshot);
+            let mut watch = TurnWatch::new(ThreadId::new("t"));
+            for change in watch.apply(&snapshot).expect("of this thread") {
+                story.take(change);
+            }
+            story.read();
+            let mut names = Names::default();
+            names.add(&turn("one"), &bot, 1);
+            names.add(&turn("two"), &bot, 1);
+            let chains = story.chains(&names);
+            let mut with = chains
+                .iter()
+                .filter(|chain| chain.runs.contains(&RunId::new("r3")));
+            let got = with.next().map(|chain| chain.turn.message.0.as_str());
+            assert_eq!(got, of, "{message}, {told}, {asked}, {began}");
+            assert_eq!(chains.len(), 2);
+        }
     }
 
     #[test]
