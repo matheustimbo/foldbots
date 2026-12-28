@@ -18,7 +18,7 @@
 //!   there then has the owner's power, so nothing of it is answered, no mode is set and nothing goes on
 //!   ([`list::is_a_bots`]). It still stops.
 //! - **What is looked at is still so when the command gets there**, as far as the gate's callers go: one that
-//!   looks at a thread first waits until T3 Code is done with the one before it there ([`Behind::turn_in`]).
+//!   looks at a thread first waits until T3 Code answered the one before it there, or for [`TURN_MAX`] ([`Behind::turn_in`]).
 //!   Whoever is at T3 Code itself, as the owner is, takes no turn here. Between the look and the command they
 //!   can still change the thread.
 //! - **Each connection has its own to T3 Code**, made with the node's session as it comes and gone with
@@ -31,6 +31,7 @@ mod list;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -39,7 +40,7 @@ use private_socket::{Entry, SocketError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
@@ -80,6 +81,10 @@ const TOLD_MAX: usize = 256 << 20;
 
 /// How long a caller may take to open its WebSocket, and T3 Code to take the connection behind it.
 const OPENS_WITHIN: Duration = Duration::from_secs(10);
+
+/// How long the commands behind one in its thread wait for T3 Code's answer to it. One that takes longer is
+/// taken for lost. The connector waits as long, and then sends the command again.
+const TURN_MAX: Duration = Duration::from_secs(10);
 
 /// How long one kind of refusal is not said again.
 const SAID_ONCE_IN: Duration = Duration::from_secs(60);
@@ -429,17 +434,26 @@ impl Call {
                     None => None,
                 };
                 self.holds(first).await?;
-                let client = self.client.clone();
-                let command = async move {
-                    let transport = &client.connection.transport;
-                    let answer = transport.unary(tag, payload, Slot::untracked()).await;
-                    drop(turn);
-                    answer.map_err(Not::Done)
-                };
+                let transport = self.client.connection.transport.clone();
+                let (mut tell, told) = oneshot::channel();
                 // By itself, so that it goes on to T3 Code's answer when the caller leaves. T3 Code may do
                 // what it was asked all the same, and the next to look must see it done.
-                let command = tokio::spawn(command).await;
-                command.unwrap_or(Err(Not::Done(CallError::Disconnected)))
+                tokio::spawn(async move {
+                    let mut asked = pin!(transport.unary(tag, payload, Slot::untracked()));
+                    let answer = match timeout(TURN_MAX, &mut asked).await {
+                        Ok(answer) => answer,
+                        Err(_) => {
+                            drop(turn);
+                            tokio::select! {
+                                answer = &mut asked => answer,
+                                () = tell.closed() => return,
+                            }
+                        }
+                    };
+                    let _ = tell.send(answer);
+                });
+                let answer = told.await.unwrap_or(Err(CallError::Disconnected));
+                answer.map_err(Not::Done)
             }
             Passed::Follow { .. } => unreachable!("a stream is followed"),
         }

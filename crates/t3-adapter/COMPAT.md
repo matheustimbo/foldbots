@@ -806,7 +806,8 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   command, an answer of kind `message` still lands behind that turn and runs there, and a message or
   `queue.resume` lets go what the owner's own instance had waiting. That moment is one read of T3 Code's long,
   and whoever has the central service can try as often as they like. The same holds for a command that T3 Code
-  still does after the node service, or its connection, was gone.
+  still does after the node service, or its connection, was gone, or more than 10 seconds after it was sent: an
+  answer that takes longer is taken for lost, so that a bot does not stand still for ever.
 - **What the gate cannot keep from it.** The mode and the words left in the thread while it was on the
   bot's own go along: the owner's instance starts in the thread's mode, `full-access` too, with the whole
   conversation before the owner's message, as a "context handoff".
