@@ -504,6 +504,12 @@ hold back nothing there but what is listed below. The confinement the bot runs i
   `cancelled` and does not go on. The connector tells them as completed, held and cut, one end each, and has the
   last go on with a message of its own. (`a_crash_of_t3_code_in_a_turn_leaves_each_task_one_end`,
   `a_crash_with_a_permission_open_takes_a_new_try`)
+- With the service that keeps tasks (`contract/joined.rs`): of a kill of the node service, of the central service and
+  of T3 Code in one turn, only the last cuts it, and T3 Code goes on with it in one new run, beside which the service
+  sends no try (`a_task_outlives_a_kill_of_each_program`). After the usage limit one run follows, T3 Code's or the
+  service's (`a_task_at_the_usage_limit_goes_on_once`). A bot that moves leaves its thread, and the new one has one
+  run for the turn that was at work and one for the message that waited behind it
+  (`a_bot_that_moves_takes_its_task_and_what_waits_along`).
 
 ## The broker's engine
 
