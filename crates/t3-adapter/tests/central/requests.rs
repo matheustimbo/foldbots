@@ -816,6 +816,8 @@ async fn only_a_request_that_does_not_read_is_given_up() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn each_answer_reaches_t3_code() {
     let mut cases = tokio::task::JoinSet::new();
+    // Each has a T3 Code and both services of its own. All at once they time out on a busy computer.
+    let room = Arc::new(tokio::sync::Semaphore::new(4));
     let decided = |decision: &str| json!({ "type": RESPOND, "decision": decision });
     let answered = |answers: Value| json!({ "type": RESPOND, "answers": answers });
     let noted = over(decided("decline"), json!({ "feedback": "not that one" }));
@@ -859,7 +861,11 @@ async fn each_answer_reaches_t3_code() {
         ("aside", "dismiss", Some(json!({ "type": DISMISS })), false),
         ("aside", "stop", Some(json!({ "type": DISMISS })), true),
     ] {
-        cases.spawn(one_answer(kind, reply, told, stops));
+        let room = room.clone();
+        cases.spawn(async move {
+            let _place = room.acquire().await.expect("open");
+            one_answer(kind, reply, told, stops).await;
+        });
     }
     while let Some(case) = cases.join_next().await {
         case.expect("passed");
