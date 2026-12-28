@@ -238,8 +238,8 @@ async fn at_the_limit(bin: &Binary, by_itself: bool) {
 }
 
 /// What waits behind the usage limit goes on with nothing but the owner's next message, which T3 Code answers first.
-/// `queue.resume` is refused until then, so neither that nor a pause at the limit may keep the message back. The T3 Code
-/// of `tests/central/t3.rs` refuses it the same.
+/// `queue.resume` is refused until then, so neither that nor a pause at the limit may keep the message back. What waits
+/// is marked as held only from the pause on. The T3 Code of `tests/central` does all of it the same.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn what_waits_behind_the_usage_limit_is_answered_once() {
@@ -268,20 +268,24 @@ async fn what_waits_behind_the_usage_limit_is_answered_once() {
         talk.until_run(&thread, 2, "queued").await;
         talk.cue("meets");
         talk.until_run(&thread, 1, "failed").await;
+        // T3 Code does not say that it holds it, and the bot is not shown as at work.
+        owner.until_it(BOT, BotActivity::Error).await;
+        let go_on = json!({ "type": "queue.resume", "threadId": thread });
+        let refused = talk.other(go_on).await.map_err(why);
+        let refused = refused.expect_err("it is behind the limit");
+        let words = "Continue the limited thread before resuming its queue.";
+        assert!(refused.contains(words), "{refused}");
+        assert_ne!(talk.runs(&thread).await[2]["queueHeld"], true);
+
+        // A stop marks it as held, and it is refused the same.
+        assert_eq!(owner.client.ask(pause(BOT)).await, ACCEPTED);
+        owner.until_it(BOT, BotActivity::Paused).await;
         soon(async {
             while talk.runs(&thread).await[2]["queueHeld"] != true {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
         .await;
-        let go_on = json!({ "type": "queue.resume", "threadId": thread });
-        let refused = talk.other(go_on).await.map_err(why);
-        let refused = refused.expect_err("it is behind the limit");
-        let words = "Continue the limited thread before resuming its queue.";
-        assert!(refused.contains(words), "{refused}");
-
-        assert_eq!(owner.client.ask(pause(BOT)).await, ACCEPTED);
-        owner.until_it(BOT, BotActivity::Paused).await;
         assert_eq!(owner.client.ask(resume(BOT)).await, ACCEPTED);
         let answer = [says("n", "Here."), ends(None)];
         talk.play(&mut owner, "next", &answer).await;

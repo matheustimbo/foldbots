@@ -74,7 +74,9 @@ async fn a_question_answered_with_no_steps_is_no_task() {
     clean(server.stop().await);
 }
 
-/// The bot meets the usage limit in its `n`th turn, and T3 Code holds what waits behind that.
+/// The bot meets the usage limit in its `n`th turn. T3 Code lets go on nothing of what waits behind that, and does not
+/// mark it as held: a stop does, or a start of T3 Code. The contract suite pins it in
+/// `what_waits_behind_the_usage_limit_is_answered_once`.
 fn meets_the_limit(t3: &T3, n: usize) {
     let thread = t3.thread();
     t3.tell(
@@ -86,11 +88,18 @@ fn meets_the_limit(t3: &T3, n: usize) {
         }),
     );
     t3.run(n, "failed");
+}
+
+/// T3 Code starts again, and marks what waits as held. The connector looks at all of it anew.
+async fn starts_again(t3: &mut T3) {
+    t3.stop().await;
+    let thread = t3.thread();
     let runs = t3.state().threads[&thread].runs.clone();
     for mut run in runs.into_iter().filter(|run| run["status"] == "queued") {
         run["queueHeld"] = json!(true);
         t3.tell("run.updated", run);
     }
+    t3.again().await;
 }
 
 fn is_held(t3: &T3, n: usize) -> bool {
@@ -123,21 +132,38 @@ fn left_steps() -> TaskState {
 }
 
 /// T3 Code lets nothing go on that waits behind the limit until something else begins. What the owner writes next is
-/// that, so it goes there, and what waited is answered behind it.
+/// that, so it goes there, and what waited is answered behind it. It is still their word on the step that was left,
+/// also when the service heard the end of the other answer long before.
 #[tokio::test]
 async fn what_the_owner_writes_at_the_limit_arrives_and_what_waited_is_answered_once() {
+    let each = [(false, false), (false, true), (true, false), (true, true)];
+    let each = each.map(|(held, apart)| what_waited_is_answered_once(held, apart));
+    futures_util::future::join_all(each).await;
+}
+
+/// `held`: T3 Code started again at the limit, and marked what waits. `apart`: the service hears that the first of the
+/// two answers is over before the second one begins.
+async fn what_waited_is_answered_once(held: bool, apart: bool) {
     let mut lab = Lab::new().await;
     let (server, mut owner) = waits_behind_the_limit(&lab).await;
-    // T3 Code starts again, and the connector looks at all of it anew.
-    lab.t3.stop().await;
-    lab.t3.again().await;
+    assert!(!is_held(&lab.t3, 3));
+    if held {
+        starts_again(&mut lab.t3).await;
+        assert!(is_held(&lab.t3, 3));
+    }
     owner.write("lia", "four").await;
     let asked = lab.t3.until_asked(4).await;
     assert_eq!(asked, ["go", "two", "three", "four"]);
     assert!(!is_held(&lab.t3, 3));
     lab.t3.run(4, "running");
     lab.t3.say(4, "m4", "to four", false);
+    if apart {
+        owner.until_stands("lia", TaskState::Running).await;
+    }
     lab.t3.run(4, "completed");
+    if apart {
+        owner.until_stands("lia", left_steps()).await;
+    }
     lab.t3.run(3, "running");
     gives(&lab.t3, 3, 2);
     lab.t3.say(3, "m3", "to three", false);
@@ -150,13 +176,22 @@ async fn what_the_owner_writes_at_the_limit_arrives_and_what_waited_is_answered_
     clean(server.stop().await);
 }
 
-/// The same when T3 Code goes on by itself after the limit, which lets go on nothing of what waits.
+/// The same when T3 Code goes on by itself after the limit, which takes the mark from nothing that waits. So what a
+/// start of T3 Code marked is let go once, and for what has no mark nothing is asked.
 #[tokio::test]
 async fn what_waits_behind_the_limit_goes_on_once_t3_code_went_on() {
-    let lab = Lab::new().await;
-    let (server, owner) = waits_behind_the_limit(&lab).await;
+    tokio::join!(goes_on_by_itself(true), goes_on_by_itself(false));
+}
+
+async fn goes_on_by_itself(held: bool) {
+    let mut lab = Lab::new().await;
+    let (server, mut owner) = waits_behind_the_limit(&lab).await;
+    if held {
+        starts_again(&mut lab.t3).await;
+        owner.until_it("lia", BotActivity::Error).await;
+    }
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(is_held(&lab.t3, 3));
+    assert_eq!(is_held(&lab.t3, 3), held);
     assert_eq!(lab.t3.refused("queue.resume"), 0);
     let own = instance("lia");
     let next = json!({ "providerInstanceId": own, "usageLimitContinuationOfRunId": "run-2" });
@@ -167,9 +202,37 @@ async fn what_waits_behind_the_limit_goes_on_once_t3_code_went_on() {
         }
     })
     .await;
-    assert_eq!(lab.t3.done("queue.resume").len(), 1);
-    drop(owner);
+    lab.t3.run(4, "completed");
+    lab.t3.run(3, "running");
+    gives(&lab.t3, 3, 2);
+    lab.t3.run(3, "completed");
+    let task = owner.until_stands("lia", TaskState::Finished).await;
+    assert_eq!(task.outcome, Some(TaskOutcome::Done));
+    assert_eq!(lab.t3.done("queue.resume").len(), usize::from(held));
     clean(server.stop().await);
+}
+
+/// T3 Code refuses to let go on what waits behind the limit. That is its answer also in other words than those of
+/// today, or what the owner writes next would wait behind a question that it never takes.
+#[tokio::test]
+async fn a_refusal_at_the_limit_is_an_answer_in_any_words() {
+    let mut with = With::pipa().await;
+    with.owner.write("lia", "one").await;
+    with.t3().until_asked(1).await;
+    with.t3().run(1, "running");
+    with.owner.until_it("lia", BotActivity::Working).await;
+    with.owner.write("lia", "two").await;
+    with.t3().until_asked(2).await;
+    meets_the_limit(with.t3(), 1);
+    with.owner.until_it("lia", BotActivity::Error).await;
+    let words = vec!["Not behind a limit.".to_owned(); 100];
+    let refuse = ("queue.resume".to_owned(), words);
+    with.t3().state().refuse.extend([refuse]);
+    is_resumed(&mut with).await;
+    let asked = with.t3().until_asked(3).await;
+    assert_eq!(asked, ["one", "two", "three"]);
+    assert_eq!(with.t3().refused("queue.resume"), 1);
+    with.end().await;
 }
 
 /// A bot met the usage limit in its task's turn, and "two" waits behind that.
@@ -192,6 +255,7 @@ async fn at_the_limit() -> With {
 async fn is_resumed(with: &mut With) {
     with.asks(pause("lia")).await;
     with.until_still().await;
+    assert!(is_held(with.t3(), 2), "a stop marks what waits");
     with.asks(resume("lia")).await;
     with.owner.write("lia", "three").await;
 }

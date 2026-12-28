@@ -24,9 +24,13 @@ impl Owner {
         }
     }
 
-    /// The tasks of the bot that did not end, and those that did.
+    /// The tasks of the bot that did not end, and those that did. One that ends between the two looks is of those that
+    /// did.
     pub async fn all_tasks(&mut self, bot: &str) -> (Vec<Task>, Vec<Task>) {
-        (self.tasks(bot, false).await, self.tasks(bot, true).await)
+        let mut open = self.tasks(bot, false).await;
+        let ended = self.tasks(bot, true).await;
+        open.retain(|task| ended.iter().all(|over| over.task_id != task.task_id));
+        (open, ended)
     }
 
     /// The one task the bot ever had, once it is as `like` says.

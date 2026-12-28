@@ -897,6 +897,22 @@ mod tests {
         assert_eq!(lab.heard().await, [ended(TurnEnd::Held)]);
     }
 
+    /// At the limit T3 Code does not mark it. It then goes on by itself behind the next turn, so nothing is told.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_that_waits_behind_the_usage_limit_with_no_mark_is_open() {
+        let mut lab = Lab::new();
+        let other =
+            |id: &str, at: &str| json!({ "userMessageId": id, "startedAt": at, "completedAt": at });
+        lab.run("r", "queued", json!({}));
+        lab.fails("limited", "usage_limit");
+        lab.run("limited", "failed", other("before", "1"));
+        assert_eq!(lab.heard().await, []);
+        lab.run("next", "completed", other("after", "2"));
+        assert_eq!(lab.heard().await, []);
+        lab.run("r", "running", started());
+        assert_eq!(lab.heard().await, [began()]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn what_the_owner_stopped_is_stopped_however_t3_code_has_it() {
         for by_name in [true, false] {
