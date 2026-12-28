@@ -1944,9 +1944,7 @@ impl<E: Engine + Provision> Node<E> {
     fn say_how(&mut self, bot: &str, up: bool) {
         let running = self.running.iter().find(|r| up && r.id.as_str() == bot);
         let line = match (running, self.refused.last()) {
-            (Some(running), _) => {
-                format!("bot {bot}: serving at {}", running.exit.socket().display())
-            }
+            (Some(running), _) => running.how(),
             (None, Some(no)) => format!("bot {}: refused: {}", no.bot, no.reason),
             (None, None) => return,
         };

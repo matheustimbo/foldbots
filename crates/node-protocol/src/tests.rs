@@ -85,6 +85,8 @@ fn a_field_no_question_of_its_kind_has_makes_it_none() {
         r#"{"ask":"folders","paht":"a"}"#,
         r#"{"ask":"stop","bot":"bia","generation":2,"now":true}"#,
         r#"{"ask":"make","bot":"bia","generation":2,"folder":{"kind":"use","path":"a"},"publishes":"asksToSend","model":"x"}"#,
+        // Only the owner's own file takes the wall away.
+        r#"{"ask":"make","bot":"bia","generation":2,"folder":{"kind":"use","path":"a"},"publishes":"asksToSend","wall":"none"}"#,
         r#"{"ask":"make","bot":"bia","generation":2,"folder":{"kind":"use","path":"a","x":1},"publishes":"asksToSend"}"#,
         r#"["list"]"#,
     ] {

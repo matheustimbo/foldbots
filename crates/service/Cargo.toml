@@ -43,6 +43,12 @@ name = "e2e"
 path = "tests/e2e/main.rs"
 harness = false
 
+# Its binary is also the launcher that the node starts, so it has a `main` of its own.
+[[test]]
+name = "no_wall"
+path = "tests/no_wall.rs"
+harness = false
+
 [dev-dependencies]
 tempfile = "3.27.0"
 # The jail's probe lab, reused as the launcher's suite reuses it: its pseudo-terminal, its
