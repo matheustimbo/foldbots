@@ -134,6 +134,13 @@ pub struct RunStands {
     /// The message it was made of.
     #[serde(default, rename = "userMessageId")]
     pub message_id: Option<MessageId>,
+    /// When it was asked for, when its provider began and when it ended, as [`Run::started_at`] says of a time.
+    #[serde(default, rename = "requestedAt")]
+    pub requested_at: Option<String>,
+    #[serde(default, rename = "startedAt")]
+    pub started_at: Option<String>,
+    #[serde(default, rename = "completedAt")]
+    pub completed_at: Option<String>,
 }
 
 /// A process of the provider that waits for the next message of a thread.

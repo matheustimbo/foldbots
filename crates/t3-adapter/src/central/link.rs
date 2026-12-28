@@ -243,8 +243,8 @@ pub(super) struct Place {
     /// A turn was stopped for its mode, and what comes of its message is not settled. What the owner writes
     /// meanwhile goes after it.
     pub unsettled: watch::Sender<bool>,
-    /// The bot's last turn met the usage limit, and T3 Code lets go on nothing that waits behind it.
-    pub limited: AtomicBool,
+    /// The bot's last turn, when that met the usage limit: T3 Code lets go on nothing that waits behind it.
+    limited: StdMutex<Option<RunId>>,
     /// What the owner wrote waits for something.
     pub halted: AtomicBool,
     /// The bot goes on in another place, or was removed.
@@ -301,7 +301,7 @@ impl Place {
             nudge: Notify::new(),
             view: watch::Sender::new(View::NotYet),
             unsettled: watch::Sender::new(false),
-            limited: AtomicBool::new(false),
+            limited: StdMutex::default(),
             halted: AtomicBool::new(false),
             over: AtomicBool::new(false),
             delivering: Said::default(),
@@ -344,6 +344,16 @@ impl Place {
             Some(channel) => format!("{} · {channel}", self.name()),
             None => self.name(),
         }
+    }
+
+    /// This turn, its last, met the usage limit, or its last did not.
+    pub fn is_limited(&self, by: Option<RunId>) {
+        *self.limited.lock().unwrap_or_else(PoisonError::into_inner) = by;
+    }
+
+    fn limited(&self) -> Option<RunId> {
+        let limited = self.limited.lock();
+        limited.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Something works here, so the provider has a session open.
@@ -762,7 +772,7 @@ impl Link {
         let what = "to let its thread go on";
         match self.dispatch(&client, place, id, command, what).await {
             Err(Trouble::AtTheLimit) => Ok(()),
-            Err(Trouble::Refused(_)) if place.limited.load(Ordering::SeqCst) => Ok(()),
+            Err(Trouble::Refused(_)) if place.limited().is_some() => Ok(()),
             asked => asked,
         }
     }
@@ -803,7 +813,8 @@ impl Link {
     /// that the provider keeps open for it. A bot is confined in one session at a time, so what goes to it in
     /// another channel begins only after this. The thread goes on in another session with the next message.
     ///
-    /// What T3 Code holds there stays held, and is no work. It is while a turn that was stopped for its mode is
+    /// What T3 Code holds there stays held, and is no work, and so is what waits behind the usage limit. It is while a
+    /// turn that was stopped for its mode is
     /// not settled: what comes of its message begins by itself, and would cross with the other channel's.
     pub async fn let_go(&self, place: &Place) -> Result<(), Trouble> {
         if *place.unsettled.borrow() {
@@ -816,13 +827,18 @@ impl Link {
         let client = self.client().await?;
         self.find(&client, place).await?;
         if let Some(now) = self.work(&client, &place.thread()).await? {
-            let works = |run: &RunStands| !run.status.ended() && !is_held(run);
+            // After a start of this program only the thread says that a turn is not settled, or that one met the
+            // usage limit. And a turn that ran above a moment ago can have been stopped since.
+            seen(place).await?;
+            let limited = place.limited();
+            let works = |run: &RunStands| {
+                let limited = limited.as_ref();
+                let rests = limited.is_some_and(|by| waits_behind(run, by, &now.runs));
+                !run.status.ended() && !is_held(run) && !rests
+            };
             if now.runs.iter().any(works) {
                 return Err(Trouble::AtWork);
             }
-            // After a start of this program only the thread says that a turn is not settled. And a turn that ran
-            // above a moment ago can have been stopped since.
-            seen(place).await?;
             if *place.unsettled.borrow() {
                 return Err(Trouble::AtWork);
             }
@@ -1536,6 +1552,20 @@ pub(super) fn once(of: &str) -> String {
 /// Whether T3 Code holds the turn, which then begins only when someone says so.
 fn is_held(run: &RunStands) -> bool {
     run.held && run.status == RunStatus::Queued
+}
+
+/// Whether the turn waits behind this one, which met the usage limit. T3 Code marks it as held only after a stop or a
+/// restart, and begins it only after another turn. One that was asked for since may be that other, and where T3 Code
+/// does not say when, it is taken for it: a bot is confined in one session at a time.
+fn waits_behind(run: &RunStands, limited: &RunId, runs: &[RunStands]) -> bool {
+    let limited = runs.iter().find(|run| run.id == *limited);
+    let Some(over) = limited.and_then(|run| run.completed_at.as_ref()) else {
+        return false;
+    };
+    let went_on = |run: &RunStands| run.started_at.as_ref().is_some_and(|at| at > over);
+    run.status == RunStatus::Queued
+        && run.requested_at.as_ref().is_some_and(|at| at < over)
+        && !runs.iter().any(went_on)
 }
 
 /// Whether T3 Code took the command, or refused it.

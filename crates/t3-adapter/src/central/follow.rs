@@ -286,7 +286,7 @@ async fn read(
         }
         // What was open in one that was deleted ends here.
         teller.tell(&Story::over(own())).await;
-        place.limited.store(false, Ordering::SeqCst);
+        place.is_limited(None);
         place.unsettled.send_replace(false);
         place.view.send_replace(View::Clear);
         said_registered(place, registered);
@@ -479,8 +479,8 @@ impl<'a> Thread<'a> {
             self.way()
         };
         let unsettled = !matches!(way, Way::Settled);
-        let limited = self.story.at_the_limit().is_some();
-        self.place.limited.store(limited, Ordering::SeqCst);
+        let limited = self.story.at_the_limit().map(|run| run.id.clone());
+        self.place.is_limited(limited);
         self.place.unsettled.send_replace(unsettled);
         let view = if blind { View::Blind } else { View::Clear };
         self.place.view.send_replace(view);

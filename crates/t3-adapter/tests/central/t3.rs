@@ -534,8 +534,8 @@ impl Shared {
         self.news.send(News { at, thread, item }).ok();
     }
 
-    /// Keeps the record and tells of it. When a request was raised, when a turn's provider began and
-    /// when the turn ended is written on it, and the thread moves to the selection of one that waits
+    /// Keeps the record and tells of it. When a request was raised, when a turn was asked for, when its provider
+    /// began and when it ended is written on it, and the thread moves to the selection of one that waits
     /// no longer.
     fn tell(&self, state: &mut State, thread: &str, kind: &str, mut record: Value) {
         let now = state.now();
@@ -551,10 +551,13 @@ impl Shared {
         let mut opens = false;
         if kind == "run.updated" {
             let known = records.iter().find(|r| r["id"] == record["id"]);
-            for field in ["startedAt", "completedAt"] {
+            for field in ["requestedAt", "startedAt", "completedAt"] {
                 if record[field].is_null() {
                     record[field] = known.map_or(Value::Null, |known| known[field].clone());
                 }
+            }
+            if record["requestedAt"].is_null() {
+                record["requestedAt"] = now.clone();
             }
             if at_the_provider(&record) && record["startedAt"].is_null() {
                 record["startedAt"] = now.clone();

@@ -226,6 +226,50 @@ async fn a_bot_in_two_channels_is_at_work_in_one_at_a_time() {
     .await;
 }
 
+/// What waits behind the usage limit in one channel is no work: the bot answers in the other. T3 Code marks it as
+/// held only after a stop, and begins none of it when the session there ends. The owner's next message there lets it
+/// go on.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_bot_at_the_usage_limit_in_one_channel_answers_in_another() {
+    each_binary(|bin| async move {
+        let (talk, server, mut owner, pipa) = Talk::two_bots(&bin).await;
+        let own = owner.channel(&pipa.id).await;
+        let festa = makes_channel(&mut owner, "Festa", &[&pipa.id, BOT]).await;
+        let (at_home, at_festa) = (thread_in(&own, &pipa.id), thread_in(&festa, &pipa.id));
+        let says_only = |text: &str| [says("n", text), ends(None)];
+        let limited = [
+            says("w", "Working."),
+            on_cue("meets"),
+            super::super::turn::steps::limit_for(3600),
+            ends(Some("limit")),
+        ];
+        plays_in(&mut owner, &own, &pipa, "limited", &limited).await;
+        until_said(&mut owner, &own, "Working.").await;
+        plays_in(&mut owner, &own, &pipa, "waits", &says_only("It waited.")).await;
+        talk.until_run(&at_home, 1, "queued").await;
+        write(&pipa.state.join("meets"), "", 0o600);
+        talk.until_run(&at_home, 0, "failed").await;
+
+        plays_in(&mut owner, &festa, &pipa, "cake", &says_only("Cake.")).await;
+        until_said(&mut owner, &festa, "Cake.").await;
+        talk.until_run(&at_festa, 0, "completed").await;
+        // T3 Code would begin it soon after it saw the session end.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let runs = talk.runs(&at_home).await;
+        assert_eq!(runs.len(), 2, "{runs:#?}");
+        assert_eq!(runs[1]["status"], "queued", "{runs:#?}");
+        assert_ne!(runs[1]["queueHeld"], true, "{runs:#?}");
+
+        plays_in(&mut owner, &own, &pipa, "next", &says_only("Next.")).await;
+        until_said(&mut owner, &own, "It waited.").await;
+        let (_, said) = talk.told(&at_home).await;
+        assert_eq!(said, ["Working.", "Next.", "It waited."]);
+        talk.finish(server).await;
+    })
+    .await;
+}
+
 /// It stops there in its turn, what waited for it is taken back, and it goes on in its own conversation. What
 /// is said meanwhile never reaches it, also when it comes again.
 #[tokio::test(flavor = "multi_thread")]
