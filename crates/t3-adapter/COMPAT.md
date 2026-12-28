@@ -788,6 +788,14 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   nothing go on. Each session in `providerSessions` has its `providerInstanceId`, and a request that is
   `live` names its session. A stop, an interrupt and a turn taken back pass.
   (`on_the_owners_own_instance_the_gate_only_stops`)
+- **What a message lets go.** A user's `message.dispatch` lets all go on that the thread holds, each turn on
+  the instance it was queued with. So the gate lets none pass while a turn there runs or waits for an
+  instance that is no bot's. The connector takes such a turn back, and the message goes after.
+  (`a_message_lets_nothing_go_that_waits_for_the_owners_own_instance`)
+- **What an answer runs on.** The answer to a request of kind `message` begins a turn that names no instance.
+  Behind another turn it gets the instance of the end of the queue, and runs on whatever the thread is on by
+  then. So the gate lets it pass only while nothing runs or waits there, and a plain "no", which begins
+  nothing, always on a bot's thread. (`an_answer_never_waits_for_the_owners_own_instance`)
 - **What the gate cannot keep from it.** The mode and the words left in the thread while it was on the
   bot's own go along: the owner's instance starts in the thread's mode, `full-access` too, with the whole
   conversation before the owner's message, as a "context handoff".

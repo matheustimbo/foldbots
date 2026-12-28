@@ -61,6 +61,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
+use std::time::Instant;
 
 use broker::{
     BotId, Engine, EngineError, EngineVersion, Launch, Message, ProviderStart, Provision, Role,
@@ -131,6 +133,8 @@ pub fn shown_as(name: &str) -> String {
 pub struct T3Engine {
     /// The connection every call shares. T3 Code closes it when it stops, and the next call makes another.
     client: tokio::sync::Mutex<T3Client>,
+    /// When the last try to make another came to nothing.
+    failed: std::sync::Mutex<Option<Instant>>,
     /// Where that one goes, and with what. `None` for an engine that was given its connection alone.
     again: Option<(Endpoint, SessionToken)>,
     runs_as: HashMap<BotId, ModelSelection>,
@@ -147,6 +151,7 @@ impl T3Engine {
     pub fn new(client: T3Client, runs_as: HashMap<BotId, ModelSelection>) -> Self {
         Self {
             client: client.into(),
+            failed: std::sync::Mutex::default(),
             again: None,
             runs_as,
             bots: Bots::default(),
@@ -168,11 +173,21 @@ impl T3Engine {
     }
 
     async fn client(&self) -> Result<T3Client, EngineError> {
+        let came = Instant::now();
         let mut client = self.client.lock().await;
         if let Some((endpoint, session)) = self.again.as_ref().filter(|_| !client.is_open()) {
-            *client = T3Client::connect(endpoint, session)
-                .await
-                .map_err(|_| EngineError)?;
+            let failed = || self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+            // All who waited for one try have what came of it. Each with its own would wait in line.
+            if failed().is_some_and(|failed| failed >= came) {
+                return Err(EngineError);
+            }
+            match T3Client::connect(endpoint, session).await {
+                Ok(made) => *client = made,
+                Err(_) => {
+                    *failed() = Some(Instant::now());
+                    return Err(EngineError);
+                }
+            }
         }
         Ok(client.clone())
     }

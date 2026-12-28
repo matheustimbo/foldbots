@@ -218,6 +218,34 @@ async fn only_a_thread_that_is_over_goes_to_the_archive() {
     assert_eq!(lab.t3.done(archive).len(), 1);
 }
 
+/// A message lets all go that its thread holds. With a turn for another instance there it does not pass, and what
+/// the owner wrote is not lost: the connector takes that turn back, and the message goes then.
+#[tokio::test]
+async fn a_message_goes_once_nothing_waits_for_another_instance() {
+    let lab = Lab::new().await;
+    lab.t3.state().projects = vec![
+        json!({ "id": "of-lia", "title": "y", "workspaceRoot": lab.at("lia-project"), "deletedAt": null }),
+    ];
+    let mut raw = Raw::open(&lab).await;
+    let made = raw.commands("thread.create", thread("of-lia", "lia")).await;
+    made.expect("a thread");
+    let send = "message.dispatch";
+    raw.commands(send, message("oi")).await.expect("a message");
+    let mut theirs = lab.t3.state().threads["foldbots-t"].runs[0].clone();
+    theirs["status"] = json!("queued");
+    theirs["queueHeld"] = json!(true);
+    theirs["providerInstanceId"] = json!("claudeAgent");
+    lab.t3.tell("run.updated", theirs.clone());
+    let mut again = message("hi");
+    again["messageId"] = json!("foldbots-m2");
+    assert_eq!(raw.commands(send, again.clone()).await, refused());
+    assert_eq!(lab.t3.done(send).len(), 1);
+    theirs["status"] = json!("cancelled");
+    lab.t3.tell("run.updated", theirs);
+    raw.commands(send, again).await.expect("a message");
+    assert_eq!(lab.t3.done(send).len(), 2);
+}
+
 /// Of what T3 Code has, the gate tells the bots' own: no provider, no title and no project of the owner's.
 #[tokio::test]
 async fn nothing_of_the_owners_own_is_told() {
@@ -285,7 +313,14 @@ async fn the_node_connects_again_after_t3_code_was_gone() {
         }
     })
     .await;
+    // Those who wait at once share one try, and none waits in line for its own.
+    lab.t3.state().no_session = true;
     lab.t3.again().await;
+    let before = lab.t3.state().knocks;
+    let all = futures_util::future::join_all((0..50).map(|_| registered(&lab))).await;
+    assert!(all.iter().all(Result::is_err));
+    assert_eq!(lab.t3.state().knocks - before, 1);
+    lab.t3.state().no_session = false;
     assert_eq!(registered(&lab).await.expect("read again").len(), 2);
 }
 

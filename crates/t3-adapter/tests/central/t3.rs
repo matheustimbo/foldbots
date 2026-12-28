@@ -43,6 +43,8 @@ struct News {
 pub struct State {
     /// The session of whoever connects is not taken.
     pub no_session: bool,
+    /// How many times someone asked to connect.
+    pub knocks: usize,
     pub instances: serde_json::Map<String, Value>,
     pub projects: Vec<Value>,
     pub threads: BTreeMap<String, Thread>,
@@ -461,7 +463,7 @@ impl Shared {
     }
 
     fn answer(&self, method: &str, path: &str) -> Reply {
-        let state = self.state();
+        let mut state = self.state();
         match (method, path) {
             ("GET", "/.well-known/t3/environment") => Reply::json(json!({
                 "environmentId": "e", "serverVersion": "0.1.17",
@@ -470,6 +472,7 @@ impl Shared {
             ("GET", "/api/projects") if state.no_projects => Reply::Body(500, Vec::new()),
             ("GET", "/api/projects") => Reply::json(json!({ "projects": state.projects })),
             ("POST", "/api/auth/websocket-ticket/rpc") if state.no_session => {
+                state.knocks += 1;
                 Reply::Body(401, Vec::new())
             }
             ("POST", "/api/auth/websocket-ticket/rpc") => {

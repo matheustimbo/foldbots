@@ -262,3 +262,209 @@ async fn what_is_left_in_a_thread_goes_with_it_to_the_owners_own_instance() {
     })
     .await;
 }
+
+fn to_the_bot(talk: &Talk, n: &str, text: &str) -> Value {
+    json!({
+        "messageId": format!("foldbots-m{n}"), "text": text, "attachments": [], "createdBy": "user",
+        "creationSource": "web", "dispatchMode": { "type": "start_immediately" },
+        "modelSelection": talk.own()
+    })
+}
+
+fn bot_plays(talk: &Talk, name: &str, steps: &[String]) {
+    let play = talk.bot.state(&format!("{name}.play"));
+    write(&play, &(steps.join("\n") + "\n"), 0o600);
+}
+
+async fn all_of(talk: &Talk, thread: &ThreadId) -> Value {
+    let fields = json!({ "threadId": thread, "fields": ["runs", "runtimeRequests", "turnItems"] });
+    let admin = talk.lab.operator().await;
+    admin.call(RawThread(fields)).await.expect("read")
+}
+
+/// Waits for a turn on an instance of the owner's own that T3 Code holds.
+async fn until_theirs_is_held(talk: &Talk, thread: &ThreadId) {
+    soon(async {
+        loop {
+            let raw = all_of(talk, thread).await;
+            let mut runs = raw["runs"].as_array().expect("runs").iter();
+            if runs.any(|run| {
+                run["queueHeld"] == true && run["providerInstanceId"] != talk.own()["instanceId"]
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+}
+
+/// T3 Code lets all go that it holds when a message comes, whatever instance the message is for. With a turn of
+/// the owner's own instance there, the gate takes neither the message nor `queue.resume`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_message_lets_nothing_go_that_waits_for_the_owners_own_instance() {
+    each_binary(|bin| async move {
+        let (mut talk, server, mut owner) = Talk::start(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        talk.clean(server.kill().await);
+        bot_plays(&talk, "busy", &[on_cue("never"), ends(None)]);
+        let send = "message.dispatch";
+        let busy = to_the_bot(&talk, "1", "lab-play:busy");
+        commands(&talk, &thread, send, busy)
+            .await
+            .expect("to the bot");
+        talk.until_run(&thread, 0, "running").await;
+        the_owner_picks_their_own(&mut talk, &thread, "own", &[ends(None)]).await;
+        commands(&talk, &thread, "thread.stop", json!({}))
+            .await
+            .expect("stops");
+        until_theirs_is_held(&talk, &thread).await;
+
+        assert_eq!(
+            commands(&talk, &thread, "queue.resume", json!({})).await,
+            refused()
+        );
+        assert_eq!(
+            commands(&talk, &thread, send, to_the_bot(&talk, "2", "hi")).await,
+            refused()
+        );
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!talk.outside_heard().contains("lab-play:own"));
+
+        // Once it was taken back, the message goes.
+        let raw = all_of(&talk, &thread).await;
+        let runs = raw["runs"].as_array().expect("runs");
+        let theirs = runs
+            .iter()
+            .find(|run| run["status"] == "queued")
+            .expect("it waits");
+        let back = json!({ "runId": theirs["id"] });
+        commands(&talk, &thread, "queued-run.cancel", back)
+            .await
+            .expect("taken back");
+        commands(&talk, &thread, send, to_the_bot(&talk, "3", "hi"))
+            .await
+            .expect("to the bot");
+        talk.until_run(&thread, 2, "completed").await;
+        assert!(!talk.outside_heard().contains("lab-play:own"));
+        talk.ends().await;
+    })
+    .await;
+}
+
+/// The answer to a question that outlived T3 Code begins a turn, and names no instance. Behind another turn it
+/// takes the one of the queue's end, and keeps to none: whatever the thread is on when it begins. So it passes
+/// only where nothing runs or waits, also when a message is sent right before it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn an_answer_never_waits_for_the_owners_own_instance() {
+    each_binary(|bin| async move {
+        let mut reached = Vec::new();
+        for owners_waits in [true, false] {
+            let (mut talk, server, mut owner) = Talk::start(&bin).await;
+            let thread = talk.thread(&mut owner).await;
+            talk.clean(server.kill().await);
+            let ask = one_tool("q", "AskUserQuestion", &questions(), json!({}));
+            bot_plays(&talk, "ask", &ask);
+            bot_plays(&talk, "busy", &[on_cue("never"), ends(None)]);
+            let send = "message.dispatch";
+            let first = to_the_bot(&talk, "1", "lab-play:ask");
+            commands(&talk, &thread, send, first)
+                .await
+                .expect("to the bot");
+            let pending = |raw: &Value, way: &str| {
+                let mut all = raw["runtimeRequests"].as_array().expect("some").iter();
+                let asked =
+                    |r: &&Value| r["status"] == "pending" && r["responseCapability"]["type"] == way;
+                all.find(asked).map(|r| r["id"].clone())
+            };
+            let until = async |talk: &Talk, way: &str| {
+                soon(async {
+                    loop {
+                        if let Some(id) = pending(&all_of(talk, &thread).await, way) {
+                            break id;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                })
+                .await
+            };
+            until(&talk, "live").await;
+            let endpoint = talk.lab.endpoint();
+            talk.lab.kill();
+            talk.lab.serve_again(&endpoint).await;
+            let request = until(&talk, "message").await;
+            let raw = all_of(&talk, &thread).await;
+            let items = raw["turnItems"].as_array().expect("items").iter();
+            let asked = items.filter(|item| item["requestId"] == request);
+            let of = asked.flat_map(|item| item["questions"].as_array().into_iter().flatten());
+            let words: serde_json::Map<_, _> = of
+                .map(|q| {
+                    (
+                        q["id"].as_str().expect("an id").to_owned(),
+                        json!("WORDS-OF-ANOTHER"),
+                    )
+                })
+                .collect();
+            assert!(!words.is_empty());
+            let respond = "runtime-request.respond";
+            let answer = json!({ "requestId": request, "answers": words });
+
+            if owners_waits {
+                let at = raw["runs"].as_array().expect("runs").len();
+                let busy = to_the_bot(&talk, "2", "lab-play:busy");
+                commands(&talk, &thread, send, busy)
+                    .await
+                    .expect("to the bot");
+                talk.until_run(&thread, at, "running").await;
+                the_owner_picks_their_own(&mut talk, &thread, "own", &[ends(None)]).await;
+                commands(&talk, &thread, "thread.stop", json!({}))
+                    .await
+                    .expect("stops");
+                until_theirs_is_held(&talk, &thread).await;
+            }
+            // Both at once on one connection, as one who wants the answer behind the message would.
+            let at = talk.lab.dir().join("run/.gate/t3.sock");
+            let stream = UnixStream::connect(at).await.expect("the gate is there");
+            let opened = tokio_tungstenite::client_async("ws://gate/", stream).await;
+            let mut socket = opened.expect("it opens").0;
+            let message = to_the_bot(&talk, "3", "lab-play:busy");
+            for (id, kind, mut command) in [("1", send, message), ("2", respond, answer)] {
+                command["type"] = json!(kind);
+                command["threadId"] = json!(thread);
+                command["commandId"] = json!(format!("foldbots-both-{id}"));
+                let frame = json!({
+                    "_tag": "Request", "id": id, "tag": COMMAND, "payload": command, "headers": []
+                });
+                socket
+                    .send(Message::text(frame.to_string()))
+                    .await
+                    .expect("sent");
+            }
+            for _ in 0..2 {
+                soon(socket.next()).await.expect("open").expect("read");
+            }
+            // The owner writes there once with an instance of their own picked, after all was stopped.
+            commands(&talk, &thread, "thread.stop", json!({}))
+                .await
+                .expect("stops");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            the_owner_picks_their_own(&mut talk, &thread, "later", &[ends(None)]).await;
+            soon(async {
+                while !talk.outside_heard().contains("lab-play:later") {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let heard = talk.outside_heard();
+            if heard.contains("WORDS-OF-ANOTHER") {
+                reached.push((owners_waits, heard));
+            }
+            talk.ends().await;
+        }
+        assert!(reached.is_empty(), "{reached:#?}");
+    })
+    .await;
+}

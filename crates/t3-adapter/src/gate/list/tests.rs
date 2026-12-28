@@ -82,11 +82,6 @@ fn command(kind: &str, over: Value) -> Value {
 #[test]
 fn what_is_on_the_list_goes_on_as_it_was_asked() {
     let commands = [
-        message(),
-        with(message(), json!({ "modelSelection": of(TEO) })),
-        // T3 Code's own words for other things, and words like the one that signs out.
-        with(message(), json!({ "text": "/compact" })),
-        with(message(), json!({ "text": "what does /logout do?" })),
         command(
             "thread.model-selection.set",
             json!({ "modelSelection": of(LIA) }),
@@ -158,6 +153,7 @@ fn what_t3_code_must_say_first_is_asked() {
     };
     let mode = |mode: &str| command("thread.runtime-mode.set", json!({ "runtimeMode": mode }));
     let answer = |over: Value| command(RESPOND, with(json!({ "requestId": "q" }), over));
+    let teo = json!({ "modelSelection": of(TEO) });
     let of = |of: Of| First::IsABots {
         thread: "foldbots-t".into(),
         of,
@@ -172,6 +168,14 @@ fn what_t3_code_must_say_first_is_asked() {
     let aside = command("thread.user-input.dismiss", json!({ "requestId": "q" }));
     for (payload, first) in [
         (thread(), of_lia),
+        (message(), of(Of::Next)),
+        (with(message(), teo), of(Of::Next)),
+        // T3 Code's own words for other things, and words like the one that signs out.
+        (with(message(), json!({ "text": "/compact" })), of(Of::Next)),
+        (
+            with(message(), json!({ "text": "what does /logout do?" })),
+            of(Of::Next),
+        ),
         (detach, of_the_thread),
         (command("thread.archive", json!({})), over),
         (mode("full-access"), of(Of::Next)),
@@ -186,7 +190,7 @@ fn what_t3_code_must_say_first_is_asked() {
             answer(json!({ "answers": { "a": "x", "b": ["y", "z"] } })),
             asked(),
         ),
-        (aside, asked()),
+        (aside, answers(true)),
         (answer(json!({ "decision": "decline" })), answers(true)),
         (answer(json!({ "decision": "cancel" })), answers(true)),
     ] {
@@ -446,8 +450,16 @@ fn what_runs_on_another_instance_is_no_bots() {
         json!([run("completed", "claudeAgent"), run("running", LIA)]),
     );
     assert!(is(&own, Of::Next));
-    for id in ["bots", "aside", "over"] {
+    for id in ["bots", "over"] {
         assert!(is(&own, asks(id)), "{id}");
+    }
+    // An answer that begins a turn keeps to no instance behind another, so it passes where none is.
+    let idle = now(LIA, json!([run("completed", "claudeAgent")]));
+    assert!(is(&idle, asks("aside")));
+    for status in ["preparing", "running", "queued", "new"] {
+        let busy = now(LIA, json!([run(status, LIA)]));
+        assert!(!is(&busy, asks("aside")), "{status}");
+        assert!(is(&busy, no("aside")), "{status}");
     }
     for id in [
         "owners",
@@ -470,6 +482,8 @@ fn what_runs_on_another_instance_is_no_bots() {
         json!([run("running", LIA), run("queued", "claudeAgent")]),
     );
     assert!(is(&behind, asks("bots")));
+    assert!(is(&behind, no("aside")));
+    assert!(!is(&behind, asks("aside")));
     assert!(!is(&behind, Of::Next));
 
     for (what, elsewhere) in [

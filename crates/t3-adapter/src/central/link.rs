@@ -140,6 +140,12 @@ pub(super) enum Trouble {
     Unseen,
     #[error("T3 Code refused {0}. Its own log says why")]
     Refused(&'static str),
+    #[error(
+        "in its thread in T3 Code something runs or waits for another provider instance than its own, and \
+         would go on with what you write here. What you write waits, and goes once that is over or is \
+         taken back"
+    )]
+    Theirs,
     /// Never told: they know.
     #[error("its owner paused it")]
     Paused,
@@ -623,6 +629,14 @@ impl Link {
         Ok(matches!(held, Held::Here(thread) if own(&thread)))
     }
 
+    /// Whether nothing runs or waits in the thread. What names no instance begins there at once then, on the one
+    /// the thread is on, and the node's gate lets it pass only so.
+    pub async fn is_idle(&self, client: &Connection, id: &ThreadId) -> Result<bool, Trouble> {
+        let now = self.work(client, id).await?;
+        let mut runs = now.iter().flat_map(|now| &now.runs);
+        Ok(runs.all(|run| run.status.ended()))
+    }
+
     pub async fn thread(&self, client: &Connection, id: &ThreadId) -> Result<Held, Trouble> {
         match client.call(GetThreadSummary::new(id.clone())).await {
             Ok(answer) if answer.thread.deleted_at.is_some() => Ok(Held::Deleted),
@@ -699,6 +713,10 @@ impl Link {
         place.stir();
         let sent = self.dispatch(&client, place, id, command, "the message");
         match sent.await {
+            // The gate refuses for other reasons too. Where nothing runs or waits, it was one of those.
+            Err(Trouble::NotLet(_)) if !self.is_idle(&client, &place.thread()).await? => {
+                Err(Trouble::Theirs)
+            }
             // T3 Code took it there, and must not get it again. The bot may have had no turn for it.
             Err(Trouble::Elsewhere(_)) => {
                 let line = "T3 Code took a message you wrote in the thread that was then deleted, \

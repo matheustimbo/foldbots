@@ -4,6 +4,32 @@
 //! The list is types. What was asked is read into them, a field they do not name fails the read, and what
 //! goes on to T3 Code is written anew from them, so nothing passes that was not understood. What a type
 //! cannot tell is asked of [`Bots`] after: whether the instance is a bot's, and the folder that bot's.
+//!
+//! # What decides the instance that runs after each command
+//!
+//! Read in the program of T3 Code 0.1.17, by the names of its functions. A turn runs on the selection it was
+//! queued with (`queuedRunModelSelection`), but for one that T3 Code marked `followsThreadSelection`: that
+//! takes the one the thread has when it begins, and each turn that begins moves the thread to its own.
+//!
+//! | Command | What it can begin, and on which instance | Asked first |
+//! |---|---|---|
+//! | `thread.create` | nothing | the project is of the bot's folder |
+//! | `message.dispatch` | its turn, on the instance it names. **And all that the thread holds**, each on its own (`Orchestrator.dispatchMessage` clears every `queueHeld` for a user's message) | [`Of::Next`] |
+//! | `queue.resume` | all that the thread holds, each on its own | [`Of::Next`] |
+//! | `thread.runtime-mode.set` | the next that waits, on its own; and it is the mode of whatever runs after | [`Of::Next`] |
+//! | `runtime-request.respond`, `live` | what waits in the session that asks goes on there | the instance of that session |
+//! | the same, `message` | a message that names no instance (`Orchestrator.dispatchRuntimeRequestRespond`). Nothing runs or waits: it begins at once, on the thread's. A turn runs: into that one, or behind it. Behind others it gets the instance of **the queue's end** (`queueTailModelSelection`), is marked `followsThreadSelection`, and so runs on whatever the thread is on by then | nothing runs or waits, and the thread is on a bot's |
+//! | the same, a no | with `live` as above; with `message` nothing | with `message`, what waits does not count |
+//! | `thread.user-input.dismiss` | nothing: it is a no, and for `message` alone | as a no |
+//! | `run.interrupt` | the next that waits, on its own, as it would when the turn ends by itself. No word of the caller's is in it | nothing |
+//! | `queued-run.cancel` | nothing, or the next as above | nothing |
+//! | `thread.model-selection.set` | nothing. T3 Code refuses another instance while a turn runs. What follows the thread runs on the one named | the instance named |
+//! | `thread.metadata.update` | nothing: `autoResume` is never `true` here. A title goes to an open session as its title | nothing |
+//! | `thread.stop`, `provider-session.detach` | nothing, and the first holds what waits | nothing; the session is of the thread |
+//! | `thread.archive` | nothing. It ends the sessions there, and archives the side chats of the thread too | nothing runs or waits |
+//!
+//! `what_t3_code_must_say_first_is_asked` holds each to its line here, and `tests/contract/gate.rs` shows on the
+//! real one those that can begin a turn.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -69,7 +95,7 @@ pub(super) enum Of {
     /// What asked with this request, or the turn that its answer begins.
     Request {
         id: String,
-        /// The answer is a no without a word.
+        /// It is a no without a word, which begins no turn.
         only_no: bool,
     },
     /// Whatever runs there next.
@@ -78,25 +104,21 @@ pub(super) enum Of {
 
 /// Whether an instance of a bot has what a command comes to. Someone can pick an instance of the owner's own in
 /// a bot's thread, and what runs there then has the owner's power, outside every jail. `now` is what T3 Code
-/// says of the thread. What it does not say, or not so that it is understood, is no bot's.
+/// says of the thread. What it does not say, or not so that it is understood, is no bot's. The top of this file
+/// says what each command comes to.
 pub(super) fn is_a_bots(now: &Value, of: &Of, bots: &Bots) -> bool {
     let own = |instance: &Value| instance.as_str().is_some_and(|id| bots.get(id).is_some());
     let list = |what: &str| now[what].as_array().map(Vec::as_slice);
     let Some(runs) = list("runs") else {
         return false;
     };
-    let open = |run: &&Value| {
-        let status = serde_json::from_value::<RunStatus>(run["status"].clone());
-        match status {
-            Ok(status) if status.ended() => false,
-            // One that waits has asked nothing yet.
-            Ok(RunStatus::Queued) => *of == Of::Next,
-            _ => true,
-        }
-    };
-    let turns = runs.iter().filter(open);
+    let status = |run: &Value| serde_json::from_value::<RunStatus>(run["status"].clone());
+    let open = |run: &&Value| !status(run).is_ok_and(|status| status.ended());
+    let waits = |run: &Value| matches!(status(run), Ok(RunStatus::Queued));
+    // One that waits has asked nothing yet, so a request is of none of them.
+    let counts = |run: &&Value| open(run) && (*of == Of::Next || !waits(run));
     if !own(&now["thread"]["modelSelection"]["instanceId"])
-        || !{ turns }.all(|run| own(&run["providerInstanceId"]))
+        || !{ runs.iter().filter(counts) }.all(|run| own(&run["providerInstanceId"]))
     {
         return false;
     }
@@ -114,8 +136,10 @@ pub(super) fn is_a_bots(now: &Value, of: &Of, bots: &Bots) -> bool {
             let session = sessions.find(|session| session["id"] == way["providerSessionId"]);
             session.is_some_and(|session| own(&session["providerInstanceId"]))
         }
-        // The answer begins a turn on the thread's own instance, or nothing takes it any more.
-        Some("message" | "not_resumable") => true,
+        // The answer begins a turn. Behind another it would keep to no instance, so nothing may run or wait.
+        Some("message") => *only_no || !runs.iter().any(|run| open(&run)),
+        // Nothing takes it any more.
+        Some("not_resumable") => true,
         // A way that came to T3 Code later. The turn must not wait for ever, so a no passes.
         Some(_) => *only_no,
         None => false,
@@ -366,12 +390,17 @@ impl Command {
             Self::Send {
                 model_selection,
                 text,
+                thread_id,
                 ..
             } => {
                 folder(model_selection)?;
                 match signs_out(text) {
                     true => Err(Refused::SignOut),
-                    false => Ok(First::Nothing),
+                    // T3 Code lets all go with it that the thread holds.
+                    false => Ok(First::IsABots {
+                        thread: thread_id.0.clone(),
+                        of: Of::Next,
+                    }),
                 }
             }
             Self::SetInstance {
@@ -415,7 +444,7 @@ impl Command {
                 thread: thread_id.0.clone(),
                 of: Of::Request {
                     id: request_id.clone(),
-                    only_no: false,
+                    only_no: true,
                 },
             }),
             Self::SetMode { thread_id, .. } | Self::GoOn { thread_id, .. } => Ok(First::IsABots {
