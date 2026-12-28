@@ -12,13 +12,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use bot_tools::message::{CallParams, Id, Message, envelope, initialize, tool_result};
+pub use bot_tools::message::{PROTOCOL_VERSIONS, REFUSED};
 use bytes::Bytes;
 use http::header::{ACCEPT, ALLOW, CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderMap, Method, Request, Response, StatusCode};
 use http_body_util::BodyExt;
 use hyper::body::{Body, Frame};
 use node::{BotId, ExitBody, ToolsEndpoint, body};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
 
@@ -28,51 +29,7 @@ use crate::git::Git;
 use crate::log::{Asked, Reason, Verdict};
 use crate::tools::{self, Unparsed};
 
-/// The protocol versions this broker speaks, newest first. The subset it serves reads the same
-/// in each.
-pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
-
-/// The answer to every message the wire does not serve, with status 400.
-pub const REFUSED: &str =
-    r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"refused"}}"#;
-
-/// The result of every refused tool call.
-const TOOL_REFUSED: &str = "refused";
-
-/// The longest JSON-RPC id the wire takes back, in bytes.
-const MAX_ID: usize = 128;
-
 const KEEP_ALIVE: &[u8] = b": keep-alive\n\n";
-
-/// A JSON-RPC id: the bot's, sent back as it came.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-enum Id {
-    Number(i64),
-    Text(String),
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Message {
-    jsonrpc: String,
-    /// Absent on a notification. A `null` id is refused, not read as absent.
-    #[serde(default, deserialize_with = "present")]
-    id: Option<Id>,
-    method: String,
-    #[serde(default)]
-    params: Option<Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CallParams {
-    name: String,
-    #[serde(default)]
-    arguments: Option<Value>,
-    #[serde(default, rename = "_meta")]
-    _meta: Option<Value>,
-}
 
 impl<E: Engine, G: Git> ToolsEndpoint for Broker<E, G> {
     fn call(
@@ -111,7 +68,7 @@ impl<E: Engine, G: Git> Broker<E, G> {
             }
             (Some(id), "initialize") => {
                 self.note(&bot, Asked::Initialize, Verdict::Allowed);
-                json_answer(&id, initialize(message.params.as_ref()))
+                json_answer(&id, initialize(message.params.as_ref(), "foldbots-broker"))
             }
             (Some(id), "ping") => {
                 self.note(&bot, Asked::Ping, Verdict::Allowed);
@@ -193,11 +150,6 @@ impl<E: Engine, G: Git> Broker<E, G> {
     }
 }
 
-/// An id that is there: `null` does not read as one.
-fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Id>, D::Error> {
-    Id::deserialize(deserializer).map(Some)
-}
-
 /// One JSON-RPC message the wire may serve, or `None`. The body must fit
 /// [`node::MAX_TOOLS_BODY`], every content type header must be JSON, a protocol version header
 /// must name a version this broker speaks, and the message must be one JSON-RPC 2.0 object with a
@@ -219,12 +171,7 @@ fn read(headers: &HeaderMap, bytes: &[u8]) -> Option<Message> {
     if !json || !version_ok || bytes.len() > node::MAX_TOOLS_BODY {
         return None;
     }
-    let message: Message = serde_json::from_slice(bytes).ok()?;
-    let id_ok = match &message.id {
-        Some(Id::Text(text)) => text.len() <= MAX_ID,
-        _ => true,
-    };
-    (message.jsonrpc == "2.0" && id_ok).then_some(message)
+    Message::read(bytes)
 }
 
 fn accepts_stream(headers: &HeaderMap) -> bool {
@@ -238,39 +185,6 @@ fn accepts_stream(headers: &HeaderMap) -> bool {
                 .next()
                 .is_some_and(|t| t.trim().eq_ignore_ascii_case("text/event-stream"))
         })
-}
-
-/// The version the client asked for when this broker speaks it, else the newest it speaks.
-fn initialize(params: Option<&Value>) -> Value {
-    let asked = params
-        .and_then(|p| p.get("protocolVersion"))
-        .and_then(Value::as_str);
-    let version = PROTOCOL_VERSIONS
-        .iter()
-        .find(|known| Some(**known) == asked)
-        .unwrap_or(&PROTOCOL_VERSIONS[0]);
-    json!({
-        "protocolVersion": version,
-        "capabilities": { "tools": { "listChanged": false } },
-        "serverInfo": { "name": "foldbots-broker", "version": env!("CARGO_PKG_VERSION") },
-    })
-}
-
-fn tool_result(value: Option<Value>) -> Value {
-    match value {
-        Some(value) => json!({
-            "content": [{ "type": "text", "text": value.to_string() }],
-            "isError": false,
-        }),
-        None => json!({
-            "content": [{ "type": "text", "text": TOOL_REFUSED }],
-            "isError": true,
-        }),
-    }
-}
-
-fn envelope(id: &Id, result: Value) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
 fn json_answer(id: &Id, result: Value) -> Response<ExitBody> {

@@ -31,7 +31,7 @@ pub const PROVIDER_PORT: u16 = 9480;
 
 /// The name each bot's provider knows our tool server by, its only one. The exit answers it, and
 /// knows the bot by the socket, so it takes no credential.
-pub const TOOL_SERVER: &str = "foldbots";
+pub const TOOL_SERVER: &str = bot_tools::SERVER;
 
 /// The variables the service gives the provider itself, some to a bot of one
 /// [`ModelCredential`] only, and the launcher's own. Never the owner's to set.
