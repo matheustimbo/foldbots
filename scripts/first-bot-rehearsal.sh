@@ -9,7 +9,7 @@
 # minutes: more than two are the pause after which a session has to resume, and some four the two builds.
 # With FOLDBOTS_REHEARSAL_FROM, a commit before this one, that version is set up, and updated to this tree.
 # With --no-wall it is the rehearsal of `setup --no-wall`, on a computer that can have walls or not: setup, start,
-# the first two things to type, stop and clean. The model is then named in the made-up owner's own settings.
+# the first two things to type and the last, a task, stop and clean. The model is then named in the made-up owner's own settings.
 set -euo pipefail
 
 no_wall=
@@ -68,9 +68,13 @@ read -r page engine <<<"$("$node" -e '
 # With no wall there is no exit that leads to the made-up model: Claude Code goes where the owner's settings say.
 # And nothing keeps it off the network: the made-up login would go to Anthropic, which refuses it, and Claude Code
 # then takes it for expired. So the way to all but this computer is a proxy that is not there.
-[ -z "$no_wall" ] ||
-  printf '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:%s","HTTPS_PROXY":"http://127.0.0.1:9","HTTP_PROXY":"http://127.0.0.1:9","NO_PROXY":"127.0.0.1"}}\n' \
+# Claude Code keeps tools back behind its search, but not with a model at another address, unless it is told to. And
+# the owner has a tool server of their own by the name of FoldBots', which does not start: the bot is to have ours.
+[ -z "$no_wall" ] || {
+  printf '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:%s","HTTPS_PROXY":"http://127.0.0.1:9","HTTP_PROXY":"http://127.0.0.1:9","NO_PROXY":"127.0.0.1","ENABLE_TOOL_SEARCH":"true"}}\n' \
     "$(cat "$LAB/model-port")" >"$LAB/home/.claude/settings.json"
+  echo '{"mcpServers":{"foldbots":{"type":"stdio","command":"/usr/bin/false","args":[]}}}' >"$LAB/home/.claude.json"
+}
 
 # What `update` finds: this very tree, committed on top of the last commit, with a mark in the page that
 # tells the new version. It is all in a repository of the lab.
@@ -177,6 +181,11 @@ found="$(search)"
 echo "No file, log or output of the test holds the login, a session or a link's code, but the files that are for them."
 grep -q '"login":true' "$LAB/model-record" || fail "the model never saw the made-up login"
 [ "$(grep '"path":"/v1/messages"' "$LAB/model-record" | grep -c '"login":false' || true)" = 0 ] || fail "a message came to the model without the login"
+# With no wall there is no broker, and of its tools the bot has the one that tells the steps of its work.
+if [ -n "$no_wall" ]; then
+  tools="$(grep -oE '"mcp__[^"]*"' "$LAB/model-record" | sort -u)"
+  [ "$tools" = '"mcp__foldbots__task_steps"' ] || fail "the tools of a server that the model saw are not the one for steps: ${tools:-none}"
+fi
 
 run clean --yes
 [ ! -e "$LAB/test" ] || fail "clean left the folder"

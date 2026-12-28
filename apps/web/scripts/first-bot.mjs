@@ -6,7 +6,7 @@
 // in the bot's folder. scripts/first-bot-rehearsal.sh runs this.
 // The page is the Flutter app, which draws on a canvas: it is read and pressed by its accessibility tree, as a
 // screen reader does, with the roles and the words that the app gives there.
-// With FOLDBOTS_REHEARSAL=no-wall the test has no wall, and it types the first two alone.
+// With FOLDBOTS_REHEARSAL=no-wall the test has no wall, and it types the first two and the last alone.
 // Usage: node scripts/first-bot.mjs <lab folder> <test folder> <first-bot.sh> [chromium path], with the
 // link on standard input: it lets a device in, and a command line is no place for it.
 import assert from "node:assert/strict";
@@ -210,6 +210,30 @@ const open = (at, name) => {
   return press(at, row.first(), () => shows(at.locator(`[aria-label^="Mensagens com"] :is(h2:has-text("${name}"), header[aria-label*="${name}"])`)));
 };
 
+/** "Six" of section 5: a task over the field and on its page, with something done in the middle, until it ends. */
+const task = async (page, conversation, meanwhile = async () => {}) => {
+  await say(page, "Make a page about bread in three steps: a title, a text and a list.");
+  const atWork = strip(page, "Passo 2 de 3", "A page about bread");
+  const see = page.getByRole("button", { name: "Ver a tarefa", exact: true });
+  await atWork.waitFor();
+  tell(`6    a task, over the field: "${inLine(await atWork.innerText())}"`);
+  await press(page, atWork, () => shows(see));
+  const counted = (words) => page.getByText(words, { exact: true }).first();
+  await press(page, see, () => shows(counted("1 de 3 feito")));
+  await page.screenshot({ path: join(lab, "task.png") });
+  await meanwhile();
+  assert.ok(await shows(counted("1 de 3 feito")), "what was done meanwhile was not in the middle of the task");
+  await counted("3 de 3 feitos").waitFor({ timeout: 2 * WITHIN });
+  await counted("O resultado está na conversa.").waitFor();
+  assert.equal(readFileSync(join(project, "bread.txt"), "utf8"), "title\ntext\nlist\n", "a step was done twice, or not at all");
+  await page.screenshot({ path: join(lab, "task-done.png") });
+  await page.goto(conversation);
+  await open(page, "Lia");
+  await endLine(page, "Tarefa concluída", "A page about bread").waitFor();
+  assert.equal(await endLine(page, "Tarefa concluída", "A page about bread").count(), 1);
+  await answer(page, "REHEARSAL-10");
+};
+
 let page;
 whole: try {
   page = await device({ width: 1280, height: 1600 });
@@ -238,8 +262,8 @@ whole: try {
     assert.match(status, /^No wall: any bot, and any device/m, "status does not say it");
     await page.screenshot({ path: join(lab, "page.png") });
     tell("     the bot's session has the owner's home, and status says that there is no wall");
-    // Nothing of the broker's reaches it, and the tool for the steps is one of those.
-    tell("     no task: with no wall there are none yet");
+    await task(page, page.url());
+    tell("     it was on its page too, each step was done once, and it ended once");
     break whole;
   }
 
@@ -435,27 +459,10 @@ whole: try {
 
   // "Six" of section 5. It is here for the version that was updated, which may be from before there were tasks.
   await open(page, "Lia");
-  await say(page, "Make a page about bread in three steps: a title, a text and a list.");
-  const atWork = strip(page, "Passo 2 de 3", "A page about bread");
-  const see = page.getByRole("button", { name: "Ver a tarefa", exact: true });
-  await atWork.waitFor();
-  tell(`6    a task, over the field: "${inLine(await atWork.innerText())}"`);
-  await press(page, atWork, () => shows(see));
-  const counted = (words) => page.getByText(words, { exact: true }).first();
-  await press(page, see, () => shows(counted("1 de 3 feito")));
-  await page.screenshot({ path: join(lab, "task.png") });
-  await command("restart-server");
-  await until("the page is connected again", async () => !(await shows(page.getByText(/^Sem conexão/))));
-  assert.ok(await shows(counted("1 de 3 feito")), "the restart was not in the middle of the task");
-  await counted("3 de 3 feitos").waitFor({ timeout: 2 * WITHIN });
-  await counted("O resultado está na conversa.").waitFor();
-  assert.equal(readFileSync(join(project, "bread.txt"), "utf8"), "title\ntext\nlist\n", "a step was done twice, or not at all");
-  await page.screenshot({ path: join(lab, "task-done.png") });
-  await page.goto(conversation);
-  await open(page, "Lia");
-  await endLine(page, "Tarefa concluída", "A page about bread").waitFor();
-  assert.equal(await endLine(page, "Tarefa concluída", "A page about bread").count(), 1);
-  await answer(page, "REHEARSAL-10");
+  await task(page, conversation, async () => {
+    await command("restart-server");
+    await until("the page is connected again", async () => !(await shows(page.getByText(/^Sem conexão/))));
+  });
   tell("     restart-server in its second step: it went on, each step was done once, and it ended once");
   await say(phone, "Write a whole book about bread, chapter by chapter.");
   const book = strip(phone, "Passo 2 de 2", "A book about bread");

@@ -13,6 +13,8 @@ workspace = true
 
 # Every dependency here is already in the workspace's lock file.
 [dependencies]
+# The tool a bot tells its steps with and the messages, which the launcher has too.
+bot-tools = { path = "../bot-tools" }
 bytes = "1.12.2"
 client-contract = { path = "../client-contract" }
 http = "1.6.0"

@@ -131,9 +131,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bot-tools"
+version = "0.0.0"
+dependencies = [
+ "client-contract",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "broker"
 version = "0.0.0"
 dependencies = [
+ "bot-tools",
  "bytes",
  "client-contract",
  "http",
@@ -936,6 +946,7 @@ name = "launch"
 version = "0.0.0"
 dependencies = [
  "aho-corasick",
+ "bot-tools",
  "claude-login",
  "close_fds",
  "command-fds",
@@ -1698,6 +1709,7 @@ dependencies = [
 name = "service"
 version = "0.0.0"
 dependencies = [
+ "bot-tools",
  "broker",
  "bytes",
  "claude-login",

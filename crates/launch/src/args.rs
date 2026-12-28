@@ -14,8 +14,8 @@
 //!   engine's code sends when it resumes a session whose last turn was stopped.
 //! - The engine's `--mcp-config` and `--allowedTools` are dropped. Our own tool servers go in
 //!   their place, with `--strict-mcp-config`, so the provider takes servers from nowhere else,
-//!   and leave to call their tools without asking. A bot with no wall ([`crate::open`]) has none of
-//!   ours, and takes those its owner configured.
+//!   and leave to call their tools without asking. A bot with no wall ([`crate::open`]) has one of
+//!   ours, without that option, and takes those its owner configured too.
 //! - The credentials in a dropped `--mcp-config` are remembered as those of a server list are
 //!   (`input/dropped.rs`): no other argument may hold one, before it or after it, and the
 //!   [`Start`]'s filter knows them. That holds for JSON written in the argument itself. A value

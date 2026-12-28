@@ -1,0 +1,19 @@
+[package]
+name = "bot-tools"
+version = "0.0.0"
+description = "What the two givers of a bot's tools share: the tool that tells its steps, and the messages"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Small on purpose: the launcher, which builds the jail, has this in it. Every one is in the lock file already.
+[dependencies]
+# What may stand as one line, by the same rule as the central service's.
+client-contract = { path = "../client-contract" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"

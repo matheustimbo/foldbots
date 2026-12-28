@@ -12,7 +12,8 @@
 //!    [`crate::input`]), and leaves why it refused in `<private>/refused`.
 //! 2. Drops the engine's own tool servers. Their token speaks for the engine's whole session, with which
 //!    a bot could act in another one's conversation. The owner's own servers load, as in a terminal: there is no
-//!    `--strict-mcp-config` here.
+//!    `--strict-mcp-config` here. Beside them is one of FoldBots' own, with the one tool by which a bot tells
+//!    the steps of its work ([`crate::steps`]).
 //! 3. Runs one session of the bot at a time ([`crate::queue`]). A start that can run no turn takes no
 //!    lock, and runs in an empty folder of the launcher's, always the same one: Claude Code writes down
 //!    each folder it was started in, in the owner's own settings.
@@ -63,6 +64,7 @@ use crate::queue;
 use crate::refused::{self, What};
 use crate::run::{SESSION_OPEN, engine_left, runs_in, unless_left};
 use crate::settings::{LABEL_ENV, Private, apart_on_disk, private_folder, read_settings};
+use crate::steps;
 
 /// How long a provider that is asked to end has for it. It may be renewing its login, and one that is cut off
 /// between the server's answer and its own file could be signed out. Who stops a session from outside has
@@ -224,7 +226,12 @@ pub fn keep() -> Result<i32, Error> {
     let stop = Arc::new(AtomicI32::new(0));
     watch(&stop)?;
     subreaper()?;
+    let me = std::env::current_exe().map_err(|e| error!("this program's own path: {e}"))?;
+    let me = me
+        .to_str()
+        .ok_or_else(|| error!("this program's own path is not UTF-8"))?;
     let own = Own {
+        servers: steps::servers(me, Path::new(steps::MANAGED)),
         others: true,
         ..Own::default()
     };

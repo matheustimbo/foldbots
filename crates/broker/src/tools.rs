@@ -1,6 +1,7 @@
 //! The tools a bot sees, one row each: name, description, schema, and the parse from a call's
 //! arguments to a `Call`. Another tool family is more rows here and more `Call` variants.
 
+use bot_tools::{message, steps};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -13,10 +14,6 @@ use crate::log::Operation;
 pub const MAX_PROMPT: usize = 4000;
 /// The longest title a launch takes, in characters.
 pub const MAX_TITLE: usize = 80;
-/// The longest title of a task, and the longest of its steps, in characters.
-pub const MAX_STEP: usize = 120;
-/// The most steps of a task.
-pub const MAX_STEPS: usize = 12;
 /// The longest authorization a launch takes, in bytes.
 const MAX_AUTHORIZATION: usize = 64;
 
@@ -239,62 +236,15 @@ const TOOLS: [Tool; 7] = [
             }))
         },
     },
+    // The launcher gives it too, to a bot with no wall. So all of it is in `bot_tools`.
     Tool {
-        name: "task_steps",
+        name: steps::NAME,
         operation: Operation::TaskSteps,
-        description: "Show your owner the steps of the work they asked for. Call it before you \
-                      begin, when the work takes several steps: a short title, and all the steps in \
-                      order, in the language your owner writes in. Call it again each time a step is \
-                      done, with the whole list. Your owner follows the work by it and sees no other \
-                      list of yours, and it is what you get back if you are cut in the middle. Say \
-                      that a step is done only once it is, and say it of the last one before your \
-                      last answer: steps that are left tell your owner that you stopped early. Do \
-                      not call it for a question, however much you read to answer it, or for work \
-                      of one step.",
-        schema: || {
-            let line = || json!({ "type": "string", "minLength": 1, "maxLength": MAX_STEP });
-            let step = object(
-                json!({ "text": line(), "done": { "type": "boolean" } }),
-                &["text", "done"],
-            );
-            object(
-                json!({
-                    "title": line(),
-                    "steps": {
-                        "type": "array", "minItems": 1, "maxItems": MAX_STEPS, "items": step
-                    },
-                }),
-                &["title", "steps"],
-            )
-        },
-        parse: |args| {
-            let StepsArgs { title, steps } = strict(args)?;
-            // The central service has the same rule, and would drop what it refuses unheard.
-            let line =
-                |text: &str| text.chars().count() <= MAX_STEP && client_contract::is_label(text);
-            let fine = line(&title)
-                && (1..=MAX_STEPS).contains(&steps.len())
-                && steps.iter().all(|step| line(&step.text));
-            fine.then_some(Call::TaskSteps)
-        },
+        description: steps::DESCRIPTION,
+        schema: steps::schema,
+        parse: |args| steps::fit(args).then_some(Call::TaskSteps),
     },
 ];
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StepsArgs {
-    title: String,
-    steps: Vec<StepArgs>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StepArgs {
-    text: String,
-    /// Only its type is checked.
-    #[serde(rename = "done")]
-    _done: bool,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -388,13 +338,7 @@ fn text(max: usize) -> Value {
 pub(crate) fn list() -> Value {
     let tools: Vec<Value> = TOOLS
         .iter()
-        .map(|tool| {
-            json!({
-                "name": tool.name,
-                "description": tool.description,
-                "inputSchema": (tool.schema)(),
-            })
-        })
+        .map(|tool| message::tool(tool.name, tool.description, (tool.schema)()))
         .collect();
     json!({ "tools": tools })
 }
