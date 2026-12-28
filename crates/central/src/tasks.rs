@@ -40,7 +40,6 @@ struct Held {
     turn: Option<i64>,
     wait: Option<Wait>,
     due: Option<i64>,
-    left: i64,
 }
 
 /// A turn whose end the service did not hear.
@@ -52,18 +51,23 @@ struct Open {
     paused: bool,
     counted: bool,
     hour: Option<i64>,
+    /// The task whose left steps waited for the owner as they wrote this.
+    word_of: Option<i64>,
 }
 
 // ---------- the turns ----------
 
-/// Waits for the turn that a message is for this bot.
+/// Waits for the turn that a message is for this bot. While a task waits there for the owner's word on the steps left,
+/// it is that. No new try is made then, and no routine runs there.
 pub(crate) fn expect(tx: &Tx<'_>, bot: &BotId, channel: &ChannelId, turn: &Turn) -> Sql<()> {
     if !tx.facts.tasks {
         return Ok(());
     }
     tx.sql
         .execute(
-            "INSERT INTO turns (bot_id, channel_id, message_id, attempt) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO turns (bot_id, channel_id, message_id, attempt, word_of) VALUES (?1, ?2, ?3, ?4,
+               (SELECT ord FROM tasks
+                WHERE bot_id = ?1 AND channel_id = ?2 AND ended_seq IS NULL AND wait = 'steps'))",
             params![bot.0, channel.0, turn.message.0, turn.attempt],
         )
         .map(drop)
@@ -86,7 +90,7 @@ pub(crate) fn open_turns(sql: &Connection, bot: &BotId, channel: &ChannelId) -> 
 fn open(tx: &Tx<'_>, bot: &BotId, turn: &Turn) -> Sql<Option<Open>> {
     tx.sql
         .query_row(
-            "SELECT ord, channel_id, began, paused, counted, hour FROM turns
+            "SELECT ord, channel_id, began, paused, counted, hour, word_of FROM turns
              WHERE bot_id = ?1 AND message_id = ?2 AND attempt = ?3",
             params![bot.0, turn.message.0, turn.attempt],
             |r| {
@@ -98,6 +102,7 @@ fn open(tx: &Tx<'_>, bot: &BotId, turn: &Turn) -> Sql<Option<Open>> {
                     paused: r.get(3)?,
                     counted: r.get(4)?,
                     hour: r.get(5)?,
+                    word_of: r.get(6)?,
                 })
             },
         )
@@ -175,7 +180,6 @@ fn read_held(r: &Row<'_>) -> Sql<Held> {
         turn: r.get("turn")?,
         wait: wait.map(|wait| named(&wait)).transpose()?,
         due: r.get("due")?,
-        left: r.get("left_ord")?,
     })
 }
 
@@ -276,7 +280,7 @@ fn save(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
         .transpose()?;
     tx.sql.execute(
         "UPDATE tasks SET title = ?2, steps = ?3, state = ?4, since = ?5, resumed_at = ?6, outcome = ?7,
-           attempt = ?8, turns = ?9, turn = ?10, wait = ?11, due = ?12, left_ord = ?13, ended_seq = ?14
+           attempt = ?8, turns = ?9, turn = ?10, wait = ?11, due = ?12, ended_seq = ?13
          WHERE ord = ?1",
         params![
             held.ord,
@@ -291,7 +295,6 @@ fn save(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
             held.turn,
             wait,
             held.due,
-            held.left,
             ended
         ],
     )?;
@@ -350,19 +353,28 @@ impl Held {
         (self.wait, self.due) = (None, None);
     }
 
-    /// The turn of what the owner wrote after the bot left steps, which is their word on those, is the task's from now
-    /// on. No other is: a task whose own turn is yet to come would end as done, and what it is for would not be done.
+    /// The turn of what the owner wrote while the steps left waited for them, which is their word on those, is the
+    /// task's from now on, if no other is. No other turn is ever: a task whose own turn is yet to come would end as
+    /// done, and what it is for would not be done.
     fn takes(&mut self, open: &Open) -> bool {
-        let takes = self.would_take(open);
+        let takes = self.wait == Some(Wait::Steps) && self.has_word(open);
         if takes {
             (self.turn, self.wait) = (Some(open.ord), None);
         }
         takes
     }
 
-    fn would_take(&self, open: &Open) -> bool {
-        self.wait == Some(Wait::Steps) && open.ord > self.left
+    /// Whether this is the owner's word on the steps that were left. It stays that while the bot is at another one.
+    fn has_word(&self, open: &Open) -> bool {
+        open.word_of == Some(self.ord)
     }
+}
+
+/// Whether this is the owner's word on the steps left of a task that another answer brought to its end.
+fn is_of_one_done(tx: &Tx<'_>, open: &Open) -> Sql<bool> {
+    let done = "SELECT EXISTS (SELECT 1 FROM tasks WHERE ord = ?1 AND outcome = ?2)";
+    let of = params![open.word_of, json(&TaskOutcome::Done)?];
+    tx.sql.query_row(done, of, |r| r.get(0))
 }
 
 pub(crate) fn began(tx: &mut Tx<'_>, bot: &BotId, turn: &Turn) -> Taken {
@@ -431,6 +443,11 @@ pub(crate) fn gave_steps(
     let (Some(title), Some(steps)) = (line(title), listed(&now, before, given)) else {
         return Ok(Err(Refused::Invalid));
     };
+    if found.is_none() && is_of_one_done(tx, &open)? {
+        // The steps are of that one, which is over. They make no second one of it.
+        begin(tx, bot, &open, Known::Later)?;
+        return Ok(Ok(()));
+    }
     if found.is_none() && tx.full {
         return Ok(Err(Refused::Full));
     }
@@ -513,7 +530,6 @@ fn make(
         turn: Some(open.ord),
         wait: None,
         due: None,
-        left: 0,
     })
 }
 
@@ -551,10 +567,10 @@ pub(crate) fn ended(
         }
     }
     if how == TurnEnd::Held {
-        // Of a task's turn, and of the owner's word on the steps that were left. Any other waits for the owner, as it
-        // does without tasks.
+        // Of a task's turn, and of the owner's word on the steps that were left, also while the bot is at another one:
+        // the engine says it once. Any other waits for the owner, as it does without tasks.
         let is_of_task = held(tx, bot, &open.channel)?
-            .is_some_and(|held| held.turn == Some(open.ord) || held.would_take(&open));
+            .is_some_and(|held| held.turn == Some(open.ord) || held.has_word(&open));
         if !is_of_task {
             return Ok(Ok(()));
         }
@@ -616,8 +632,6 @@ pub(crate) fn ended(
                 finish(tx, held, TaskOutcome::Done)?;
             } else {
                 (held.wait, held.due) = (Some(Wait::Steps), None);
-                let last = "SELECT coalesce(max(ord), 0) FROM turns";
-                held.left = tx.sql.query_row(last, [], |r| r.get(0))?;
                 save(tx, held)?;
             }
             return Ok(Ok(()));

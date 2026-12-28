@@ -657,6 +657,101 @@ async fn a_message_that_waited_already_is_no_answer_to_the_steps_left() {
     assert_eq!((over.len(), &over[0].task_id), (1, &task.task_id));
 }
 
+/// Two answers to the steps left, which the engine takes in either order, each over before the other begins. The second
+/// is still the owner's word on them, also after a start of the service at any point.
+#[tokio::test]
+async fn an_answer_to_the_steps_left_stays_one_whatever_is_answered_before_it() {
+    for (in_order, starts) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut lab = Lab::new().await;
+        let (first, task) = lab.task().await;
+        lab.says(ended(&first, TurnEnd::Completed)).await;
+        let one = turn(&lab.writes("ch_bento", "all of them").await, 1);
+        let other = turn(&lab.writes("ch_bento", "is it warm out?").await, 1);
+        let (before, after) = if in_order { (one, other) } else { (other, one) };
+        for report in [began(&before), ended(&before, TurnEnd::Completed)] {
+            lab.says(report).await;
+            if starts {
+                lab.again().await;
+            }
+        }
+        let waits = lab.one_open().await;
+        assert_eq!(waits.state, suspended(SuspendReason::StepsLeft));
+        lab.says(began(&after)).await;
+        assert_eq!(lab.one_open().await.state, TaskState::Running);
+        lab.says(steps(&after, 4)).await;
+        lab.says(ended(&after, TurnEnd::Completed)).await;
+        let over = lab.over_and_done().await;
+        assert_eq!((over.len(), &over[0].task_id), (1, &task.task_id));
+        assert_eq!(over[0].outcome, Some(TaskOutcome::Done));
+        assert_eq!(lab.open().await, []);
+    }
+}
+
+/// What the owner writes while the bot is at their answer is about something else.
+#[tokio::test]
+async fn a_message_written_during_an_answer_to_the_steps_left_is_none() {
+    let mut lab = Lab::new().await;
+    let (first, _) = lab.task().await;
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let answer = turn(&lab.writes("ch_bento", "the third one").await, 1);
+    lab.says(began(&answer)).await;
+    let later = turn(&lab.writes("ch_bento", "and the pictures").await, 1);
+    lab.says(ended(&answer, TurnEnd::Completed)).await;
+    let waits = lab.one_open().await;
+    for report in [began(&later), steps(&later, 4)] {
+        lab.says(report).await;
+        assert_eq!(lab.one_open().await, waits);
+    }
+}
+
+/// The other answer did all of it, so what the bot says of its steps once more is of a task that is over.
+#[tokio::test]
+async fn an_answer_to_steps_that_another_one_did_makes_no_task() {
+    for in_order in [true, false] {
+        let mut lab = Lab::new().await;
+        let (first, _) = lab.task().await;
+        lab.says(ended(&first, TurnEnd::Completed)).await;
+        let one = turn(&lab.writes("ch_bento", "all of them").await, 1);
+        let other = turn(&lab.writes("ch_bento", "please").await, 1);
+        let (before, after) = if in_order { (one, other) } else { (other, one) };
+        lab.says(began(&before)).await;
+        lab.says(steps(&before, 4)).await;
+        lab.says(ended(&before, TurnEnd::Completed)).await;
+        let over = lab.over_and_done().await;
+        assert_eq!(over.len(), 1);
+        for report in [
+            began(&after),
+            steps(&after, 3),
+            steps(&after, 4),
+            ended(&after, TurnEnd::Completed),
+        ] {
+            lab.says(report).await;
+            assert_eq!(
+                (lab.open().await, lab.over_and_done().await),
+                (vec![], over.clone())
+            );
+        }
+        // What they write from now on can be one.
+        lab.task().await;
+        assert_eq!(lab.open().await.len(), 1);
+    }
+}
+
+/// The engine holds an answer while the bot is at another one, and nobody else would let it go on.
+#[tokio::test]
+async fn an_answer_that_the_engine_holds_behind_another_one_is_let_go() {
+    let tower = Tower::whole();
+    let mut lab = Lab::with(&tower).await;
+    let (first, _) = lab.task().await;
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let held = turn(&lab.writes("ch_bento", "all of them").await, 1);
+    let other = turn(&lab.writes("ch_bento", "is it warm out?").await, 1);
+    lab.says(began(&other)).await;
+    let handed = lab.handed();
+    lab.says(ended(&held, TurnEnd::Held)).await;
+    assert_eq!(lab.next(handed).await, Body::Resumed);
+}
+
 #[tokio::test]
 async fn a_later_message_that_gives_none_leaves_the_try_that_waits() {
     let mut lab = Lab::new().await;

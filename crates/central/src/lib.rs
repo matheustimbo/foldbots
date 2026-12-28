@@ -398,14 +398,14 @@
 //! | The turn of the task | What the service does | A try the owner sees |
 //! |---|---|---|
 //! | `Completed`, with no step undone | `done` | |
-//! | `Completed`, with steps undone | Waits for the owner (`stepsLeft`). The turn of the next message they write there goes on with the task, also when the bot gives no steps in it | No |
+//! | `Completed`, with steps undone | Waits for the owner (`stepsLeft`). The turn of what they write there meanwhile goes on with the task, also when the bot gives no steps in it | No |
 //! | `Failed`, `Cut` | A new try after 1 minute, and after the second one that ends so, after 5 (`task_tries`). After the third the task `failed`: `botFailed` or `interrupted`, by how the last one ended | Yes |
 //! | `Failed`, `Cut`, with the computer out of reach | A new try once it is back (`serverOffline`) | No |
 //! | Any of those or `Stopped`, of a bot that was paused in it, or that the computer was asked to change | A new try once the bot may work | No |
 //! | `Stopped` otherwise | `cancelled`: somebody stopped it on the computer | |
 //! | `Limit` | A new try after 1 hour (`task_limit`) | No |
 //! | `LimitHeld` | Nothing: the engine goes on with the turn by itself, and says `Began` then. A `Limit` after it begins the hour | No |
-//! | `Held` | The word that the bot may work ([`Body::Resumed`](engine::Body::Resumed)), unless the owner paused it. So it is for what the owner writes after the bot left steps. The turn goes on being the same | |
+//! | `Held` | The word that the bot may work ([`Body::Resumed`](engine::Body::Resumed)), unless the owner paused it. So it is for what the owner writes while the steps left wait for them. The turn goes on being the same | |
 //!
 //! **A new try** is a [`Body::GoOn`](engine::Body::GoOn), with the number after the last one used. There is none before
 //! the end of the try before it was heard, so no two are at work. Each wait is written down, is by the space's
@@ -432,7 +432,12 @@
 //!
 //! **One at a time.** While a task of the bot in a channel did not end, the steps it gives there in the turn of another
 //! message are taken and change nothing: that is no task, and the try that waits still comes. So a task ends as `done`
-//! only by a turn of its own. The turn of what the owner wrote after the bot left steps is one.
+//! only by a turn of its own. The turn of what the owner wrote while the steps left waited for them is one.
+//!
+//! **More than one answer to the steps left.** Each message that the owner writes while they wait stays an answer to them
+//! until its turn ends, in whatever order the engine takes them. When one of them leaves steps again, the next one goes
+//! on with the task. When one ends the task as `done`, the steps the bot gives in another change nothing, and make no
+//! second task. What the owner writes while the bot is at an answer is none.
 //!
 //! **Steps that are refused**, as `Invalid` or because the space is full, change nothing of the turn. It goes on, and
 //! its end counts.
