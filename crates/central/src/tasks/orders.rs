@@ -1,8 +1,7 @@
 //! What the service makes of several answers to the steps left, in every order in which it can hear of them.
 //!
 //! Here a bot really works: it comes to one turn at a time, does steps, and ends in each way there is. A connector looks
-//! at it at some moments, and tells what it sees as that of T3 Code does (`central/turns.rs` in `t3-adapter`): first that
-//! turns began, then the steps and the ends, a bad end maybe much later, and all once more when it starts again. In the
+//! at it at some moments, and tells what it sees as the one there is does: first that turns began, then the steps and the ends, a bad end maybe much later, and all once more when it starts again. In the
 //! plays by chance the engine also goes on with a turn after its end was told, the owner pauses the bot, somebody deletes
 //! the conversation, the service starts again between two reports, and the clock is set back before a new try. The service
 //! must have what the bot really did:
