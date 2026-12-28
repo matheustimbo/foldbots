@@ -274,7 +274,19 @@ fn the_engines_tool_servers_and_their_token_never_reach_the_provider() {
     run.line(&json!({"type": "control_request", "request_id": "r2",
                      "request": {"subtype": "mcp_set_servers", "servers": {"t3-code": server}}}));
     assert!(soon(|| lab.said().len() == 2));
-    assert_eq!(lab.seen("args").lines().collect::<Vec<_>>(), LINES);
+    let given = lab.seen("args");
+    let given: Vec<&str> = given.lines().collect();
+    assert_eq!(given[..2], LINES);
+    assert_eq!(
+        (given.len(), given[2], given[4]),
+        (5, "--mcp-config", "--allowedTools=mcp__foldbots__*")
+    );
+    // One server, FoldBots' own, and nothing that keeps the owner's from loading. The provider would hide the
+    // tool behind a search, with what it is for, if it were not told to have it always.
+    let servers: Value = serde_json::from_str(given[3]).unwrap();
+    let ours = json!({"type": "stdio", "command": env!("CARGO_BIN_EXE_foldbots-launch"),
+                      "args": ["steps"], "alwaysLoad": true});
+    assert_eq!(servers, json!({"mcpServers": {"foldbots": ours}}));
     for name in ["env", "args", "lines"] {
         assert!(!lab.seen(name).contains(TOKEN), "{name} has the token");
     }

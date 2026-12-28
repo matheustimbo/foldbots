@@ -6,6 +6,7 @@ use crate::handoff;
 use crate::inner::{self, LAUNCH_FAILED};
 use crate::open;
 use crate::settings::Settings;
+use crate::steps;
 
 const USAGE: &str = "usage: foldbots-launch run|open SETTINGS [--] [ARGS...]";
 
@@ -34,6 +35,13 @@ pub fn main() -> ! {
         },
         Some((command, [])) if command == handoff::KEEPER => {
             open::keep().unwrap_or_else(|e| fail(&e.to_string()))
+        }
+        // What a bot with no wall has its provider start.
+        Some((command, [])) if command == steps::COMMAND => {
+            match steps::serve(std::io::stdin().lock(), std::io::stdout().lock()) {
+                Ok(()) => 0,
+                Err(e) => fail(&format!("the steps: {e}")),
+            }
         }
         // Each reads settings of its own kind and refuses the other's.
         Some((command, rest)) if command == "run" || command == "open" => {

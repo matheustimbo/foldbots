@@ -453,7 +453,7 @@ impl<E: Engine, G: Git> Broker<E, G> {
         };
         let plan = match call {
             // Whoever follows the bot's turn reads them there. Nothing is kept here.
-            Call::TaskSteps => Ok(Plan::Answer(json!({ "noted": true }))),
+            Call::TaskSteps => Ok(Plan::Answer(bot_tools::steps::noted())),
             Call::ListProjects => {
                 let projects: Vec<Value> = mine
                     .projects
