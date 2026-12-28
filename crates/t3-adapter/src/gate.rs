@@ -17,6 +17,10 @@
 //! - **A bot's thread can be on an instance of the owner's own**, when someone picks one there. What asks
 //!   there then has the owner's power, so nothing of it is answered, no mode is set and nothing goes on
 //!   ([`list::is_a_bots`]). It still stops.
+//! - **What is looked at is still so when the command gets there**, as far as the gate's callers go: one that
+//!   looks at a thread first waits until T3 Code is done with the one before it there ([`Behind::turn_in`]).
+//!   Whoever is at T3 Code itself, as the owner is, takes no turn here. Between the look and the command they
+//!   can still change the thread.
 //! - **Each connection has its own to T3 Code**, made with the node's session as it comes and gone with
 //!   it, so either side may stop and start again.
 //!
@@ -35,7 +39,7 @@ use private_socket::{Entry, SocketError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
@@ -151,6 +155,8 @@ struct Behind {
     session: SessionToken,
     bots: Bots,
     said: Mutex<HashMap<Refused, Instant>>,
+    /// The threads in which a command that looks first is under way, for every caller.
+    turns: Mutex<HashMap<String, Arc<Semaphore>>>,
 }
 
 impl Gate {
@@ -167,6 +173,7 @@ impl Gate {
             session,
             bots,
             said: Mutex::default(),
+            turns: Mutex::default(),
         };
         Ok(Self {
             entry: bound.entry,
@@ -417,10 +424,22 @@ impl Call {
                 payload,
                 first,
             } => {
+                let turn = match first.thread() {
+                    Some(thread) => Some(self.behind.turn_in(thread).await),
+                    None => None,
+                };
                 self.holds(first).await?;
-                let transport = &self.client.connection.transport;
-                let answer = transport.unary(tag, payload, Slot::untracked()).await;
-                answer.map_err(Not::Done)
+                let client = self.client.clone();
+                let command = async move {
+                    let transport = &client.connection.transport;
+                    let answer = transport.unary(tag, payload, Slot::untracked()).await;
+                    drop(turn);
+                    answer.map_err(Not::Done)
+                };
+                // By itself, so that it goes on to T3 Code's answer when the caller leaves. T3 Code may do
+                // what it was asked all the same, and the next to look must see it done.
+                let command = tokio::spawn(command).await;
+                command.unwrap_or(Err(Not::Done(CallError::Disconnected)))
             }
             Passed::Follow { .. } => unreachable!("a stream is followed"),
         }
@@ -532,6 +551,18 @@ impl From<T3Error> for Not {
 }
 
 impl Behind {
+    /// Waits for the commands before it in this thread. Those that only stop do not come here: they wait for
+    /// nothing, and make nothing begin that a look had not counted.
+    async fn turn_in(&self, thread: &str) -> OwnedSemaphorePermit {
+        let turn = {
+            let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+            turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+            let turn = turns.entry(thread.to_owned());
+            turn.or_insert_with(|| Arc::new(Semaphore::new(1))).clone()
+        };
+        turn.acquire_owned().await.expect("it is never closed")
+    }
+
     fn say(&self, refused: Refused) {
         let now = Instant::now();
         let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);

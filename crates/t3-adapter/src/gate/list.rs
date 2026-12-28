@@ -89,6 +89,19 @@ pub(super) enum First {
     },
 }
 
+impl First {
+    /// The thread that is looked at. Nothing else that looks may come between that and the command. A project
+    /// is no thread's: no call on the list changes the folder of one.
+    pub fn thread(&self) -> Option<&str> {
+        match self {
+            Self::Nothing | Self::ProjectIsOf { .. } => None,
+            Self::SessionIsOf { thread, .. }
+            | Self::IsOver { thread }
+            | Self::IsABots { thread, .. } => Some(thread),
+        }
+    }
+}
+
 /// What a command comes to in a thread.
 #[derive(Debug, PartialEq)]
 pub(super) enum Of {

@@ -246,6 +246,90 @@ async fn a_message_goes_once_nothing_waits_for_another_instance() {
     assert_eq!(lab.t3.done(send).len(), 2);
 }
 
+/// What the gate sees of a thread is still so when the command gets there: one for the same thread waits until
+/// T3 Code is done with the one before, also when whoever sent that no longer waits for it. Else an answer that
+/// was looked at before a message, and came after it, would wait behind that one's turn for whatever instance the
+/// thread is on by then.
+#[tokio::test]
+async fn no_command_acts_on_what_was_so_before_another() {
+    let mut second = message("hi");
+    second["messageId"] = json!("foldbots-m2");
+    let answer = json!({ "requestId": "q", "answers": { "a": "b" } });
+    let detach = json!({ "providerSessionId": "session-9" });
+    let mode = json!({ "runtimeMode": "approval-required" });
+    // Each that looks before it acts, and whether it passes behind a message.
+    for (kind, over, passes) in [
+        ("runtime-request.respond", &answer, false),
+        ("thread.archive", &json!({}), false),
+        ("provider-session.detach", &detach, false),
+        (
+            "thread.user-input.dismiss",
+            &json!({ "requestId": "q" }),
+            true,
+        ),
+        ("message.dispatch", &second, true),
+        ("queue.resume", &json!({}), true),
+        ("thread.runtime-mode.set", &mode, true),
+    ] {
+        waits_for_the_message_before_it(kind, over, passes, "stays").await;
+    }
+    for leaves in ["interrupts", "goes"] {
+        waits_for_the_message_before_it("runtime-request.respond", &answer, false, leaves).await;
+    }
+}
+
+async fn waits_for_the_message_before_it(kind: &str, over: &Value, passes: bool, leaves: &str) {
+    let lab = Lab::new().await;
+    lab.t3.state().projects = vec![
+        json!({ "id": "of-lia", "title": "y", "workspaceRoot": lab.at("lia-project"), "deletedAt": null }),
+    ];
+    let mut other = Raw::open(&lab).await;
+    let made = other.commands("thread.create", thread("of-lia", "lia"));
+    made.await.expect("a thread");
+    let question = json!({
+        "id": "q", "threadId": "foldbots-t", "kind": "user_input", "status": "pending",
+        "responseCapability": { "type": "message" }
+    });
+    lab.t3.tell("runtime-request.updated", question);
+
+    let send = "message.dispatch";
+    lab.t3.hold(send, false);
+    let mut raw = Raw::open(&lab).await;
+    let mut first = message("oi");
+    first["type"] = json!(send);
+    first["threadId"] = json!("foldbots-t");
+    first["commandId"] = json!("foldbots-first");
+    let id = raw.asks("orchestration.dispatchCommand", first).await;
+    lab.t3.until(|state| state.holds).await;
+    match leaves {
+        "interrupts" => {
+            raw.says(json!({ "_tag": "Interrupt", "requestId": id }))
+                .await;
+            raw.hears().await.expect("its end");
+        }
+        "goes" => raw.socket.close(None).await.expect("closed"),
+        _ => {}
+    }
+    let before = lab.t3.done(kind).len();
+    let command = other.commands(kind, over.clone());
+    let does = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now = lab.t3.done(kind).len();
+        assert_eq!(now, before, "{kind} overtook, and the caller {leaves}");
+        // What only stops waits for nothing.
+        let mut third = Raw::open(&lab).await;
+        let stop = third.commands("thread.stop", json!({ "commandId": "foldbots-stop" }));
+        stop.await.expect("stops");
+        lab.t3.does_held();
+        lab.t3.answers_held();
+    };
+    let (answered, ()) = tokio::join!(command, does);
+    match passes {
+        true => drop(answered.expect(kind)),
+        false => assert_eq!(answered, refused(), "{kind}, and the caller {leaves}"),
+    }
+}
+
 /// Of what T3 Code has, the gate tells the bots' own: no provider, no title and no project of the owner's.
 #[tokio::test]
 async fn nothing_of_the_owners_own_is_told() {
