@@ -44,7 +44,12 @@ struct Held {
     place: BeganAt,
     /// The place of the work in which the bot gave its steps.
     steps_place: BeganAt,
+    /// How many new tries in a row the bot never came to.
+    lost: u32,
 }
+
+/// So many of those count no try. An engine whose bots never come up would go on for ever.
+const LOST_FOR_NOTHING: u32 = 3;
 
 /// A turn whose end the service did not hear.
 struct Open {
@@ -217,6 +222,7 @@ fn read_held(r: &Row<'_>) -> Sql<Held> {
         due: r.get("due")?,
         place: r.get("place")?,
         steps_place: r.get("steps_place")?,
+        lost: r.get("lost")?,
     })
 }
 
@@ -318,7 +324,7 @@ fn save(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
     tx.sql.execute(
         "UPDATE tasks SET title = ?2, steps = ?3, state = ?4, since = ?5, resumed_at = ?6, outcome = ?7,
            attempt = ?8, turns = ?9, turn = ?10, wait = ?11, due = ?12, ended_seq = ?13, place = ?14,
-           steps_place = ?15
+           steps_place = ?15, lost = ?16
          WHERE ord = ?1",
         params![
             held.ord,
@@ -335,7 +341,8 @@ fn save(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
             held.due,
             ended,
             held.place,
-            held.steps_place
+            held.steps_place,
+            held.lost
         ],
     )?;
     match &held.task.origin {
@@ -412,7 +419,7 @@ impl Held {
         if self.wait.is_some() || (!open.began && open.turn.attempt > 1) {
             self.task.resumed_at = Some(tx.now.timestamp());
         }
-        (self.wait, self.due) = (None, None);
+        (self.wait, self.due, self.lost) = (None, None, 0);
     }
 
     /// Whether the task goes on with this turn from now on: one of what the owner wrote while the steps left waited for
@@ -475,7 +482,7 @@ impl Held {
             self.task.resumed_at = Some(tx.now.timestamp());
         }
         self.place = self.place.max(place);
-        self.turn = Some(turn);
+        (self.turn, self.lost) = (Some(turn), 0);
         (self.wait, self.due) = (rests.then_some(Wait::Limit), None);
         Ok(())
     }
@@ -678,6 +685,7 @@ fn make(
         due: None,
         place: open.place,
         steps_place: None,
+        lost: 0,
     })
 }
 
@@ -874,7 +882,9 @@ fn has_ended(
         save(tx, held)?;
         return Ok(Ok(()));
     }
-    if stopped || never_came || is_away(tx) {
+    held.lost += u32::from(never_came);
+    let for_nothing = never_came && held.lost <= LOST_FOR_NOTHING;
+    if stopped || for_nothing || is_away(tx) {
         // No try is counted, and the next one comes as soon as the bot can work.
         (held.wait, held.due) = (Some(Wait::Try), Some(tx.age));
     } else {

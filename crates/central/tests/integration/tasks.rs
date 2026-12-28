@@ -1045,7 +1045,8 @@ async fn an_answer_lost_during_a_pause_goes_with_a_new_try_after_it() {
     assert!(all.iter().any(is_there), "{all:?}");
 }
 
-/// The same of a new try that waited there: the next one comes at once, and has the number of that one.
+/// The same of a new try that waited there: the next one comes at once, and has the number of that one. An engine whose
+/// provider never comes up would do that for ever. So from the fourth in a row on they count, and the task ends.
 #[tokio::test]
 async fn a_new_try_that_the_bot_never_came_to_is_made_again() {
     let mut lab = Lab::new().await;
@@ -1061,6 +1062,48 @@ async fn a_new_try_that_the_bot_never_came_to_is_made_again() {
         lost = lab.tried(handed + 1).await.turn;
         assert_eq!(lab.one_open().await.attempt, 2);
     }
+    // The bot comes to one, which is cut, and the next are the first in a row again.
+    lab.says(at(1, began(&lost))).await;
+    lab.says(at(1, ended(&lost, TurnEnd::Cut))).await;
+    for (attempt, wait) in [(3, Some(MINUTE * 5)), (3, None), (3, None), (3, None)] {
+        handed = lab.handed();
+        if let Some(wait) = wait {
+            lab.world.pass(wait);
+        } else {
+            lab.says(ended(&lost, TurnEnd::Cut)).await;
+        }
+        assert_eq!(lab.next(handed).await, stop(&lost));
+        lost = lab.tried(handed + 1).await.turn;
+        assert_eq!(lab.one_open().await.attempt, attempt);
+    }
+    lab.says(ended(&lost, TurnEnd::Cut)).await;
+    let over = lab.over_and_done().await;
+    assert!(matches!(over[0].outcome, Some(TaskOutcome::Failed(_))));
+}
+
+/// The wait of such a one is that of any other that counts, over a start of the service too.
+#[tokio::test]
+async fn the_fourth_try_in_a_row_that_the_bot_never_came_to_counts() {
+    let mut lab = Lab::new().await;
+    let (first, _) = lab.task().await;
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let mut lost = turn(&lab.writes("ch_bento", "do the rest").await, 1);
+    for _ in 0..4 {
+        let handed = lab.handed();
+        lab.says(ended(&lost, TurnEnd::Cut)).await;
+        assert_eq!(lab.next(handed).await, stop(&lost));
+        lost = lab.tried(handed + 1).await.turn;
+        assert_eq!(lab.one_open().await.attempt, 1);
+        lab.again().await;
+    }
+    let handed = lab.handed();
+    lab.says(ended(&lost, TurnEnd::Cut)).await;
+    lab.quiet(handed).await;
+    let waits = lab.one_open().await;
+    assert_eq!((waits.state, waits.attempt), (TaskState::Waiting, 2));
+    lab.world.pass(MINUTE);
+    assert_eq!(lab.next(handed).await, stop(&lost));
+    assert!(lab.tried(handed + 1).await.request.ends_with("do the rest"));
 }
 
 /// The bot asks something in one answer and is at the next one as the owner pauses it. Once it is resumed, their reply has

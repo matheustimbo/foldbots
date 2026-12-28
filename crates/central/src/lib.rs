@@ -403,7 +403,7 @@
 //! | `Failed`, `Cut`, with the computer out of reach | A new try once it is back (`serverOffline`) | No |
 //! | Any of those or `Stopped`, of a bot that was paused in it, or that the computer was asked to change | A new try once the bot may work | No |
 //! | `Stopped` otherwise | `cancelled`: somebody stopped it on the computer | |
-//! | `Cut`, of one that the bot never came to | A new try at once: the conversation it waited in is gone | No |
+//! | `Cut`, of one that the bot never came to | A new try at once: the conversation it waited in is gone. From the fourth in a row on, as any other `Cut` | No, and then yes |
 //! | `Limit` | A new try after 1 hour (`task_limit`) | No |
 //! | `LimitHeld` | Nothing: the engine goes on with the turn by itself, and says `Began` then. A `Limit` after it begins the hour | No |
 //! | `Held` | The word that the bot may work ([`Body::Resumed`](engine::Body::Resumed)), unless the owner paused it. So it is for what the owner writes while the steps left wait for them. The turn goes on being the same | |
@@ -454,8 +454,9 @@
 //! already.
 //!
 //! **An answer that the bot never came to,** as when its conversation is deleted, is not lost. When the bot has no other to
-//! come to and the task waits for the owner, there is a new try at once, and it counts none. Each new try brings the words
-//! of these answers after those of the first request, as many of the latest as one message can hold.
+//! come to and the task waits for the owner, there is a new try at once, and it counts none. When the bot
+//! does not come to that one either, the next comes as soon, three times in a row at most, and then they count. Each new
+//! try brings the words of these answers after those of the first request, as many of the latest as one message can hold.
 //!
 //! **When the engine's clock is set back,** a new try is still later than all before it, as the service made it after them.
 //! An answer of the owner's counts as an earlier one. So the bot does the work, and the task goes on saying that steps are

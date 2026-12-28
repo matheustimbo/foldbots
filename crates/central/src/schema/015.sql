@@ -17,6 +17,8 @@ ALTER TABLE tasks ADD COLUMN place INTEGER;
 ALTER TABLE tasks ADD COLUMN steps_place INTEGER;
 -- The messages of the owner's to it that the bot never came to, in JSON. Each new try brings their words.
 ALTER TABLE tasks ADD COLUMN unheard TEXT NOT NULL DEFAULT '[]';
+-- How many new tries in a row the bot never came to.
+ALTER TABLE tasks ADD COLUMN lost INTEGER NOT NULL DEFAULT 0;
 
 -- Until now any turn was the owner's word after `left_ord`, while no other answer was at work.
 UPDATE turns SET for_task = (
