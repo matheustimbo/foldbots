@@ -173,6 +173,11 @@ The places are in a drawer, at every width. The button at the left of the list o
 The shell keeps a page, and the list, over a phone's keyboard (`AboveKeyboard`). What is in them finds no `viewInsets`,
 and makes no room of its own.
 
+**What a height decides must not change which widgets are around a field.** A keyboard that comes makes the page low, and a
+field that is made anew closes the keyboard that it just opened: the owner sees none at all. Build the same widgets at each
+height, or give the field a `GlobalKey`. `test/shell/keyboard_test.dart` goes through the pages with a field in the window
+of an iPad on its side, where the keyboard leaves the least room.
+
 The page is the same widget at every width, so a window that changes keeps what was written in it. Read the
 width with `context.shellWidth`, and `.beside` for "the list is next to this".
 
@@ -398,6 +403,17 @@ are read and built again.
   `web/index.html`. The policy forbids a `base` element, so the page has none, and works only at the root.
 - Flutter's engine disables a text field whose `Semantics` does not say `enabled: true`, once a screen reader is
   on. `test/ui/fields_test.dart` holds that ours say it.
+
+### The keyboard of an iPad and an iPhone
+
+The tests have the keyboard's room and not the keyboard. To see it in Safari, on a Mac:
+
+1. `flutter build web --release --wasm --no-web-resources-cdn --enable-wasm-deferred-loading -t test/demo/main.dart -o <folder>`,
+   and serve the folder on a free port of `127.0.0.1`, with `application/wasm` for `.wasm`.
+2. Make a simulator with `xcrun simctl create`, and turn off I/O > Keyboard > Connect Hardware Keyboard: with it on, no
+   keyboard comes to any field.
+3. Open `http://localhost:<port>/#/novo-bot` in its Safari with a second tab open, on its side, and tap `Nome`. The
+   keyboard comes and stays, and the field is over it. Then the same upright, and in the other pages with a field.
 
 ### Letters the fonts do not have
 
