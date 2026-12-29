@@ -7,6 +7,8 @@
 apple_team_file="$HOME/.config/foldbots/apple-team"
 
 stop() { printf 'FAIL %s\n' "$@" >&2; exit 1; }
+# Nothing is wrong, and the same may go through later. tool/mac_follow.sh tells it apart by the status.
+not_now() { printf 'FAIL %s\n' "$@" >&2; exit 75; }
 
 # Puts the team in $apple_team, or nothing when this Mac names none. A file that is not as it has to be is no "none".
 read_apple_team() {
@@ -56,14 +58,23 @@ clean_up() { :; }
 at_exit() {
   [ -n "$has_lock" ] || return 0
   clean_up
-  rmdir "$lock"
+  rm -rf "$lock"
+}
+# A lock that is older than the last start of this computer is of nobody: a laptop loses power. Of two that find it so, the
+# one that makes the folder in it has it, and that also makes it a lock of now. The folder has the start in its name, for
+# the one who took it over may lose power too.
+take_over() {
+  local started
+  started="$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9][0-9]*\),.*/\1/p')"
+  [ -n "$started" ] && [ "$(stat -f %m "$lock" 2>/dev/null || echo "$started")" -lt "$started" ] &&
+    mkdir "$lock/after-$started" 2>/dev/null
 }
 take_lock() {
   mkdir -p "$HOME/Applications" "$(dirname "$log")"
   trap at_exit EXIT
   trap 'exit 1' INT TERM HUP
-  mkdir "$lock" 2>/dev/null ||
-    stop "another run is going. If there is none, one was killed: rmdir '$lock' and run this again, which puts back an app that it had moved away"
+  mkdir "$lock" 2>/dev/null || take_over ||
+    not_now "another run is going. If there is none, one was killed: rm -r '$lock' and run this again, which puts back an app that it had moved away"
   has_lock=yes
   rm -f "$log"
   (umask 077 && : >"$log")

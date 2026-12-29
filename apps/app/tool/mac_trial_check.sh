@@ -2,10 +2,20 @@
 # The cases of tool/mac_trial.sh and tool/iphone_trial.sh, on a Mac: what they refuse, keep and replace. The Flutter is a stand-in that makes a
 # small signed bundle, and the checkout and the home are temporary ones: the owner's app, login keychain and certificates
 # have no part in it, nor has any device. No team can sign here: the stand-in for codesign says the one that a bundle names.
+#
+#   apps/app/tool/mac_trial_check.sh [part...]     all of them, at once, or those: install refuse moves swap iphone
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname)" = Darwin ] || { echo "FAIL this needs a Mac: it signs and replaces a Mac app" >&2; exit 1; }
 command -v cc >/dev/null || { echo "FAIL this needs a C compiler: xcode-select --install" >&2; exit 1; }
+if [ "$#" != 1 ]; then
+  # shellcheck source=scripts/at-once.sh
+  source ../../scripts/at-once.sh
+  [ "$#" -gt 0 ] || set -- refuse moves swap install iphone
+  for part in "$@"; do at_once "$part" tool/mac_trial_check.sh "$part"; done
+  all_ended
+  exit
+fi
 
 lab="$(cd "$(mktemp -d)" && pwd -P)"
 running=
@@ -13,6 +23,7 @@ trap '[ -z "$running" ] || kill "$running" 2>/dev/null || true; rm -rf "$lab"' E
 pinned="$(sed -n 's/.*"flutter": *"\([^"]*\)".*/\1/p' ../../.fvmrc)"
 home="$lab/home"
 app="$home/Applications/FoldBots.app"
+new="$home/Applications/FoldBots new.app"
 made="$lab/made/FoldBots.app"
 repo="$lab/repo"
 products="$repo/apps/app/build/macos/Build/Products/Profile"
@@ -125,230 +136,7 @@ has() {
   [ "$(ls -A "$home/Applications")" = FoldBots.app ] || fail "$2: something was left beside the app"
 }
 
-fresh
-trial
-[ "$status" = 0 ] || fail "first install"
-has new "first install"
-[ "$(cat "$lab/asked")" = "build macos --profile|-||none" ] || fail "first install: not a profile build free of the signing of the environment"
-echo "ok puts a profile build there, signed ad hoc whatever the environment says"
-
-fresh; bundle "$app" old
-trial
-[ "$status" = 0 ] || fail "replace"
-has new "replace"
-says "dev.foldbots.app.trial" "replace"
-echo "ok replaces the old one, and says what becomes of its login"
-
-# Xcode leaves in the bundle what an earlier build put there, and the seal of the new one does not have it.
-fresh; mkdir -p "$products/FoldBots.app/Contents/Resources"; touch "$products/FoldBots.app/Contents/Resources/of-before"
-trial
-[ "$status" = 0 ] || fail "after another build"
-has new "after another build"
-echo "ok takes nothing of an earlier build"
-
-fresh; bundle "$app" old; echo 'CODE_SIGN_IDENTITY[sdk=macosx*] = Apple Development' >"$repo/apps/app/macos/Local.xcconfig"
-trial
-[ "$status" != 0 ] || fail "a certificate in the project"
-has old "a certificate in the project"
-[ ! -e "$lab/asked" ] || fail "a certificate in the project: it built first"
-echo "ok refuses a project that names a certificate, before the build"
-
-fresh; bundle "$app" old; touch "$lab/build-fails"
-trial
-[ "$status" != 0 ] || fail "a build that fails"
-has old "a build that fails"
-echo "ok keeps the old one when the build fails"
-
-fresh; bundle "$app" old
-"$app/Contents/MacOS/FoldBots" & running=$!
-sleep 1
-trial
-[ "$status" != 0 ] || fail "running"
-has old "running"
-says "is running" "running"
-[ ! -e "$lab/asked" ] || fail "running: it built first"
-kill -0 "$running" || fail "running: it ended the app"
-kill "$running"; wait "$running" 2>/dev/null || true; running=
-echo "ok refuses while the app runs, before the build, and leaves it running"
-
-fresh; bundle "$app" old; touch "$lab/opens-meanwhile"
-trial
-running="$(cat "$lab/opened")"
-[ "$status" != 0 ] || fail "opened during the build"
-has old "opened during the build"
-says "is running" "opened during the build"
-kill "$running"; running=
-echo "ok refuses when the app was opened during the build"
-
-fresh; bundle "$app" old
-bundle "$made" new dev.foldbots.app ABCDE12345
-trial
-[ "$status" != 0 ] || fail "a team"
-has old "a team"
-says "team" "a team"
-echo "ok refuses a build that carries a team"
-
-fresh; bundle "$app" old; touch "$made/Contents/embedded.provisionprofile"; codesign --force --sign - "$made" 2>/dev/null
-trial
-[ "$status" != 0 ] || fail "a provisioning profile"
-has old "a provisioning profile"
-echo "ok refuses a build with a provisioning profile"
-
-fresh; bundle "$app" old com.example.other
-trial
-[ "$status" != 0 ] || fail "another app"
-has old "another app"
-[ ! -e "$lab/asked" ] || fail "another app: it built first"
-echo "ok leaves alone what is not a trial of FoldBots"
-
-fresh; bundle "$lab/comes-meanwhile" other com.example.other
-trial
-[ "$status" != 0 ] || fail "another app put there during the build"
-has other "another app put there during the build"
-says "is not a trial" "another app put there during the build"
-echo "ok leaves alone another app that was put there during the build"
-
 team() { mkdir -p "$home/.config/foldbots"; printf '%s\n' "${1:-ABCDE12345}" >"$home/.config/foldbots/apple-team"; chmod "${2:-600}" "$home/.config/foldbots/apple-team"; }
-
-fresh; team; bundle "$app" old; bundle "$made" new dev.foldbots.app ABCDE12345
-trial
-[ "$status" = 0 ] || fail "the owner's team"
-has new "the owner's team"
-[ "$(cat "$lab/asked")" = "build macos --profile|Apple Development|ABCDE12345|none" ] || fail "the owner's team: not asked for in the build"
-! grep -q ABCDE12345 "$lab/said" || fail "the owner's team: its id was said"
-says "dev.foldbots.app.trial" "the owner's team, the first time"
-trial
-[ "$status" = 0 ] || fail "the owner's team, again"
-bundle "$made" newer dev.foldbots.app ABCDE12345
-trial
-has newer "the owner's team, a newer version"
-! grep -q dev.foldbots.app.trial "$lab/said" || fail "the owner's team, a newer version: it says that the login may be lost"
-echo "ok signs with the team that this Mac names, never says its id, and warns only at the change of signature"
-
-for signed in "" ZZZZZ99999; do
-  fresh; team; bundle "$app" old; bundle "$made" new dev.foldbots.app "$signed"
-  trial
-  [ "$status" != 0 ] || fail "signed by another"
-  has old "signed by another"
-done
-echo "ok refuses a build that another team signed, or none"
-
-for wrong in "ABCDE12345 644" "short 600"; do
-  fresh; bundle "$app" old
-  # shellcheck disable=SC2086 # Two words: the line and the mode.
-  team $wrong
-  trial
-  [ "$status" != 0 ] || fail "a team's file: $wrong"
-  has old "a team's file: $wrong"
-  [ ! -e "$lab/asked" ] || fail "a team's file: it built first"
-done
-echo "ok refuses a team's file that others read or that names no team, and never goes on without"
-
-fresh; bundle "$app" old
-"$app/Contents/MacOS/FoldBots" & running=$!
-sleep 1
-trial --beside
-[ "$status" = 0 ] || fail "beside"
-[ "$(cat "$app/Contents/Resources/version")" = old ] || fail "beside: it changed the app that runs"
-[ "$(cat "$home/Applications/FoldBots new.app/Contents/Resources/version")" = new ] || fail "beside: the new one is not there"
-kill -0 "$running" || fail "beside: it ended the app"
-kill "$running"; wait "$running" 2>/dev/null || true; running=
-trial
-[ "$status" = 0 ] || fail "after beside"
-has new "after beside"
-echo "ok leaves a new one beside an app that runs, and takes it away once the app is replaced"
-
-fresh; team; bundle "$app" old; bundle "$made" new dev.foldbots.app ABCDE12345
-framework "$made/Contents/Frameworks" ABCDE12345; codesign --force --sign - "$made" 2>/dev/null
-trial
-[ "$status" = 0 ] || fail "a framework of the team"
-bundle "$app" old; framework "$made/Contents/Frameworks" ZZZZZ99999; codesign --force --sign - "$made" 2>/dev/null
-trial
-[ "$status" != 0 ] || fail "a framework of another team"
-has old "a framework of another team"
-echo "ok looks at the signature of each framework too"
-
-fresh; bundle "$app" old; team; mv "$home/.config/foldbots/apple-team" "$home/elsewhere"
-ln -s "$home/elsewhere" "$home/.config/foldbots/apple-team"
-chmod -h 600 "$home/.config/foldbots/apple-team"
-trial
-[ "$status" != 0 ] && [ ! -e "$lab/asked" ] || fail "a team's file that is a link"
-has old "a team's file that is a link"
-echo "ok refuses a team's file that is a link"
-
-fresh; bundle "$app" old; touch "$made/Contents/Resources/after-the-seal"
-trial
-[ "$status" != 0 ] || fail "a broken seal"
-has old "a broken seal"
-fresh; bundle "$app" old; touch "$lab/copy-differs"
-trial
-[ "$status" != 0 ] || fail "a copy that is not the build"
-has old "a copy that is not the build"
-echo "ok checks the very copy that it installs"
-
-fresh; bundle "$app" old; touch "$lab/slow"
-trial & first=$!
-for _ in $(seq 50); do [ ! -e "$lab/asked" ] || break; sleep 0.1; done
-cp "$lab/said" "$lab/said-first" 2>/dev/null || true
-if HOME="$home" LAB="$lab" PATH="$lab/bin:$PATH" FOLDBOTS_FLUTTER="$lab/sdk" "$repo/apps/app/tool/mac_trial.sh" >"$lab/second" 2>&1; then
-  fail "two at once: the second went on"
-fi
-grep -qF "$home/Applications/.foldbots-trial.lock" "$lab/second" || fail "two at once: the second does not name the lock"
-wait "$first"
-has new "two at once"
-[ "$(wc -l <"$lab/asked")" -eq 1 ] || fail "two at once: both built"
-echo "ok one run at a time"
-
-fresh; bundle "$app" old; echo TERM >"$lab/signal"
-trial
-[ "$status" != 0 ] || fail "ended between the moves"
-has old "ended between the moves"
-for which in "" --beside; do
-  fresh; bundle "$app" old; bundle "$home/Applications/FoldBots new.app" old-beside; echo KILL >"$lab/signal"
-  gone="$app"; [ -z "$which" ] || gone="$home/Applications/FoldBots new.app"
-  trial ${which:+"$which"} 2>/dev/null
-  [ ! -e "$gone" ] || fail "killed between the moves: the case did not come about"
-  rm "$lab/signal"; touch "$lab/build-fails"
-  trial
-  says ".foldbots-trial.lock" "killed between the moves"
-  [ ! -e "$gone" ] || fail "killed between the moves: it went on over the lock"
-  rmdir "$home/Applications/.foldbots-trial.lock"
-  trial
-  [ "$(cat "$app/Contents/Resources/version")" = old ] || fail "killed between the moves: the app is not back"
-  [ "$(cat "$home/Applications/FoldBots new.app/Contents/Resources/version")" = old-beside ] || fail "killed between the moves: the one beside is not back"
-  [ "$(find "$home/Applications" -maxdepth 1 -name '.*' | wc -l)" -eq 0 ] || fail "killed between the moves: something was left"
-done
-echo "ok puts the old app back after a signal, and in the next run after a kill"
-
-fresh; bundle "$app" old
-"$app/Contents/MacOS/FoldBots" & running=$!
-sleep 1
-before="sandbox-exec -f $lab/no-lsof.sb"
-printf '(version 1)(allow default)(deny process-exec (literal "/usr/sbin/lsof"))' >"$lab/no-lsof.sb"
-trial
-before=
-[ "$status" != 0 ] || fail "no lsof"
-has old "no lsof"
-[ ! -e "$lab/asked" ] || fail "no lsof: it built first"
-kill "$running"; wait "$running" 2>/dev/null || true; running=
-echo "ok stops when it cannot tell whether the app runs"
-
-new="$home/Applications/FoldBots new.app"
-fresh; bundle "$app" old; bundle "$new" old-beside
-"$new/Contents/MacOS/FoldBots" & running=$!
-sleep 1
-trial --beside
-[ "$status" != 0 ] || fail "the one beside runs"
-trial
-[ "$status" = 0 ] || fail "the one beside runs: the plain run"
-[ "$(cat "$new/Contents/Resources/version" 2>/dev/null)" = old-beside ] || fail "the one beside runs: it was taken away"
-kill "$running"; wait "$running" 2>/dev/null || true; running=
-fresh; bundle "$new" theirs com.example.other
-trial
-[ "$status" = 0 ] || fail "another app beside"
-[ "$(cat "$new/Contents/Resources/version" 2>/dev/null)" = theirs ] || fail "another app beside: it was taken away"
-echo "ok takes away what is beside only when it is a trial that does not run"
-
 secret="Apple Development: Somebody (ABCDE12345) on Somebody's iPhone 00008150-001122334455667A"
 # quiet <case> <log>: what went wrong is in the owner's own file, and not in what was said.
 quiet() {
@@ -359,72 +147,396 @@ quiet() {
   grep -qF "$secret" "$home/Library/Logs/FoldBots/$2" || fail "$1: the file does not have it"
   [ "$(stat -f %Lp "$home/Library/Logs/FoldBots/$2")" = 600 ] || fail "$1: others can read the file"
 }
-fresh; team; bundle "$app" old; printf '%s\n' "$secret" >"$lab/build-fails"
-trial
-quiet "what a build says" mac_trial.log
-has old "what a build says"
-echo "ok says nothing of what a build that failed says, but where to read it"
 
-script=iphone_trial.sh
-phone() { printf '{"identifier":"%s","hardwareProperties":{"reality":"physical","deviceType":"iPhone","marketingName":"%s"},"connectionProperties":{"pairingState":"%s"}}' "$@"; }
-devices() { (IFS=,; printf '{"result":{"devices":[%s]}}' "$*") >"$lab/devices"; }
-runner() {
-  bundle "$lab/flat" new
-  rm -rf "$lab/made/Runner.app"; mkdir -p "$lab/made/Runner.app"
-  cp "$lab/program" "$lab/made/Runner.app/FoldBots"
-  cp "$lab/flat/Contents/Info.plist" "$lab/made/Runner.app/"
-  printf '%s' "$1" >"$lab/made/Runner.app/team"
-  codesign --force --sign - "$lab/made/Runner.app" 2>/dev/null
+install_cases() {
+  fresh
+  trial
+  [ "$status" = 0 ] || fail "first install"
+  has new "first install"
+  [ "$(cat "$lab/asked")" = "build macos --profile|-||none" ] || fail "first install: not a profile build free of the signing of the environment"
+  echo "ok puts a profile build there, signed ad hoc whatever the environment says"
+
+  fresh; bundle "$app" old
+  trial
+  [ "$status" = 0 ] || fail "replace"
+  has new "replace"
+  says "dev.foldbots.app.trial" "replace"
+  echo "ok replaces the old one, and says what becomes of its login"
+
+  # Xcode leaves in the bundle what an earlier build put there, and the seal of the new one does not have it.
+  fresh; mkdir -p "$products/FoldBots.app/Contents/Resources"; touch "$products/FoldBots.app/Contents/Resources/of-before"
+  trial
+  [ "$status" = 0 ] || fail "after another build"
+  has new "after another build"
+  echo "ok takes nothing of an earlier build"
+
+  fresh; bundle "$app" old; echo 'CODE_SIGN_IDENTITY[sdk=macosx*] = Apple Development' >"$repo/apps/app/macos/Local.xcconfig"
+  trial
+  [ "$status" != 0 ] || fail "a certificate in the project"
+  has old "a certificate in the project"
+  [ ! -e "$lab/asked" ] || fail "a certificate in the project: it built first"
+  echo "ok refuses a project that names a certificate, before the build"
+
+  fresh; bundle "$app" old; touch "$lab/build-fails"
+  trial
+  [ "$status" != 0 ] || fail "a build that fails"
+  has old "a build that fails"
+  echo "ok keeps the old one when the build fails"
+
+  fresh; bundle "$app" old
+  "$app/Contents/MacOS/FoldBots" & running=$!
+  sleep 1
+  trial
+  [ "$status" != 0 ] || fail "running"
+  has old "running"
+  says "is running" "running"
+  [ ! -e "$lab/asked" ] || fail "running: it built first"
+  kill -0 "$running" || fail "running: it ended the app"
+  kill "$running"; wait "$running" 2>/dev/null || true; running=
+  echo "ok refuses while the app runs, before the build, and leaves it running"
+
+  fresh; bundle "$app" old; touch "$lab/opens-meanwhile"
+  trial
+  running="$(cat "$lab/opened")"
+  [ "$status" != 0 ] || fail "opened during the build"
+  has old "opened during the build"
+  says "is running" "opened during the build"
+  kill "$running"; running=
+  echo "ok refuses when the app was opened during the build"
+
+  fresh; bundle "$app" old
+  bundle "$made" new dev.foldbots.app ABCDE12345
+  trial
+  [ "$status" != 0 ] || fail "a team"
+  has old "a team"
+  says "team" "a team"
+  echo "ok refuses a build that carries a team"
+
+  fresh; bundle "$app" old; touch "$made/Contents/embedded.provisionprofile"; codesign --force --sign - "$made" 2>/dev/null
+  trial
+  [ "$status" != 0 ] || fail "a provisioning profile"
+  has old "a provisioning profile"
+  echo "ok refuses a build with a provisioning profile"
+
+  fresh; bundle "$app" old com.example.other
+  trial
+  [ "$status" != 0 ] || fail "another app"
+  has old "another app"
+  [ ! -e "$lab/asked" ] || fail "another app: it built first"
+  echo "ok leaves alone what is not a trial of FoldBots"
+
+  fresh; bundle "$lab/comes-meanwhile" other com.example.other
+  trial
+  [ "$status" != 0 ] || fail "another app put there during the build"
+  has other "another app put there during the build"
+  says "is not a trial" "another app put there during the build"
+  echo "ok leaves alone another app that was put there during the build"
 }
 
-fresh; team; runner ABCDE12345; devices "$(phone one "iPhone 17" paired)" "$(phone two "iPhone 11" unpaired)"
-trial
-[ "$status" = 0 ] || fail "iphone"
-grep -q -- "--device one .*/Runner.app" "$lab/installed" || fail "iphone: not installed on the paired one"
-[ "$(cat "$lab/asked")" = "build ios --release|none|ABCDE12345|none" ] || fail "iphone: not a release build of the team"
-! grep -q ABCDE12345 "$lab/said" || fail "iphone: the team's id was said"
-echo "ok puts a release build of the team on the one paired iPhone"
+refuse_cases() {
+  fresh; team; bundle "$app" old; bundle "$made" new dev.foldbots.app ABCDE12345
+  trial
+  [ "$status" = 0 ] || fail "the owner's team"
+  has new "the owner's team"
+  [ "$(cat "$lab/asked")" = "build macos --profile|Apple Development|ABCDE12345|none" ] || fail "the owner's team: not asked for in the build"
+  ! grep -q ABCDE12345 "$lab/said" || fail "the owner's team: its id was said"
+  says "dev.foldbots.app.trial" "the owner's team, the first time"
+  trial
+  [ "$status" = 0 ] || fail "the owner's team, again"
+  bundle "$made" newer dev.foldbots.app ABCDE12345
+  trial
+  has newer "the owner's team, a newer version"
+  ! grep -q dev.foldbots.app.trial "$lab/said" || fail "the owner's team, a newer version: it says that the login may be lost"
+  echo "ok signs with the team that this Mac names, never says its id, and warns only at the change of signature"
 
-fresh; team; devices "$(phone one "iPhone 17" paired)" "$(phone two "iPhone 11" paired)"
-trial
-[ "$status" != 0 ] && [ ! -e "$lab/asked" ] || fail "two iphones"
-says "iPhone 17, iPhone 11" "two iphones"
-trial "iPhone 11"
-[ "$status" = 0 ] || fail "two iphones, one named"
-grep -q -- "--device two " "$lab/installed" || fail "two iphones: not the named one"
-echo "ok never chooses among iPhones"
+  for signed in "" ZZZZZ99999; do
+    fresh; team; bundle "$app" old; bundle "$made" new dev.foldbots.app "$signed"
+    trial
+    [ "$status" != 0 ] || fail "signed by another"
+    has old "signed by another"
+  done
+  echo "ok refuses a build that another team signed, or none"
 
-fresh; team; runner ZZZZZ99999; devices "$(phone one "iPhone 17" paired)"
-trial
-[ "$status" != 0 ] && [ ! -e "$lab/installed" ] || fail "iphone, another team"
-fresh
-trial
-[ "$status" != 0 ] && [ ! -e "$lab/asked" ] || fail "iphone, no team"
-echo "ok puts nothing on an iPhone that the owner's team did not sign"
+  for wrong in "ABCDE12345 644" "short 600"; do
+    fresh; bundle "$app" old
+    # shellcheck disable=SC2086 # Two words: the line and the mode.
+    team $wrong
+    trial
+    [ "$status" != 0 ] || fail "a team's file: $wrong"
+    has old "a team's file: $wrong"
+    [ ! -e "$lab/asked" ] || fail "a team's file: it built first"
+  done
+  echo "ok refuses a team's file that others read or that names no team, and never goes on without"
 
-fresh; team; runner ABCDE12345; devices "$(phone one "iPhone 17" paired)"; framework "$lab/made/Runner.app/Frameworks" ABCDE12345
-codesign --force --sign - "$lab/made/Runner.app" 2>/dev/null
-trial
-[ "$status" = 0 ] || fail "iphone, a framework of the team"
-rm "$lab/installed"; framework "$lab/made/Runner.app/Frameworks" ZZZZZ99999
-codesign --force --sign - "$lab/made/Runner.app" 2>/dev/null
-trial
-[ "$status" != 0 ] && [ ! -e "$lab/installed" ] || fail "iphone, a framework of another team"
-fresh; team; runner ABCDE12345; touch "$lab/made/Runner.app/after-the-seal"
-trial
-[ "$status" != 0 ] && [ ! -e "$lab/installed" ] || fail "iphone, a broken seal"
-echo "ok puts nothing on an iPhone with a framework of another or a broken seal"
+  fresh; bundle "$app" old
+  "$app/Contents/MacOS/FoldBots" & running=$!
+  sleep 1
+  trial --beside
+  [ "$status" = 0 ] || fail "beside"
+  [ "$(cat "$app/Contents/Resources/version")" = old ] || fail "beside: it changed the app that runs"
+  [ "$(cat "$home/Applications/FoldBots new.app/Contents/Resources/version")" = new ] || fail "beside: the new one is not there"
+  kill -0 "$running" || fail "beside: it ended the app"
+  kill "$running"; wait "$running" 2>/dev/null || true; running=
+  trial
+  [ "$status" = 0 ] || fail "after beside"
+  has new "after beside"
+  echo "ok leaves a new one beside an app that runs, and takes it away once the app is replaced"
 
-fresh; team; runner ABCDE12345; devices "$(phone one-id "iPhone 17" paired)"; printf 'one-id %s\n' "$secret" >"$lab/phone-refuses"
-trial
-quiet "what the iPhone says" iphone_trial.log
-fresh; team; printf '%s\n' "$secret" >"$lab/build-fails"
-trial
-quiet "what an iPhone build says" iphone_trial.log
-echo "ok says nothing of what the iPhone or its build says, but where to read it"
+  fresh; team; bundle "$app" old; bundle "$made" new dev.foldbots.app ABCDE12345
+  framework "$made/Contents/Frameworks" ABCDE12345; codesign --force --sign - "$made" 2>/dev/null
+  trial
+  [ "$status" = 0 ] || fail "a framework of the team"
+  bundle "$app" old; framework "$made/Contents/Frameworks" ZZZZZ99999; codesign --force --sign - "$made" 2>/dev/null
+  trial
+  [ "$status" != 0 ] || fail "a framework of another team"
+  has old "a framework of another team"
+  echo "ok looks at the signature of each framework too"
 
-fresh; team; devices "$(phone one "iPhone 17" paired)" "$(phone two "iPhone 17" paired)"
-trial "iPhone 17"
-[ "$status" != 0 ] && [ ! -e "$lab/asked" ] || fail "two of one model"
-says "unpair one" "two of one model"
-echo "ok says what to do with two iPhones of one model"
+  fresh; bundle "$app" old; team; mv "$home/.config/foldbots/apple-team" "$home/elsewhere"
+  ln -s "$home/elsewhere" "$home/.config/foldbots/apple-team"
+  chmod -h 600 "$home/.config/foldbots/apple-team"
+  trial
+  [ "$status" != 0 ] && [ ! -e "$lab/asked" ] || fail "a team's file that is a link"
+  has old "a team's file that is a link"
+  echo "ok refuses a team's file that is a link"
+
+  fresh; bundle "$app" old; touch "$made/Contents/Resources/after-the-seal"
+  trial
+  [ "$status" != 0 ] || fail "a broken seal"
+  has old "a broken seal"
+  fresh; bundle "$app" old; touch "$lab/copy-differs"
+  trial
+  [ "$status" != 0 ] || fail "a copy that is not the build"
+  has old "a copy that is not the build"
+  echo "ok checks the very copy that it installs"
+}
+
+moves_cases() {
+  fresh; bundle "$app" old; touch "$lab/slow"
+  trial & first=$!
+  for _ in $(seq 50); do [ ! -e "$lab/asked" ] || break; sleep 0.1; done
+  cp "$lab/said" "$lab/said-first" 2>/dev/null || true
+  if HOME="$home" LAB="$lab" PATH="$lab/bin:$PATH" FOLDBOTS_FLUTTER="$lab/sdk" "$repo/apps/app/tool/mac_trial.sh" >"$lab/second" 2>&1; then
+    fail "two at once: the second went on"
+  fi
+  grep -qF "$home/Applications/.foldbots-trial.lock" "$lab/second" || fail "two at once: the second does not name the lock"
+  wait "$first"
+  has new "two at once"
+  [ "$(wc -l <"$lab/asked")" -eq 1 ] || fail "two at once: both built"
+  echo "ok one run at a time"
+
+  fresh; bundle "$app" old; echo TERM >"$lab/signal"
+  trial
+  [ "$status" != 0 ] || fail "ended between the moves"
+  has old "ended between the moves"
+  for which in "" --beside; do
+    fresh; bundle "$app" old; bundle "$home/Applications/FoldBots new.app" old-beside; echo KILL >"$lab/signal"
+    gone="$app"; [ -z "$which" ] || gone="$home/Applications/FoldBots new.app"
+    trial ${which:+"$which"} 2>/dev/null
+    [ ! -e "$gone" ] || fail "killed between the moves: the case did not come about"
+    rm "$lab/signal"; touch "$lab/build-fails"
+    trial
+    says ".foldbots-trial.lock" "killed between the moves"
+    [ ! -e "$gone" ] || fail "killed between the moves: it went on over the lock"
+    rmdir "$home/Applications/.foldbots-trial.lock"
+    trial
+    [ "$(cat "$app/Contents/Resources/version")" = old ] || fail "killed between the moves: the app is not back"
+    [ "$(cat "$home/Applications/FoldBots new.app/Contents/Resources/version")" = old-beside ] || fail "killed between the moves: the one beside is not back"
+    [ "$(find "$home/Applications" -maxdepth 1 -name '.*' | wc -l)" -eq 0 ] || fail "killed between the moves: something was left"
+  done
+  echo "ok puts the old app back after a signal, and in the next run after a kill"
+
+  fresh; bundle "$app" old
+  "$app/Contents/MacOS/FoldBots" & running=$!
+  sleep 1
+  before="sandbox-exec -f $lab/no-lsof.sb"
+  printf '(version 1)(allow default)(deny process-exec (literal "/usr/sbin/lsof"))' >"$lab/no-lsof.sb"
+  trial
+  before=
+  [ "$status" != 0 ] || fail "no lsof"
+  has old "no lsof"
+  [ ! -e "$lab/asked" ] || fail "no lsof: it built first"
+  kill "$running"; wait "$running" 2>/dev/null || true; running=
+  echo "ok stops when it cannot tell whether the app runs"
+
+  fresh; bundle "$app" old; bundle "$new" old-beside
+  "$new/Contents/MacOS/FoldBots" & running=$!
+  sleep 1
+  trial --beside
+  [ "$status" != 0 ] || fail "the one beside runs"
+  trial
+  [ "$status" = 0 ] || fail "the one beside runs: the plain run"
+  [ "$(cat "$new/Contents/Resources/version" 2>/dev/null)" = old-beside ] || fail "the one beside runs: it was taken away"
+  kill "$running"; wait "$running" 2>/dev/null || true; running=
+  fresh; bundle "$new" theirs com.example.other
+  trial
+  [ "$status" = 0 ] || fail "another app beside"
+  [ "$(cat "$new/Contents/Resources/version" 2>/dev/null)" = theirs ] || fail "another app beside: it was taken away"
+  echo "ok takes away what is beside only when it is a trial that does not run"
+
+  fresh; team; bundle "$app" old; printf '%s\n' "$secret" >"$lab/build-fails"
+  trial
+  quiet "what a build says" mac_trial.log
+  has old "what a build says"
+  echo "ok says nothing of what a build that failed says, but where to read it"
+}
+
+swap_cases() {
+  swaps() { [ ! -e "$lab/asked" ] || fail "$1: it built"; }
+  fresh; team; bundle "$app" old; bundle "$new" waiting dev.foldbots.app ABCDE12345
+  trial --swap
+  [ "$status" = 0 ] || fail "swap"
+  has waiting "swap"
+  swaps "swap"
+  fresh; bundle "$new" waiting
+  trial --swap
+  [ "$status" = 0 ] || fail "swap with no app there"
+  has waiting "swap with no app there"
+  echo "ok --swap puts the one beside in the place of the app, and builds nothing"
+
+  # What each case has beside the app, and the app stays the old one.
+  kept_by_swap() {
+    [ "$status" != 0 ] || fail "$1"
+    [ "$(cat "$app/Contents/Resources/version")" = old ] || fail "$1: the app was replaced"
+    swaps "$1"
+  }
+  fresh; bundle "$app" old
+  trial --swap
+  kept_by_swap "swap with nothing beside"
+  bundle "$new" theirs com.example.other
+  trial --swap
+  kept_by_swap "swap with another app beside"
+  [ -e "$new" ] || fail "swap with another app beside: it was taken away"
+  bundle "$new" waiting; touch "$new/Contents/Resources/after-the-seal"
+  trial --swap
+  kept_by_swap "swap with a broken seal"
+  bundle "$new" waiting; touch "$new/Contents/embedded.provisionprofile"; codesign --force --sign - "$new" 2>/dev/null
+  trial --swap
+  kept_by_swap "swap with a provisioning profile"
+  team; bundle "$new" waiting
+  trial --swap
+  kept_by_swap "swap with one that the team did not sign"
+  echo "ok --swap refuses what a plain run would not install"
+
+  for open in "$app" "$new"; do
+    fresh; bundle "$app" old; bundle "$new" waiting
+    "$open/Contents/MacOS/FoldBots" & running=$!
+    sleep 1
+    trial --swap
+    kept_by_swap "swap while one runs"
+    [ "$status" = 75 ] || fail "swap while one runs: it does not say that it is only not now"
+    kill -0 "$running" || fail "swap while one runs: it ended the app"
+    kill "$running"; wait "$running" 2>/dev/null || true; running=
+  done
+  echo "ok --swap waits for both apps to be closed"
+
+  for signal in TERM KILL; do
+    fresh; bundle "$app" old; bundle "$new" waiting; echo "$signal" >"$lab/signal"
+    trial --swap 2>/dev/null
+    [ "$status" != 0 ] || fail "swap ended by $signal"
+    rm "$lab/signal"
+    # The computer starts again after the kill.
+    if [ "$signal" = KILL ]; then
+      [ ! -e "$app" ] || fail "swap ended by $signal: the case did not come about"
+      touch -t 200001010000 "$home/Applications/.foldbots-trial.lock"
+      touch "$lab/build-fails"
+      trial
+      says "put back" "swap ended by $signal"
+    fi
+    [ "$(cat "$app/Contents/Resources/version")" = old ] || fail "swap ended by $signal: the old app is not back"
+    [ "$(cat "$new/Contents/Resources/version")" = waiting ] || fail "swap ended by $signal: the one beside is gone"
+    [ "$(find "$home/Applications" -maxdepth 1 -name '.*' | wc -l)" -eq 0 ] || fail "swap ended by $signal: something was left"
+  done
+  echo "ok --swap is undone after a signal, and after a kill"
+
+  held="$home/Applications/.foldbots-trial.lock"
+  fresh; mkdir -p "$held"; touch -t 200001010000 "$held"
+  trial
+  [ "$status" = 0 ] || fail "a lock of before the start"
+  has new "a lock of before the start"
+  # The one who takes it over is killed as well, and the computer did not start again since.
+  bundle "$app" old; mkdir "$held"; touch -t 200001010000 "$held"; echo KILL >"$lab/signal"
+  trial 2>/dev/null
+  rm "$lab/signal" "$lab/asked"
+  trial
+  [ "$status" = 75 ] && [ ! -e "$lab/asked" ] || fail "a lock taken over in this start"
+  says "$held" "a lock taken over in this start"
+  # And then it does.
+  mv "$held"/* "$held/after-1"
+  touch -t 200001010000 "$held"
+  trial
+  [ "$status" = 0 ] || fail "a lock taken over in a start of before"
+  has new "a lock taken over in a start of before"
+  echo "ok takes over a lock of before the computer started, and no other"
+}
+
+iphone_cases() {
+  script=iphone_trial.sh
+  phone() { printf '{"identifier":"%s","hardwareProperties":{"reality":"physical","deviceType":"iPhone","marketingName":"%s"},"connectionProperties":{"pairingState":"%s"}}' "$@"; }
+  devices() { (IFS=,; printf '{"result":{"devices":[%s]}}' "$*") >"$lab/devices"; }
+  runner() {
+    bundle "$lab/flat" new
+    rm -rf "$lab/made/Runner.app"; mkdir -p "$lab/made/Runner.app"
+    cp "$lab/program" "$lab/made/Runner.app/FoldBots"
+    cp "$lab/flat/Contents/Info.plist" "$lab/made/Runner.app/"
+    printf '%s' "$1" >"$lab/made/Runner.app/team"
+    codesign --force --sign - "$lab/made/Runner.app" 2>/dev/null
+  }
+
+  fresh; team; runner ABCDE12345; devices "$(phone one "iPhone 17" paired)" "$(phone two "iPhone 11" unpaired)"
+  trial
+  [ "$status" = 0 ] || fail "iphone"
+  grep -q -- "--device one .*/Runner.app" "$lab/installed" || fail "iphone: not installed on the paired one"
+  [ "$(cat "$lab/asked")" = "build ios --release|none|ABCDE12345|none" ] || fail "iphone: not a release build of the team"
+  ! grep -q ABCDE12345 "$lab/said" || fail "iphone: the team's id was said"
+  echo "ok puts a release build of the team on the one paired iPhone"
+
+  fresh; team; devices "$(phone one "iPhone 17" paired)" "$(phone two "iPhone 11" paired)"
+  trial
+  [ "$status" != 0 ] && [ ! -e "$lab/asked" ] || fail "two iphones"
+  says "iPhone 17, iPhone 11" "two iphones"
+  trial "iPhone 11"
+  [ "$status" = 0 ] || fail "two iphones, one named"
+  grep -q -- "--device two " "$lab/installed" || fail "two iphones: not the named one"
+  echo "ok never chooses among iPhones"
+
+  fresh; team; runner ZZZZZ99999; devices "$(phone one "iPhone 17" paired)"
+  trial
+  [ "$status" != 0 ] && [ ! -e "$lab/installed" ] || fail "iphone, another team"
+  fresh
+  trial
+  [ "$status" != 0 ] && [ ! -e "$lab/asked" ] || fail "iphone, no team"
+  echo "ok puts nothing on an iPhone that the owner's team did not sign"
+
+  fresh; team; runner ABCDE12345; devices "$(phone one "iPhone 17" paired)"; framework "$lab/made/Runner.app/Frameworks" ABCDE12345
+  codesign --force --sign - "$lab/made/Runner.app" 2>/dev/null
+  trial
+  [ "$status" = 0 ] || fail "iphone, a framework of the team"
+  rm "$lab/installed"; framework "$lab/made/Runner.app/Frameworks" ZZZZZ99999
+  codesign --force --sign - "$lab/made/Runner.app" 2>/dev/null
+  trial
+  [ "$status" != 0 ] && [ ! -e "$lab/installed" ] || fail "iphone, a framework of another team"
+  fresh; team; runner ABCDE12345; touch "$lab/made/Runner.app/after-the-seal"
+  trial
+  [ "$status" != 0 ] && [ ! -e "$lab/installed" ] || fail "iphone, a broken seal"
+  echo "ok puts nothing on an iPhone with a framework of another or a broken seal"
+
+  fresh; team; runner ABCDE12345; devices "$(phone one-id "iPhone 17" paired)"; printf 'one-id %s\n' "$secret" >"$lab/phone-refuses"
+  trial
+  quiet "what the iPhone says" iphone_trial.log
+  fresh; team; printf '%s\n' "$secret" >"$lab/build-fails"
+  trial
+  quiet "what an iPhone build says" iphone_trial.log
+  echo "ok says nothing of what the iPhone or its build says, but where to read it"
+
+  fresh; team; devices "$(phone one "iPhone 17" paired)" "$(phone two "iPhone 17" paired)"
+  trial "iPhone 17"
+  [ "$status" != 0 ] && [ ! -e "$lab/asked" ] || fail "two of one model"
+  says "unpair one" "two of one model"
+  echo "ok says what to do with two iPhones of one model"
+}
+
+case "$1" in
+  install | refuse | moves | swap | iphone) "$1_cases" ;;
+  *) echo "FAIL there is no part $1" >&2; exit 1 ;;
+esac
