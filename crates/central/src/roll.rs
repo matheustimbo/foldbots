@@ -172,6 +172,18 @@ impl Roll {
         })
     }
 
+    /// Whether one of these may let its bearer in once the key is known. It lets nobody in: it only keeps who has no
+    /// credential at all from taking the room of a long body, which is where the key is.
+    pub fn may_know(&self, carried: &[Carried<'_>], now: i64) -> bool {
+        let inner = self.lock();
+        carried.iter().any(|one| {
+            let known = inner.credentials.get(&one.hash);
+            known.is_some_and(|known| matches!(known.standing, Standing::In(_)))
+                || (inner.replaced.iter())
+                    .any(|(token, _, until)| now < *until && *token == one.hash)
+        })
+    }
+
     /// Why a connection opened with this credential is to end, or none while it is good.
     pub fn ends(&self, device: &Authorised) -> Option<CloseReason> {
         self.lock().ends(device)

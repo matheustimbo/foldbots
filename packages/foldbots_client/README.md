@@ -209,7 +209,8 @@ word of it only while `slices.offersRoutines` is true: before that the client as
 
 ## Files of a message
 
-A service of version 9 has the pictures that a bot shows as files of its message.
+A service of version 9 has the pictures that a bot shows as files of its message, and one of version 10 those of the owner
+too.
 
 - **Which ones.** A `Message` has only its `fileCount`. `slices.files(messageId)` has the files themselves, which the
   client reads by itself for each message that it holds. Each says where in the text it stands (`at` and `length`, in
@@ -219,6 +220,19 @@ A service of version 9 has the pictures that a bot shows as files of its message
   64 MiB stay in memory, and `client.fileHere(fileId)` gives those with no wait.
 - **They are not trusted.** The service says what kind of picture it is by its bytes, and its size in pixels: bound the
   decoding by what is drawn.
+
+### Pictures of the owner
+
+Offer to add one only while `offers(state, AbilityKnown.attachments)`.
+
+- **Before it goes**, make it a picture of at most `uploadBytesMax` bytes (512 KiB) that says nothing of where it was taken.
+  Drawing it anew does both. The client sends the bytes as it gets them.
+- **`client.upload(bytes)`** gives an `AttachmentRef`, or throws `FileTrouble.notNow`. Keep the reference: a second try then sends
+  only the pictures that did not go. It is good for a day, on this device, and for one message.
+- **`client.postMessage(channelId, text, attachments: refs)`** takes up to 8, and the text may be empty. Of a text that goes as several,
+  the first has them.
+- **On its way**, `OutgoingText.attachments` has them, and `client.fileHere(FileId(ref.attachmentId.value))` the bytes. Then they
+  are files of the message under the same ids. Its text ends with a 📷 for each: `fileCount` characters, after a line break.
 
 ## Updates
 

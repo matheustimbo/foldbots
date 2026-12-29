@@ -4,7 +4,7 @@
 import 'dart:convert';
 
 /// The version of the contract this code was generated from.
-const contractVersion = 9;
+const contractVersion = 10;
 
 /// The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it.
 const frameMaxBytes = 2097152;
@@ -521,7 +521,13 @@ final class PostMessage extends Command {
   final ChannelId channelId;
   final String text;
 
-  /// Uploaded beforehand. The message carries only references.
+  /// Pictures, each sent before with `POST /upload` by this same device, whose answer is the reference to put here
+  /// as it came. Each goes in one message only. One that the service does not have for this device, or no longer, is
+  /// `notFound`, and one named twice is `invalid`. Then nothing is written, and none of them is spent. With one, `text`
+  /// may be blank. Takes the ability `attachments`; a service without it answers `notFound`.
+  ///
+  /// The message shows them as files (see [`MessageFile`](crate::MessageFile)): the service ends its text with a
+  /// character of its own for each, which leaves that much less room in `text`, and one more for a line break.
   final List<AttachmentRef> attachments;
 
   /// The bots the message is for, among those of the channel. Only they answer: the others learn
@@ -7206,7 +7212,8 @@ final class RoutineWritingUnknown implements RoutineWriting {
   String toJson() => raw;
 }
 
-/// A file that a bot shows in its message. From version 9.
+/// A file that stands in a message: from version 9 one that a bot shows, and from version 10 a picture that the owner
+/// sent. For the owner's, the one character that stands for it says nothing of what it shows.
 ///
 /// Words of the message stand for it: the `length` code points of its text from `at` on, which say what it shows. A
 /// client that shows the file puts it in their place, and gives it these words as its name. One that does not, or
@@ -8897,7 +8904,10 @@ enum AbilityKnown implements Ability {
 
   /// Every command about a routine, from `readRoutines` to `dismissRoutineNotice`. From version 8. It is of
   /// routines by time alone.
-  routines('routines');
+  routines('routines'),
+
+  /// The `attachments` of a `postMessage`, and `POST /upload`, which gives what they name. From version 10.
+  attachments('attachments');
 
   const AbilityKnown(this.wire);
   final String wire;

@@ -562,6 +562,9 @@ Claude Code (`talk` in `tests/contract.rs`).
   project for a folder, so the bot's thread goes into the one the owner made.
 - `modelSelection` on `message.dispatch` picks the instance that answers, whatever the thread's own
   selection is.
+- **A picture of the owner's reaches the model only as an attachment of the kind `image`.** T3 Code then gives Claude
+  Code an image block beside the text. The same bytes as a `file` gave it none.
+  (`the_provider_receives_the_owners_picture_as_an_image_block`, `a_picture_from_the_owner_reaches_the_bot_through_the_gate`)
 - Claude Code's session ends after two idle minutes. The next message starts another process, and is
   answered. (`a_message_after_a_long_pause_is_answered`)
 - A command T3 Code refuses for a reason that passes, such as `Active run … has no provider thread

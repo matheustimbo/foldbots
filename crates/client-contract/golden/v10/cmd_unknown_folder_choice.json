@@ -1,0 +1,24 @@
+{
+  "commandId": "cmd_unknown_folder_choice-0f3a9c2e7b5d",
+  "command": {
+    "type": "makeBot",
+    "spaceId": "sp_lume",
+    "name": "Pipa",
+    "job": "Invitations",
+    "look": {
+      "shape": "sprout",
+      "color": "iris",
+      "eyes": "sparkle",
+      "mouth": "smile",
+      "cheek": "dashes",
+      "temperament": "calm"
+    },
+    "folder": {
+      "kind": "x-unknown-choice",
+      "copyOf": "Projetos/cartazes"
+    },
+    "acts": "directly",
+    "publishes": "asksAlways",
+    "strength": "strongest"
+  }
+}

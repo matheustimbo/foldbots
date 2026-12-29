@@ -364,6 +364,7 @@ String _ability(Ability value) => switch (value) {
   AbilityKnown.updates => 'updates',
   AbilityKnown.tasks => 'tasks',
   AbilityKnown.routines => 'routines',
+  AbilityKnown.attachments => 'attachments',
   AbilityUnknown(:final raw) => '?$raw',
 };
 

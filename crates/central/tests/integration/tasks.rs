@@ -351,7 +351,7 @@ async fn a_service_that_keeps_tasks_speaks_version_seven() {
     assert_eq!(welcome.contract_version, 7);
     let state = client.state().await;
     let abilities = state.abilities.expect("abilities");
-    assert_eq!(abilities[..], [Ability::Tasks]);
+    assert_eq!(abilities[..], [Ability::Tasks, Ability::Attachments]);
     // It has no computer to ask, and says nothing of one.
     assert_eq!(state.computer, None);
     // What version 6 added is known, and there is no updater.

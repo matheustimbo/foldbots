@@ -184,7 +184,7 @@ pub(crate) async fn shown(client: &mut Client, bot: &BotId) -> Bot {
     own.expect("in the space").clone()
 }
 
-fn whole() -> [Ability; 9] {
+fn whole() -> [Ability; 10] {
     [
         Ability::MakeBots,
         Ability::ExistingFolders,
@@ -195,6 +195,7 @@ fn whole() -> [Ability; 9] {
         Ability::ChangeFolder,
         Ability::Channels,
         Ability::Spaces,
+        Ability::Attachments,
     ]
 }
 

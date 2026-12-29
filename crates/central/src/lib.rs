@@ -586,6 +586,34 @@
 //! `attachment`, and forbids guessing: a file that is also a page, or a script, is never run by a browser that asks this
 //! service for it.
 //!
+//! # The pictures of the owner
+//!
+//! A device sends each picture with `POST /upload` and gets a reference, which goes in the `attachments` of its next
+//! message. The state lists the ability `attachments` for it, whatever version the service says.
+//!
+//! **What is taken.** What is taken of a bot, and no more than 512 KiB (`UPLOAD_BYTES_MAX` of the contract): the device makes
+//! a larger one smaller. The service decodes none and changes no byte, so the place that a photo names is for the
+//! device to remove, and ours does.
+//!
+//! **Who may send one.** A device of the owner's. Its body is the longest that the service reads of a request, and the key is in
+//! it, so the credential in the headers is judged before: who has none is refused at once, and takes neither one of the 2
+//! places nor any memory. One that has it is judged again with its key, like everybody. From then on the body has the
+//! time of an answer (`answered_within`), because a phone may be slow.
+//!
+//! **Where one waits.** In the table `uploads`, for 24 hours (`upload_life`) and with its device, whichever ends first. 32 wait at
+//! once (`uploads_waiting`), and they count for what the files may take. Nobody can ask for one there, not even the
+//! device that sent it.
+//!
+//! **How it gets into a message.** The transaction that writes the message moves the bytes, so a kill leaves a message with all
+//! its pictures, or the pictures waiting and no message. The text gets a 📷 for each at its end, which stands for it
+//! as the words of a bot do. From there on it is a file like those that a bot shows. It goes with the channel, and with
+//! the bot when the conversation is that bot's own.
+//!
+//! **How a bot gets it.** The engine asks for the pictures of a message ([`Reports::pictures`]) when it delivers it, and not
+//! before: a delivery that waits holds none of them. Those of 2 messages are in memory at once (`pictures`), however
+//! many bots a message is for. The 📷 are in the text that the bot reads too, so a message
+//! without words is not an empty one.
+//!
 //! # The order of a start
 //!
 //! 1. The configuration is read and judged, the engine is prepared, and the web app is read whole. A refusal here
@@ -739,7 +767,7 @@
 //! | A resent command that was rejected | The same rejection |
 //! | A `ping` | `commandAccepted`, from the core, so the answer says that commands are served. It counts in the connection's limits like any command, changes nothing, and is not remembered |
 //! | What is blank | What the contract's `is_blank` says, for a post, a name, and the owner's own words |
-//! | A post | Blank text is `invalid`. An attachment is `notFound`: nothing can be uploaded yet. It goes to the bots that `to` names, or to every bot of the channel without one. A bot named twice, or not of the channel, is `invalid`. In a channel whose bots were all removed it is `notFound`. Past what may wait for a bot it is `waitingFull` when that bot is paused, and `busy` when it is not |
+//! | A post | Blank text is `invalid`. With a picture the text may be blank. One that waits for no message of this device is `notFound`, and one named twice is `invalid`: see [The pictures of the owner](#the-pictures-of-the-owner). It goes to the bots that `to` names, or to every bot of the channel without one. A bot named twice, or not of the channel, is `invalid`. In a channel whose bots were all removed it is `notFound`. Past what may wait for a bot it is `waitingFull` when that bot is paused, and `busy` when it is not |
 //! | A file a bot shows | Its words and the file are in one message: the ninth file, or one whose words do not fit, begins the next. How it comes and goes is in [The files a bot shows](#the-files-a-bot-shows) |
 //! | A message a bot writes | Counts as unread, and shows on the home screen, once it ends, complete or failed. A text longer than a message holds goes on in the next one, up to 64; a longer one fails as `tooLong`. One with no new piece for 10 minutes fails as `silent` |
 //! | Why a message failed | `stopped` when the engine says so, `unreadable` for a piece that is not text or is over 256 KiB, `tooLong`, `spaceFull`, `silent`, and `serviceRestarted`. One that failed under version 2 of the service has no reason |
@@ -771,8 +799,9 @@
 //! | `POST /pair` | Lets a device in, with `web` or without. The statuses are the contract's (`EntryRefusal`) |
 //! | `POST /session` | 204 for an authorised device, 401 with the reason for another |
 //! | `POST /file` | [A file a bot shows](#the-files-a-bot-shows): 200 with the bytes. 401 as `/session`, 404 when it is not there, did not come or went, and 503 while 4 are on their way (`downloads`) |
-//! | One of these three, from an origin that may not connect | 403 |
-//! | One of them, with a body past 1 KiB (`entry_body`) | 413 |
+//! | `POST /upload` | [A picture of the owner's](#the-pictures-of-the-owner): 200 with its reference. 401 without a credential, before the body is read. 413 past 512 KiB, 415 for what is no picture, 507 when 32 wait or the files have no room, and 503 while 2 are on their way (`uploads`) or the version changes |
+//! | One of these four, from an origin that may not connect | 403 |
+//! | One of the first three, with a body past 1 KiB (`entry_body`) | 413 |
 //! | `/pair` or `/session`, with a right code or credential, while 16 such wait for the store (`entries`), or when the store fails | 503. It says nothing of the device |
 //! | Another method on one of these | 405, with those it has |
 //! | Anything else | 404 |
@@ -1037,7 +1066,8 @@
 //! them for one device (`folder_reads_per_device`), also once the connection that asked is gone; and 50 wishes
 //! it is yet to take back, past which a new bot is `computerUnreachable` at once. For files: 2 asked of the engine
 //! at once, 30 seconds for each try (`file`), 4 on their way to devices, and 1 GiB kept. With 10 MiB for each, that is 60
-//! MiB of memory at most.
+//! MiB of memory at most. Of the owner's own: 2 on their way in at once, some 4 MiB of memory; those of 2 messages on their
+//! way to a bot, some 20 MiB with what they are sent as; and 32 that wait for their message.
 //!
 //! Before it has a seat, a connection has one of 256 places (`handshakes`): while it asks for nothing,
 //! while its request arrives, and while a file or a refusal goes to it. One that asks for nothing is
@@ -1262,13 +1292,15 @@ mod times;
 mod update_files;
 pub mod updater;
 mod updates;
+mod uploads;
 mod web;
 
 pub use crate::core::Step;
 pub use bots::{BadBots, Bots, DeclaredBot};
 pub use clock::Clock;
 pub use commands::{
-    FILES_VERSION, OLDEST_VERSION, ROUTINES_VERSION, SERVED_VERSION, TASKS_VERSION, UPDATES_VERSION,
+    FILES_VERSION, OLDEST_VERSION, ROUTINES_VERSION, SERVED_VERSION, TASKS_VERSION,
+    UPDATES_VERSION, UPLOADS_VERSION,
 };
 pub use config::{Config, ConfigError, EngineSection, UpdateSection};
 pub use courier::Reports;
@@ -1280,4 +1312,5 @@ pub use server::{Central, Options, ServeError, serve};
 pub use space::{Seed, SeedChannel};
 pub use store::{Store, StoreError};
 pub use update_files::UpdateFiles;
+pub use uploads::Pictures;
 pub use web::{Web, WebError};

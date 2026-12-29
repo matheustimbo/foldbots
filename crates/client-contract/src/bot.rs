@@ -212,6 +212,8 @@ open_enum!(
         /// Every command about a routine, from `readRoutines` to `dismissRoutineNotice`. From version 8. It is of
         /// routines by time alone.
         Routines = "routines",
+        /// The `attachments` of a `postMessage`, and `POST /upload`, which gives what they name. From version 10.
+        Attachments = "attachments",
     }
 );
 

@@ -32,11 +32,12 @@ use crate::store::{Store, StoreError};
 use crate::tasks;
 use crate::updater::Updater;
 use crate::updates::{self, Watch};
+use crate::uploads;
 use client_contract::{
     Ability, BotActivity, BotId, ChannelId, ClientId, CloseReason, Command, CommandEnvelope,
     CommandId, CommandRejection, ComputerChanged, ComputerState, Device, DeviceLinkId,
     EntryRefusal, Event, FileId, FileMissing, FolderProblem, FolderState, FoldersRead, List,
-    Picture, Reply, ReplyEnvelope, ServiceFrame, Text, UpdateRunId, bounds::DEVICES_MAX,
+    MessageId, Picture, Reply, ReplyEnvelope, ServiceFrame, Text, UpdateRunId, bounds::DEVICES_MAX,
 };
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -148,6 +149,19 @@ pub(crate) enum Job {
         Box<Result<(Picture, Vec<u8>), FileMissing>>,
         oneshot::Sender<()>,
     ),
+    /// A picture of the owner's from this device. It keeps its place until it is written, also when who sent it is gone.
+    /// No answer while the version changes.
+    Upload(
+        OwnedSemaphorePermit,
+        Authorised,
+        Picture,
+        Vec<u8>,
+        oneshot::Sender<Option<client_contract::AttachmentRef>>,
+    ),
+    /// Whether a message of the owner's has pictures. No answer when the store cannot be read.
+    HasPictures(MessageId, oneshot::Sender<bool>),
+    /// Those pictures. No answer when the store cannot be read.
+    Pictures(MessageId, oneshot::Sender<Vec<Vec<u8>>>),
     /// A device wants the bytes of a file. No answer when the store cannot be read.
     FileBytes(FileId, oneshot::Sender<Option<Vec<u8>>>),
     /// The engine has this delivery for good.
@@ -211,6 +225,8 @@ pub(crate) struct Shared {
     pub served: RwLock<BTreeMap<BotId, Arc<Served>>>,
     /// Told when a bot showed a file.
     pub files: Notify,
+    /// Messages of the owner's whose pictures the engine has now.
+    pub pictures: Arc<Semaphore>,
     /// Something is under way at the updater, which is to be heard again soon.
     pub updating: AtomicBool,
 }
@@ -406,6 +422,7 @@ impl Core {
         let shared = Arc::new(Shared {
             queue: Queue::new(),
             waiting: Total::new(limits.bytes_in_total, &timing),
+            pictures: Arc::new(Semaphore::new(limits.pictures)),
             limits,
             timing,
             welcomed: AtomicUsize::new(0),
@@ -532,6 +549,31 @@ impl Core {
                 });
                 self.answer(written, answer);
             }
+            Job::Upload(_place, device, picture, bytes, answer) => {
+                if self.shared.roll.ends(&device).is_none() {
+                    let saved = self.run_tx(|tx, limits| {
+                        // If the new version goes back, its store goes, and this with it.
+                        if updates::is_changing(tx) {
+                            return Ok((None, false));
+                        }
+                        let saved = uploads::save(tx, limits, device.ord, picture, bytes)?;
+                        Ok((Some(saved), true))
+                    });
+                    match saved {
+                        Ok(Some(saved)) => drop(answer.send(saved)),
+                        Ok(None) => {}
+                        Err(e) => log(&e),
+                    }
+                }
+            }
+            Job::HasPictures(id, answer) => match uploads::has_pictures(&self.store.sql, &id) {
+                Ok(has) => drop(answer.send(has)),
+                Err(e) => log(&e),
+            },
+            Job::Pictures(id, answer) => match uploads::pictures(&self.store.sql, &id) {
+                Ok(all) => drop(answer.send(all)),
+                Err(e) => log(&e),
+            },
             Job::FileBytes(file, answer) => match files::bytes(&self.store.sql, &file) {
                 Ok(bytes) => drop(answer.send(bytes)),
                 Err(e) => log(&e),
@@ -869,7 +911,12 @@ impl Core {
             None => Ok(false),
         };
         let channel = channels::is_due(&self.store.sql);
-        let file = files::is_due(&self.store.sql, age, &self.shared.timing);
+        let file = files::is_due(
+            &self.store.sql,
+            age,
+            &self.shared.limits,
+            &self.shared.timing,
+        );
         let near = self.facts.near || self.facts.abilities.is_empty();
         let task = match self.facts.tasks {
             true => tasks::is_due(&self.store.sql, age, near),

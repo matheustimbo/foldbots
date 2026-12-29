@@ -489,7 +489,7 @@ async fn what_is_no_frame_ends_its_connection_alone() {
         json!({ "_tag": "Eof" }),
         json!({ "_tag": "Request", "id": 1, "tag": "server.getSettings", "payload": {} }),
         json!({ "_tag": "Request", "id": "x".repeat(33), "tag": "a", "payload": {} }),
-        json!({ "_tag": "Request", "id": "1", "tag": "a", "payload": "x".repeat(3 << 20) }),
+        json!({ "_tag": "Request", "id": "1", "tag": "a", "payload": "x".repeat(8 << 20) }),
     ] {
         let mut raw = Raw::open(&lab).await;
         // It may close before all of a long one is there.

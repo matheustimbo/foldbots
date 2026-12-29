@@ -74,7 +74,7 @@ pub(super) enum Passed {
 }
 
 /// What T3 Code is asked before a command goes there.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum First {
     Nothing,
     /// The project is one of this folder.
@@ -112,7 +112,7 @@ impl First {
 }
 
 /// What a command comes to in a thread.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Of {
     /// What asked with this request, or the turn that its answer begins.
     Request {
@@ -361,7 +361,7 @@ enum Command {
         thread_id: Ours,
         message_id: Ours,
         text: String,
-        attachments: [(); 0],
+        attachments: client_contract::List<String, { client_contract::bounds::ATTACHMENTS_MAX }>,
         created_by: User,
         creation_source: Web,
         dispatch_mode: AtOnce,
@@ -495,9 +495,13 @@ impl Command {
                 model_selection,
                 text,
                 thread_id,
+                attachments,
                 ..
             } => {
                 folder(model_selection)?;
+                for encoded in attachments.iter() {
+                    picture(encoded)?;
+                }
                 match signs_out(text) {
                     true => Err(Refused::SignOut),
                     // T3 Code lets all go with it that the thread holds.
@@ -724,6 +728,14 @@ enum Project {
 
 fn read<T: serde::de::DeserializeOwned>(call: &'static str, payload: Value) -> Result<T, Refused> {
     serde_json::from_value(payload).map_err(|_| Refused::Shape(call))
+}
+
+/// No attachment id, name or media type from a caller reaches the engine.
+pub(super) fn picture(encoded: &str) -> Result<(Vec<u8>, client_contract::Picture), Refused> {
+    use base64::Engine;
+    let bytes = super::BASE64.decode(encoded).map_err(|_| Refused::File)?;
+    let picture = central::picture::read(&bytes).map_err(|_| Refused::File)?;
+    Ok((bytes, picture))
 }
 
 fn written(asked: &impl Serialize) -> Value {

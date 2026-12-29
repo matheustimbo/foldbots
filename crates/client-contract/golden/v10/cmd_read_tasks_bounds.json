@@ -1,0 +1,9 @@
+{
+  "commandId": "cmd_read_tasks_bounds-0f3a9c2e7b5d",
+  "command": {
+    "type": "readTasks",
+    "botId": "bot_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "ended": true,
+    "before": "task_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+}

@@ -693,6 +693,7 @@ function ability(value: Ability): string {
     case "updates":
     case "tasks":
     case "routines":
+    case "attachments":
       return value;
     default:
       return exhaustive(value);

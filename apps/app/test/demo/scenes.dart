@@ -12,6 +12,7 @@ final Map<String, ClientState Function()> scenes = {
   'lume': lume,
   'many': many,
   'pictures': pictures,
+  'owner-pictures': ownerPictures,
   'tasks': tasks,
   'tasks-ended': () => tasks(silent: true),
   'routines': routines,
@@ -391,3 +392,29 @@ BotRequest _ask(String id, String prompt, String yes, String no) => BotRequest(
   refusals: const [RefusalKnown.dismiss],
   recommended: null,
 );
+
+ClientState ownerPictures() {
+  const text = 'Você pode ajustar o contraste deste gráfico?\n📷';
+  final message = aMessage('sent', channel: 'c1', text: text, fileCount: 1, sentAt: sampleTime(120));
+  return aState(
+    bots: [
+      aBot(
+        'nilo',
+        name: 'Nilo',
+        job: 'Interface',
+        look: bot('Nilo', color: BotColorKnown.leaf).look,
+      ),
+    ],
+    channels: [
+      aChannel('c1', bots: ['nilo'], last: message),
+    ],
+    messages: [
+      aMessage('before', channel: 'c1', bot: 'nilo', text: 'Pode mandar o gráfico aqui.'),
+      message,
+    ],
+  ).copyWith(
+    files: const HeldFiles().withFiles(const MessageId('sent'), [
+      aPicture('wide', of: text, words: '📷', width: 1600, height: 900),
+    ]),
+  );
+}

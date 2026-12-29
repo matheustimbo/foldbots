@@ -15,6 +15,13 @@ final class TalkMemory {
   /// The text not sent yet in each conversation.
   final drafts = <ChannelId, Draft>{};
 
+  /// The pictures chosen in each conversation and not sent yet.
+  final photos = <ChannelId, List<Photo>>{};
+
+  /// The most of them, of all the conversations: 16 MiB. The service keeps no more that wait for their message.
+  static const photosMost = 32;
+  int get photosWaiting => photos.values.fold(0, (count, photos) => count + photos.length);
+
   /// What is filled in each letter.
   final filled = <BotRequestId, Filled>{};
   final given = <BotRequestId, Given>{};
@@ -29,5 +36,6 @@ final class TalkMemory {
   /// texts that it was given.
   bool hasUnsent(ClientState state) =>
       drafts.values.any((draft) => !isBlank(draft.text)) ||
+      photos.values.any((photos) => photos.isNotEmpty) ||
       state.requests.any((request) => filled[request.requestId]?.isEmpty == false);
 }

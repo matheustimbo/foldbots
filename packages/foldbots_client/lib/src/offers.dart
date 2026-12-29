@@ -31,6 +31,9 @@ List<AbilityKnown>? _needs(Command command) => switch (command) {
   EditChannel() ||
   RemoveChannel() => const [AbilityKnown.channels],
   MakeSpace() || RenameSpace() || RemoveSpace() => const [AbilityKnown.spaces],
+  PostMessage(:final attachments) when attachments.isNotEmpty => const [
+    AbilityKnown.attachments,
+  ],
   _ => null,
 };
 

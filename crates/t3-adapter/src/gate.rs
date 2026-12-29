@@ -30,6 +30,10 @@
 //!   message and a path, and gets nothing that the bot does not show in that message, by the text as T3 Code has it.
 //!   What the bot may show is asked of the bot's own place: with a wall, its folder alone. What goes out is a picture by its
 //!   bytes, and nothing else.
+//! - **A picture of the owner's** comes in the message itself, as bytes, and never as the id of something that T3 Code
+//!   has: whoever could name one could show a bot what is the owner's own. The gate judges each by its bytes, hands it to T3
+//!   Code under a name that it makes, and looks once more at whose thread and instance it is before the message goes.
+//!   It asks nothing else of T3 Code's attachments. What was handed over for a message that then did not go is T3 Code's to clear.
 //! - **A bot's thread can be on an instance of the owner's own**, when someone picks one there. What asks
 //!   there then has the owner's power, so nothing of it is answered, no mode is set and nothing goes on
 //!   ([`list::is_a_bots`]). It still stops. The same holds for a bot's instance that is not as the
@@ -83,6 +87,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use client_contract::bounds::{ATTACHMENTS_MAX, UPLOAD_BYTES_MAX};
 use futures_util::{SinkExt, StreamExt};
 use private_socket::{Entry, SocketError};
 use serde::{Deserialize, Serialize};
@@ -99,7 +104,7 @@ use crate::client::{Connection, projects};
 use crate::engine::{as_made, name_instance};
 use crate::error::Result;
 use crate::ids::{ProviderInstanceId, ThreadId};
-use crate::model::{EnvironmentDescriptor, ListedProject};
+use crate::model::{Attachment, EnvironmentDescriptor, ListedProject};
 use crate::requests::refused_before;
 use crate::rpc::{GetSettings, GetThreadWork, Rpc};
 use crate::secret::SessionToken;
@@ -123,8 +128,12 @@ const CALLS_MAX: usize = 512;
 /// With this many changes of one stream held for a caller that takes none, no more is asked for.
 const HELD_MAX: usize = 256;
 
-/// The longest message heard: a message of the owner's at T3 Code's own limit fits, however it is spelled.
-const HEARD_MAX: usize = 2 << 20;
+/// The longest message heard: a message of the owner's at T3 Code's own limit fits, however it is spelled, with as many of
+/// the largest pictures as one may carry.
+const HEARD_MAX: usize = (2 << 20) + PICTURES_MAX;
+
+/// Those pictures, in base64.
+const PICTURES_MAX: usize = ATTACHMENTS_MAX * UPLOAD_BYTES_MAX.div_ceil(3) * 4;
 
 /// The longest message told: a whole thread comes as one.
 const TOLD_MAX: usize = 256 << 20;
@@ -554,7 +563,7 @@ impl Call {
             } => self.file(thread, message, path).await,
             Passed::Once {
                 tag,
-                payload,
+                mut payload,
                 first,
                 names,
             } => {
@@ -573,6 +582,18 @@ impl Call {
                 };
                 if let (Some(thread), Some(in_doubt)) = (first.thread(), &mut turn) {
                     going = self.settle(thread, in_doubt, going).await?;
+                }
+                // Upload before the final instance check so that no network wait
+                // separates that check from dispatch. The gate alone gets the ids.
+                if payload["type"] == "message.dispatch"
+                    && payload["attachments"]
+                        .as_array()
+                        .is_some_and(|a| !a.is_empty())
+                {
+                    self.holds(first.clone(), names.clone()).await?;
+                    let hands = self.hands(&payload["attachments"]);
+                    let handed = room.sends(hands).await.ok_or(Not::Answered)??;
+                    payload["attachments"] = json!(handed);
                 }
                 self.holds(first, names).await?;
                 let read = match tag {
@@ -719,6 +740,20 @@ impl Call {
             }
         }
         Ok(bots)
+    }
+
+    /// Hands these pictures of the owner's to T3 Code, in their order, under names made here.
+    async fn hands(&self, pictures: &Value) -> std::result::Result<Vec<Attachment>, Not> {
+        let mut handed = Vec::new();
+        for (i, encoded) in pictures.as_array().into_iter().flatten().enumerate() {
+            let encoded = encoded.as_str().unwrap_or_default();
+            let (bytes, picture) = list::picture(encoded).map_err(Not::Passed)?;
+            let mime = picture.media_type.as_str();
+            let name = format!("picture-{}.{}", i + 1, mime.trim_start_matches("image/"));
+            let sent = self.client.upload_attachment(&name, mime, bytes).await;
+            handed.push(sent.map_err(|_| Not::Answered)?);
+        }
+        Ok(handed)
     }
 
     /// The picture that a bot shows by this path in this message of its own, or why there is none. What the caller

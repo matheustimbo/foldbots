@@ -1152,7 +1152,7 @@ fn as_before_version_six(frame: &mut Value) {
     let update = state.remove("update").expect("the updates");
     assert_eq!(update["phase"], "idle");
     let abilities = state["abilities"].as_array_mut().expect("a list");
-    assert_eq!(abilities.pop(), Some(json!("updates")));
+    assert_eq!(abilities.remove(abilities.len() - 2), json!("updates"));
 }
 
 /// Takes out what version 5 adds to a frame, which the older recordings do not have, and checks that it is
@@ -1187,7 +1187,7 @@ fn as_before_version_five(frame: &mut Value) {
         ("removedBotNotices", json!([])),
         ("olderRemovedBotNotices", json!(false)),
         ("hadBots", json!(true)),
-        ("abilities", json!([])),
+        ("abilities", json!(["attachments"])),
     ] {
         assert_eq!(state.remove(member), Some(value), "{member}");
     }
@@ -1313,16 +1313,18 @@ fn known(sequence: &str) -> Known {
             ],
             holds: vec![],
         },
-        // The recorded service removes bots, and makes no channel and no other space. Its bot has a role that no command gave
+        // The recorded service removes bots, makes no channel and no other space, and takes no picture. Its bot has a role that no command gave
         // it, and lacks the job that one did.
         "bot_made_again" => Known {
             differs: vec![
                 ("state-1/reply/abilities/1", json!("channels")),
                 ("state-1/reply/abilities/2", json!("spaces")),
+                ("state-1/reply/abilities/3", json!("attachments")),
                 ("901/event/bot/job", json!("Invitations")),
                 ("901/event/bot/role", json!("Invitations")),
                 ("state-2/reply/abilities/1", json!("channels")),
                 ("state-2/reply/abilities/2", json!("spaces")),
+                ("state-2/reply/abilities/3", json!("attachments")),
                 ("state-2/reply/bots/0/job", json!("Invitations")),
                 ("state-2/reply/bots/0/role", json!("Invitations")),
             ],
@@ -1356,6 +1358,7 @@ fn known(sequence: &str) -> Known {
                     // They come with `makeBots`.
                     ("state-1/reply/abilities/2", json!("channels")),
                     ("state-1/reply/abilities/3", json!("spaces")),
+                    ("state-1/reply/abilities/4", json!("attachments")),
                     ("state-1/reply/bots/1/folderNotice", notice),
                     ("state-1/reply/olderRemovedBots", json!(false)),
                     ("state-1/reply/removedBots/0", fofa),
@@ -1379,7 +1382,8 @@ fn known(sequence: &str) -> Known {
 
 fn known_of_updates(sequence: &str) -> Known {
     let mut differs = vec![
-        // The bot of this space was declared in the file, and the service has no computer to ask.
+        // This service takes pictures. The bot of this space was declared in the file, and there is no computer to ask.
+        ("state-1/reply/abilities/1", json!("attachments")),
         ("state-1/reply/bots/0/madeInFile", json!(true)),
         ("state-1/reply/computer", Value::Null),
     ];
@@ -1388,6 +1392,7 @@ fn known_of_updates(sequence: &str) -> Known {
         "update_changes_while_away" | "update_fails_and_nothing_changed" | "update_goes_back"
     ) {
         differs.extend([
+            ("state-2/reply/abilities/1", json!("attachments")),
             ("state-2/reply/bots/0/madeInFile", json!(true)),
             ("state-2/reply/computer", Value::Null),
         ]);

@@ -167,7 +167,7 @@ pub(crate) fn came(
     let Some(message) = message else {
         return Ok(());
     };
-    let held = "SELECT coalesce(sum(size), 0) FROM file_bytes";
+    let held = crate::uploads::HELD;
     let held: i64 = tx.sql.query_row(held, [], |r| r.get(0))?;
     let has_room =
         |size: usize| !tx.full && held.unsigned_abs() + size as u64 <= limits.files_bytes;
@@ -198,12 +198,12 @@ pub(crate) fn came(
 
 /// The files that a bot showed go with it. No event says so of each: a
 /// client that holds a page of its conversation hears it when it asks for one of them, which is not there.
-pub(crate) fn leave_with(tx: &Tx<'_>, bot: &BotId) -> Sql<()> {
+pub(crate) fn leave_with(tx: &Tx<'_>, bot: &BotId, own: &str) -> Sql<()> {
     tx.sql
         .execute(
             "UPDATE files SET state = 'missing', source = NULL, picture = NULL, missing = ?2
-             WHERE state <> 'missing' AND message_ord IN (SELECT ord FROM messages WHERE bot_id = ?1)",
-            params![bot.0, word(&FileMissing::Removed)?],
+             WHERE state <> 'missing' AND message_ord IN (SELECT ord FROM messages WHERE bot_id = ?1 OR channel_id = ?3)",
+            params![bot.0, word(&FileMissing::Removed)?,own],
         )
         .map(drop)
 }
@@ -212,11 +212,20 @@ pub(crate) fn leave_with(tx: &Tx<'_>, bot: &BotId) -> Sql<()> {
 const LEFT: &str = "SELECT ord FROM file_bytes JOIN files USING (ord) WHERE state = 'missing'";
 
 /// Whether [`sweep`] has something to do.
-pub(crate) fn is_due(sql: &rusqlite::Connection, age: i64, timing: &Timing) -> Sql<bool> {
+pub(crate) fn is_due(
+    sql: &rusqlite::Connection,
+    age: i64,
+    limits: &Limits,
+    timing: &Timing,
+) -> Sql<bool> {
     let due = format!(
-        "SELECT EXISTS ({LEFT}) OR EXISTS (SELECT 1 FROM files WHERE state = 'coming' AND since <= ?1)"
+        "SELECT EXISTS (SELECT 1 FROM uploads WHERE since <= ?2) OR EXISTS ({LEFT}) OR EXISTS (SELECT 1 FROM files WHERE state = 'coming' AND since <= ?1)"
     );
-    sql.query_row(&due, [over(age, timing)], |r| r.get(0))
+    sql.query_row(
+        &due,
+        [over(age, timing), crate::uploads::over(age, limits)],
+        |r| r.get(0),
+    )
 }
 
 /// What came by then and did not come is not asked for again.
@@ -227,6 +236,10 @@ fn over(age: i64, timing: &Timing) -> i64 {
 
 /// Gives up what did not come in time, and lets the next bytes go that nobody can ask for.
 pub(crate) fn sweep(tx: &mut Tx<'_>, limits: &Limits, timing: &Timing) -> Sql<()> {
+    tx.sql.execute(
+        "DELETE FROM uploads WHERE since<=?1",
+        [crate::uploads::over(tx.age, limits)],
+    )?;
     let late = tx
         .sql
         .prepare("SELECT ord FROM files WHERE state = 'coming' AND since <= ?1 ORDER BY ord")?

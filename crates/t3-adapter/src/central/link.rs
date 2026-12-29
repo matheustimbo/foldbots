@@ -716,10 +716,11 @@ impl Link {
         place: &Place,
         message: &OwnerMessage,
         text: &str,
+        images: &[Vec<u8>],
     ) -> Result<bool, Trouble> {
         let id = ids::send(message, place.generation);
         let message = ids::message(message, place.generation);
-        self.send_as(place, id, message, text).await
+        self.send_as(place, id, message, text, images).await
     }
 
     /// Sends a message of the owner's that the bot had in a folder before this one, under the id it has here.
@@ -728,9 +729,10 @@ impl Link {
         place: &Place,
         message: MessageId,
         text: &str,
+        images: &[Vec<u8>],
     ) -> Result<bool, Trouble> {
         let id = ids::command(Does::Send, message.as_str());
-        self.send_as(place, id, message, text).await
+        self.send_as(place, id, message, text, images).await
     }
 
     /// `false` when T3 Code had it already in a thread that was deleted.
@@ -740,6 +742,7 @@ impl Link {
         id: CommandId,
         message: MessageId,
         text: &str,
+        images: &[Vec<u8>],
     ) -> Result<bool, Trouble> {
         let client = self.ready(place).await?;
         let thread = self.current(&client, place).await?;
@@ -748,8 +751,30 @@ impl Link {
         place.awaited().insert(message.clone());
         let command = message_of(place, &place.thread(), message.clone(), words(text));
         place.stir();
-        let sent = self.dispatch(&client, place, id, command, "the message");
-        match sent.await {
+        let sent = if images.is_empty() {
+            self.dispatch(&client, place, id, command, "the message")
+                .await
+        } else {
+            use base64::Engine;
+            let pictures: Vec<_> = images
+                .iter()
+                .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+                .collect();
+            let make = |command_id, _| {
+                let mut value = serde_json::json!(DispatchCommand {
+                    command_id,
+                    command: command.clone()
+                });
+                value["attachments"] = serde_json::json!(pictures);
+                WithPictures(value)
+            };
+            self.chain(&client, place, &id, "the message", make)
+                .await
+                .map(|_| {
+                    place.attempts().remove(&id);
+                })
+        };
+        match sent {
             // The gate refuses for other reasons too. Where nothing runs or waits, it was one of those.
             Err(Trouble::NotLet(_)) if !self.is_idle(&client, &place.thread()).await? => {
                 Err(Trouble::Theirs)
@@ -1488,6 +1513,14 @@ impl Link {
         // The next call goes on from here.
         Err(Trouble::Refused(what))
     }
+}
+
+/// Private shape on the node socket. Only the gate constructs engine attachments.
+#[derive(serde::Serialize)]
+struct WithPictures(Value);
+impl Rpc for WithPictures {
+    const TAG: &'static str = DispatchCommand::TAG;
+    type Response = <DispatchCommand as Rpc>::Response;
 }
 
 /// The owner's message to the bot, on its own instance.

@@ -1,0 +1,16 @@
+{
+  "seq": "145",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "channelChanged",
+    "channel": {
+      "channelId": "ch_team",
+      "name": "Equipe",
+      "botIds": [],
+      "unread": 0,
+      "readUpTo": null,
+      "lastMessage": null,
+      "spaceId": "sp_lume"
+    }
+  }
+}

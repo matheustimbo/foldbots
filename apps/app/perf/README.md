@@ -109,6 +109,12 @@ maps, both taken before the bar of the places came in:
 The picture in the conversation, the large view and the reading of the text are in the late part of the conversation: the source
 maps show 300 bytes before gzip of our own code beside the client's in the first part, so there was nothing of ours left to move.
 
+With the pictures that the owner sends, version 10 of the contract, on 29/12/2026: 2,586,044 with WebAssembly, of which the app
+930,656, and 2,976,052 with the JavaScript fallback: 1,411, 1,191 and 1,646 more. The limits rose by 1,500, to 2,587,500 and
+932,000. The one of the JavaScript fallback stayed. By where the code is, what came into the first part is the client's: the way to send
+a picture, and those of a message on its way, which the state holds from the first screen on. The choice of a picture, its
+making smaller and the field are in the late part of the conversation, so there was nothing of ours left to move.
+
 - **Deferred parts cost before they pay.** `main.dart.wasm` is 562 KB with
   `--enable-wasm-deferred-loading` and 522 KB without it (gzip -9). Splitting pays once the deferred screens
   weigh more than about 40 KB together. They are empty today.

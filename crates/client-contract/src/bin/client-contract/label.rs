@@ -568,6 +568,7 @@ fn ability(ability: &Ability) -> String {
         Ability::Updates => "updates".into(),
         Ability::Tasks => "tasks".into(),
         Ability::Routines => "routines".into(),
+        Ability::Attachments => "attachments".into(),
         Ability::Unknown(value) => format!("?{}", value.as_str()),
     }
 }

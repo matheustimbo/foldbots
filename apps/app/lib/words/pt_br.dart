@@ -1602,6 +1602,19 @@ class ConversationWords {
 /// What a bot shows. Its words come from the bot, and stand for it wherever it is not seen.
 class PictureWords {
   const PictureWords();
+  String get add => 'Adicionar imagem';
+  String get photos => 'Fotos';
+  String get files => 'Arquivos';
+  String get cancel => 'Cancelar';
+  String get remove => 'Remover imagem';
+  String get sent => 'Imagem enviada';
+  String get preparing => 'Preparando imagem…';
+  String get uploading => 'Enviando imagem';
+  String get uploadFailed => 'A imagem não foi enviada. Tente enviar de novo.';
+  String get cannotAdd => 'Não foi possível abrir a imagem. Escolha outra foto ou arquivo.';
+  String get limit => 'Envie até 8 imagens por mensagem.';
+  String get waiting => 'Há imagens demais esperando envio. Envie ou remova as de outras conversas.';
+  String get changed => 'A mensagem mudou. Confira os destinatários e envie de novo.';
   String get coming => 'A imagem está vindo…';
   String get open => 'Abrir a imagem';
   String get close => 'Fechar a imagem';

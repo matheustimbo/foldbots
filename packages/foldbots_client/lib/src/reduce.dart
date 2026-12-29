@@ -43,6 +43,7 @@ ClientState sent(
   switch (command) {
     case PostMessage(:final channelId, :final text, :final to):
       final echo = Outgoing(
+        attachments: command.attachments,
         commandId: commandId,
         textId: textId ?? commandId,
         channelId: channelId,

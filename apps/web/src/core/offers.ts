@@ -31,6 +31,8 @@ function needs(command: Command): readonly KnownAbility[] | null {
     case "renameSpace":
     case "removeSpace":
       return ["spaces"];
+    case "postMessage":
+      return command.attachments.length > 0 ? ["attachments"] : null;
     default:
       return null;
   }

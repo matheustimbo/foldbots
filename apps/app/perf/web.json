@@ -15,7 +15,7 @@
       "assets/assets/fonts/figtree-600.ttf",
       "assets/assets/fonts/geist-mono-400.ttf"
     ],
-    "limit": 2586000
+    "limit": 2587500
   },
   "javascript": {
     "files": [
@@ -38,6 +38,6 @@
       "main.dart.mjs",
       "main.dart.wasm"
     ],
-    "limit": 930500
+    "limit": 932000
   }
 }

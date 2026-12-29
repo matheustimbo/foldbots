@@ -220,7 +220,7 @@ mac_profile good_mac app_mac
 mkdir "$lab/profile-mac"
 said="$(python3 -I "$here/testflight-profile.py" mac "$lab/profile-mac" <"$apple/good_mac.plist" 2>&1)" || fail "a good profile of a Mac was refused: $said"
 same "what a good profile of a Mac says" "" "$said"
-same "the entitlements of the Mac app" "com.apple.application-identifier=$team.dev.foldbots.app com.apple.developer.team-identifier=$team com.apple.security.app-sandbox=True com.apple.security.network.client=True" \
+same "the entitlements of the Mac app" "com.apple.application-identifier=$team.dev.foldbots.app com.apple.developer.team-identifier=$team com.apple.security.app-sandbox=True com.apple.security.files.user-selected.read-only=True com.apple.security.network.client=True" \
   "$(python3 -I -c 'import plistlib, sys; print(*sorted(f"{a}={b}" for a, b in plistlib.load(open(sys.argv[1], "rb")).items()))' "$lab/profile-mac/entitlements.plist")"
 bad_mac() {
   mac_profile bad app_mac "$3"

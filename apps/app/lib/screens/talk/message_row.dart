@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
@@ -61,32 +63,33 @@ class OwnBalloon extends StatelessWidget {
         spacing: 4,
         children: [
           if (to case final to?) SentTo(to),
-          PartOfWidth(
-            part: 0.86,
-            max: Sizes.ownMax,
-            child: _moves(
-              context,
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: talk.own,
-                  borderRadius: _radius,
-                  boxShadow: [
-                    if (isFailed) ...[
-                      BoxShadow(color: context.fold.color.stoppedTalk, spreadRadius: 4),
-                      BoxShadow(color: talk.background, spreadRadius: 2),
+          if (text.isNotEmpty || under.isEmpty)
+            PartOfWidth(
+              part: 0.86,
+              max: Sizes.ownMax,
+              child: _moves(
+                context,
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: talk.own,
+                    borderRadius: _radius,
+                    boxShadow: [
+                      if (isFailed) ...[
+                        BoxShadow(color: context.fold.color.stoppedTalk, spreadRadius: 4),
+                        BoxShadow(color: talk.background, spreadRadius: 2),
+                      ],
                     ],
-                  ],
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                  child: Semantics(
-                    container: true,
-                    child: Said(text, style: talkText(context).copyWith(color: talk.ownText)),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                    child: Semantics(
+                      container: true,
+                      child: Said(text, style: talkText(context).copyWith(color: talk.ownText)),
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
           ...under,
         ],
       ),
@@ -99,6 +102,13 @@ class OwnBalloon extends StatelessWidget {
   };
 }
 
+/// What the owner wrote in a message with pictures: the service ends its text with a line of one character for each.
+String captionOf(Message message) {
+  final text = message.text.runes;
+  final caption = String.fromCharCodes(text.take(max(0, text.length - (message.fileCount ?? 0))));
+  return caption.endsWith('\n') ? caption.substring(0, caption.length - 1) : caption;
+}
+
 /// A text of the owner's on its way, or that did not go.
 class OutgoingMessage extends StatelessWidget {
   const OutgoingMessage(this.outgoing, {required this.mayRetry, super.key});
@@ -109,7 +119,7 @@ class OutgoingMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final OutgoingText(:id, :text, :to, :status) = outgoing;
+    final OutgoingText(:id, :text, :to, :status, :attachments) = outgoing;
     final client = ClientScope.of(context).client;
     final note = TextStyles.note.copyWith(color: context.fold.color.text);
     return OwnBalloon(
@@ -117,49 +127,56 @@ class OutgoingMessage extends StatelessWidget {
       id: id,
       to: to,
       isFailed: status is Failed,
-      under: switch (status) {
-        Sending() => [
-          SelectionContainer.disabled(
-            child: Text(t.conversation.sending, style: note.copyWith(color: context.talk.dates)),
+      under: [
+        for (final (index, picture) in attachments.indexed)
+          SentPicture(
+            client.fileHere(FileId(picture.attachmentId.value)),
+            words: '${t.conversation.picture.sent} ${index + 1}',
           ),
-        ],
-        Accepted() => const [],
-        Failed(:final reason) => [
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: Sizes.ownMax),
-              child: SelectionContainer.disabled(
-                child: Wrap(
-                  alignment: WrapAlignment.end,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 14,
-                  children: [
-                    Semantics(
-                      container: true,
-                      liveRegion: true,
-                      child: Text(
-                        notSentText(reason),
-                        textAlign: TextAlign.right,
-                        style: note.copyWith(color: context.fold.color.stoppedTalk),
+        ...switch (status) {
+          Sending() => [
+            SelectionContainer.disabled(
+              child: Text(t.conversation.sending, style: note.copyWith(color: context.talk.dates)),
+            ),
+          ],
+          Accepted() => const [],
+          Failed(:final reason) => [
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: Sizes.ownMax),
+                child: SelectionContainer.disabled(
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 14,
+                    children: [
+                      Semantics(
+                        container: true,
+                        liveRegion: true,
+                        child: Text(
+                          notSentText(reason),
+                          textAlign: TextAlign.right,
+                          style: note.copyWith(color: context.fold.color.stoppedTalk),
+                        ),
                       ),
-                    ),
-                    if (mayRetry && isRetryable(reason))
-                      WordsLink(t.conversation.retry, style: note, onPress: () => client.retry(id)),
-                    Confirm.link(
-                      of: '${id.value} $text',
-                      says: t.conversation.dismiss,
-                      does: t.confirm.discardDoes,
-                      style: note,
-                      onConfirm: () => client.dismiss(id),
-                    ),
-                  ],
+                      if (mayRetry && isRetryable(reason))
+                        WordsLink(t.conversation.retry, style: note, onPress: () => client.retry(id)),
+                      Confirm.link(
+                        of: '${id.value} $text',
+                        says: t.conversation.dismiss,
+                        does: t.confirm.discardDoes,
+                        style: note,
+                        onConfirm: () => client.dismiss(id),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
-      },
+          ],
+        },
+      ],
     );
   }
 }
@@ -209,10 +226,28 @@ class MessageView extends StatelessWidget {
     final attached = message.attachments.isEmpty ? null : t.conversation.attachments(message.attachments.length);
     final writer = this.writer;
     if (writer is OwnerWrote) {
+      final to = Answerers.of(context).sentTo(message.commandId);
+      if ((message.fileCount ?? 0) > 0) {
+        return Select(
+          (s) => s.files[message.messageId],
+          builder: (context, files, _) {
+            final caption = files.isEmpty ? message.text : captionOf(message);
+            return OwnBalloon(
+              caption,
+              id: message.messageId,
+              to: to,
+              under: [
+                for (final (index, file) in files.indexed)
+                  ShownPicture(file, words: '${t.conversation.picture.sent} ${index + 1}', key: ValueKey(file.fileId)),
+              ],
+            );
+          },
+        );
+      }
       return OwnBalloon(
         message.text,
         id: message.messageId,
-        to: Answerers.of(context).sentTo(message.commandId),
+        to: to,
         under: [if (attached != null) Text(attached, style: TextStyles.note.copyWith(color: talk.dates))],
       );
     }

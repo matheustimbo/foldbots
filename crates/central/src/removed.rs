@@ -45,7 +45,7 @@ pub(crate) fn leave_space(tx: &Tx<'_>, bot: &BotId) -> Sql<Vec<ChannelId>> {
         "UPDATE bots SET removed_seq = ?2, removed_at = ?3 WHERE bot_id = ?1",
         params![bot.0, tx.position()? + 1, tx.now.timestamp().0],
     )?;
-    files::leave_with(tx, bot)?;
+    files::leave_with(tx, bot, &own)?;
     Ok(shared)
 }
 

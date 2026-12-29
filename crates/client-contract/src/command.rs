@@ -142,7 +142,13 @@ pub enum Command {
 pub struct PostMessage {
     pub channel_id: ChannelId,
     pub text: Text<MESSAGE_TEXT_MAX>,
-    /// Uploaded beforehand. The message carries only references.
+    /// Pictures, each sent before with `POST /upload` by this same device, whose answer is the reference to put here
+    /// as it came. Each goes in one message only. One that the service does not have for this device, or no longer, is
+    /// `notFound`, and one named twice is `invalid`. Then nothing is written, and none of them is spent. With one, `text`
+    /// may be blank. Takes the ability `attachments`; a service without it answers `notFound`.
+    ///
+    /// The message shows them as files (see [`MessageFile`](crate::MessageFile)): the service ends its text with a
+    /// character of its own for each, which leaves that much less room in `text`, and one more for a line break.
     pub attachments: List<AttachmentRef, ATTACHMENTS_MAX>,
     /// The bots the message is for, among those of the channel. Only they answer: the others learn
     /// what was said before their own next turn. Absent or empty, all of them answer. One that is not

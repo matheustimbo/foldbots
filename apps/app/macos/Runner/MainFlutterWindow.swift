@@ -3,6 +3,7 @@ import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
   private var safePlace: SafePlace?
+  private var pictures: Pictures?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -12,6 +13,7 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     safePlace = SafePlace(messenger: flutterViewController.engine.binaryMessenger)
+    pictures = Pictures(messenger: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
   }

@@ -562,3 +562,31 @@ async fn an_answer_never_waits_for_the_owners_own_instance() {
     })
     .await;
 }
+
+/// The owner names only the reference returned by the service. The gate uploads
+/// the picture on its own session and the provider gets an inline image.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_picture_from_the_owner_reaches_the_bot_through_the_gate() {
+    use client_contract::{AttachmentRef, Command, List};
+    use owner::device::{key_of, post, token_of};
+    each_binary(|bin| async move {
+        let (talk,server,mut owner)=Talk::start(&bin).await;
+        let png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+        let body=json!({"key":key_of("owner"),"bytes":png}).to_string();
+        let auth=format!("Authorization: Bearer {}\r\n",token_of("owner"));
+        let answer=post(server.addr(),"/upload",&auth,&body).await;
+        assert_eq!(answer.status,200);
+        let image: AttachmentRef=serde_json::from_slice(&answer.body).expect("an attachment");
+        let channel=owner.channel(BOT).await;
+        let Command::PostMessage(mut command)=owner::client::post(&channel,"") else{unreachable!()};
+        command.attachments=List::new(vec![image]).expect("one");
+        assert_eq!(owner.client.ask(Command::PostMessage(command)).await,owner::client::ACCEPTED);
+        soon(async {
+            while !talk.notes("received.jsonl").contains("\"png\":true"){
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await;
+        talk.finish(server).await;
+    }).await;
+}

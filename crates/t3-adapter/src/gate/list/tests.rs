@@ -623,3 +623,13 @@ fn what_runs_on_another_instance_is_no_bots() {
         }
     }
 }
+
+#[test]
+fn a_message_can_carry_only_bounded_picture_bytes_and_never_an_upload_id() {
+    let check = |attachments| judged(COMMAND, with(message(), json!({"attachments":attachments})));
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    assert!(check(json!([png])).is_ok());
+    assert!(check(json!(vec![png; 9])).is_err());
+    assert!(check(json!(["PHN2Zy8+"])).is_err());
+    assert!(check(json!([{"type":"image","id":"foreign"}])).is_err());
+}

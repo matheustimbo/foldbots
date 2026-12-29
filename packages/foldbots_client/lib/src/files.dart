@@ -21,7 +21,10 @@ const filesAtOnce = 2;
 const fileTries = 5;
 const fileFirstMs = 1000;
 
-/// A file that did not come whole by then. The longest one takes this at 0.7 Mbit/s.
+/// The most bytes of one picture that the owner sends (the contract's bound). A larger one is made smaller first.
+const uploadBytesMax = 512 * 1024;
+
+/// A file that did not come whole by then, or go. The longest one takes this at 0.7 Mbit/s.
 const fileTimeoutMs = 120000;
 
 /// Whole lists of files read at a time.
@@ -84,6 +87,11 @@ final class FileShelf {
     final bytes = _held.remove(id);
     if (bytes != null) _held[id] = bytes;
     return bytes;
+  }
+
+  /// Keeps the bytes of a file that came from this device.
+  void put(FileId id, Uint8List bytes) {
+    if (here(id) == null) _keep(id, bytes);
   }
 
   /// Fails with a [FileTrouble].

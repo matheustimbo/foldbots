@@ -45,11 +45,12 @@ final _space = RegExp(r'\s$', unicode: true);
 /// Cuts a text into pieces of at most [textMax] code points: at the last line break of the last
 /// half of a piece, else at its last space, else between two characters as a reader sees them: a
 /// letter keeps its marks, and an emoji its parts. Nothing is lost.
-List<String> splitText(String text) {
-  if (text.length <= textMax || codePoints(text) <= textMax) return [text];
+List<String> splitText(String text, {int limit = textMax}) {
+  if (limit < 1) throw ArgumentError.value(limit);
+  if (text.length <= limit || codePoints(text) <= limit) return [text];
   final characters = <(String, int)>[
     for (final character in text.characters)
-      if (codePoints(character) case final size when size <= textMax)
+      if (codePoints(character) case final size when size <= limit)
         (character, size)
       else
         // One character longer than a message (a letter under endless marks) is cut all the same.
@@ -64,9 +65,9 @@ List<String> splitText(String text) {
     int? space;
     for (; end < characters.length; end++) {
       final (character, more) = characters[end];
-      if (size + more > textMax) break;
+      if (size + more > limit) break;
       size += more;
-      if (size <= textMax / 2) continue;
+      if (size <= limit / 2) continue;
       if (character.endsWith('\n')) line = end + 1;
       if (_space.hasMatch(character)) space = end + 1;
     }

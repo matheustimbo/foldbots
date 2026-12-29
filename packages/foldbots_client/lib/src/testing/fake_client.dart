@@ -66,6 +66,21 @@ final class FakeClient extends FoldClient {
     return fileBytes[id] ?? (throw fileTrouble);
   }
 
+  bool uploadFails = false;
+  int _uploads = 0;
+  @override
+  Future<AttachmentRef> upload(Uint8List bytes) async {
+    if (uploadFails) throw FileTrouble.notNow;
+    final id = 'upload-${++_uploads}';
+    fileBytes[FileId(id)] = bytes;
+    return AttachmentRef(
+      attachmentId: AttachmentId(id),
+      mediaType: 'image/jpeg',
+      sizeBytes: BigInt.from(bytes.length),
+      sha256: '0' * 64,
+    );
+  }
+
   List<Command> get commands => [for (final e in sentCommands) e.command];
   List<C> commandsOf<C extends Command>() => commands.whereType<C>().toList();
 

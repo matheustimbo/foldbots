@@ -464,18 +464,21 @@ fn steps(turn: &Turn, done: usize) -> Report {
 // ---------- the switch ----------
 
 #[tokio::test]
-async fn a_service_that_keeps_routines_speaks_version_nine() {
+async fn a_service_that_keeps_routines_speaks_version_ten() {
     let mut lab = Lab::new().await;
     let hello = Command::Hello(Hello {
-        contract_version: 9,
+        contract_version: 10,
     });
     let mut client = lab.world.stranger("new").await;
     let Reply::Welcome(welcome) = client.ask(hello).await else {
         panic!("not welcomed")
     };
-    assert_eq!(welcome.contract_version, 9);
+    assert_eq!(welcome.contract_version, 10);
     let abilities = client.state().await.abilities.expect("abilities");
-    assert_eq!(abilities[..], [Ability::Tasks, Ability::Routines]);
+    assert_eq!(
+        abilities[..],
+        [Ability::Tasks, Ability::Routines, Ability::Attachments]
+    );
     let page = lab.page(None, None).await;
     assert!(page.routines.is_empty() && !page.has_older);
     assert!(!page.zone.0.is_empty());

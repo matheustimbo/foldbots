@@ -28,6 +28,22 @@ final class AnswerTo extends Destination {
   int get hashCode => Object.hash(requestId, question, bot);
 }
 
+/// A picture that the owner chose for a message, and what names it once the service has it: a second try sends only
+/// those that did not go.
+final class Photo {
+  Photo(this.bytes);
+  final Uint8List bytes;
+  AttachmentRef? _sent;
+  DateTime? _at;
+
+  /// The service keeps one for a day. One that waited half of it is sent again.
+  AttachmentRef? get sent => _at != null && DateTime.now().difference(_at!) < const Duration(hours: 12) ? _sent : null;
+  set sent(AttachmentRef? sent) {
+    _sent = sent;
+    _at = DateTime.now();
+  }
+}
+
 /// What a conversation's field keeps. [to] is null while nothing was written or chosen.
 typedef Draft = ({String text, Destination? to});
 

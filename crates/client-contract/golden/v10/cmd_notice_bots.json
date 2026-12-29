@@ -1,0 +1,16 @@
+{
+  "commandId": "cmd_notice_bots-0f3a9c2e7b5d",
+  "command": {
+    "type": "noticeBots",
+    "notices": [
+      {
+        "botId": "bot_pipa",
+        "noticeId": "notice_1"
+      },
+      {
+        "botId": "bot_gota",
+        "noticeId": "notice_4"
+      }
+    ]
+  }
+}

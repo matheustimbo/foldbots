@@ -31,8 +31,10 @@ pub const UPDATES_VERSION: u32 = 6;
 pub const TASKS_VERSION: u32 = 7;
 /// The one a service speaks that keeps routines too.
 pub const ROUTINES_VERSION: u32 = 8;
-/// The version in which bots show files. A service that keeps routines speaks it.
+/// The version in which bots show files.
 pub const FILES_VERSION: u32 = 9;
+/// The version in which the owner sends pictures. A service that keeps routines speaks it.
+pub const UPLOADS_VERSION: u32 = 10;
 /// The least characters of a command id. The contract leaves this check to the service.
 const COMMAND_ID_MIN: usize = 22;
 
@@ -395,7 +397,7 @@ fn apply(
         } else {
             Reply::Welcome(Welcome {
                 contract_version: match tx.facts.updater {
-                    _ if tx.facts.routines => FILES_VERSION,
+                    _ if tx.facts.routines => UPLOADS_VERSION,
                     _ if tx.facts.tasks => TASKS_VERSION,
                     None => SERVED_VERSION,
                     Some(_) => UPDATES_VERSION,
@@ -417,7 +419,7 @@ fn apply(
         Command::ReadMessageFiles(read) => files::read(tx, read),
         Command::ReadRequest(read) => read_request(tx, client, read),
         Command::ReadEndedRequests(read) => read_ended_requests(tx, limits, read),
-        Command::PostMessage(post) => post_message(tx, limits, id, post),
+        Command::PostMessage(post) => post_message(tx, limits, id, post, device.ord),
         Command::MarkRead(mark) => mark_read(tx, mark),
         Command::RenameBot(rename) => rename_bot(tx, rename),
         Command::AnswerBotRequest(answer) => answer_request(tx, client, answer),
@@ -573,15 +575,15 @@ fn post_message(
     limits: &Limits,
     id: &CommandId,
     post: &PostMessage,
+    device: i64,
 ) -> Sql<Reply> {
     if !tx.is_open(&post.channel_id)? {
         return Ok(rejected(CommandRejection::NotFound));
     }
-    // Nothing was ever uploaded to this service, so an attachment names nothing it holds.
-    if !post.attachments.is_empty() {
-        return Ok(rejected(CommandRejection::NotFound));
+    if let Some(why) = crate::uploads::check(tx, limits, device, &post.attachments)? {
+        return Ok(rejected(why));
     }
-    if is_blank(&post.text) {
+    if post.attachments.is_empty() && is_blank(&post.text) {
         return Ok(rejected(CommandRejection::Invalid));
     }
     if tx.full {
@@ -616,6 +618,17 @@ fn post_message(
             }));
         }
     }
+    let count = post.attachments.len();
+    let mut text = post.text.as_str().to_owned();
+    if count > 0 {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&"📷".repeat(count));
+    }
+    let Ok(text) = Text::new(text) else {
+        return Ok(rejected(CommandRejection::Invalid));
+    };
     let message = Message {
         message_id: MessageId(new_id("msg")),
         channel_id: post.channel_id.clone(),
@@ -623,16 +636,24 @@ fn post_message(
             person_id: tx.facts.owner.clone(),
         }),
         sent_at: tx.now.timestamp(),
-        text: post.text.clone(),
+        text,
         attachments: List::default(),
         reply_to: None,
         command_id: Some(id.clone()),
         state: MessageState::Complete,
         failure: None,
         routine: None,
-        file_count: None,
+        file_count: (count > 0).then_some(count as u32),
     };
+    let start = message.text.chars().count() - count;
+    let message_id = message.message_id.clone();
     put(tx, message, &bots)?;
+    if count > 0 {
+        let ord = tx
+            .place(&post.channel_id, &message_id)?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        crate::uploads::attach(tx, ord, &post.attachments, start)?;
+    }
     tx.tell_full(limits.stored_bytes)?;
     Ok(accepted(false))
 }

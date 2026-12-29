@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldies_flutter/foldies_flutter.dart';
 
+import '../../platform/pictures_native.dart'
+    if (dart.library.js_interop) '../../platform/pictures_web.dart'
+    as pictures;
 import '../../store/answerers.dart';
 import '../../store/channels.dart';
 import '../../store/select.dart';
@@ -19,11 +23,13 @@ import '../../ui/moved.dart';
 import '../../ui/press.dart';
 import '../../ui/reactions.dart';
 import '../../ui/shared_width.dart';
+import '../../ui/shown_picture.dart';
 import '../../words/channel_editor_pt_br.dart';
 import '../../words/words.dart';
 import 'draft.dart';
 import 'facts.dart';
 import 'lock.dart';
+import 'memory.dart';
 import 'open_talk.dart';
 import 'talk_motion.dart';
 import 'who_answers.dart';
@@ -37,7 +43,7 @@ const _shortWindow = 420.0;
 
 bool isShort(BuildContext context) => MediaQuery.heightOf(context) <= _shortWindow;
 
-typedef _Facts = ({String name, Destination to, String? gone, bool besideRequest, Answering? who});
+typedef _Facts = ({String name, Destination to, String? gone, bool besideRequest, bool photos, Answering? who});
 
 /// The field, and over it where its text goes. What the owner types plays on the bots' faces: the package says what it
 /// means.
@@ -50,6 +56,81 @@ class Composer extends StatefulWidget {
 }
 
 class ComposerState extends State<Composer> {
+  List<Photo> get _photos => _talk.photos;
+
+  /// Pictures are being read or sent: the text may still be written, and nothing is sent.
+  bool _busy = false;
+  late final VoidCallback _unlisten;
+  PictureWords get _p => t.conversation.picture;
+
+  /// The most pictures of a message: the contract's bound.
+  static const _photosMax = 8;
+
+  bool get _takesPhotos => _talk.draft.to is ToTalk && offers(_talk.state, AbilityKnown.attachments);
+
+  Future<void> _pick([Future<List<Uint8List>> Function()? read]) async {
+    if (!mounted || _busy || !_takesPhotos) return;
+    if (_photos.length >= _photosMax) {
+      setState(() => _note = _p.limit);
+      return;
+    }
+    final talk = _talk;
+    // Not before the owner chose: a browser may never say that they chose none, and the text can go meanwhile.
+    void reads() {
+      if (!mounted) return;
+      setState(() {
+        _busy = true;
+        _note = _p.preparing;
+      });
+    }
+
+    try {
+      if (read != null) reads();
+      final selected =
+          await (read?.call() ?? pictures.choose(_photosMax - _photos.length, [_p.photos, _p.files, _p.cancel], reads));
+      if (!mounted || talk != _talk) return;
+      if (talk.memory.photosWaiting + selected.length > TalkMemory.photosMost) {
+        _note = _p.waiting;
+        return;
+      }
+      if (selected.length + _photos.length > _photosMax) {
+        _note = _p.limit;
+        return;
+      }
+      if (selected.any((bytes) => bytes.isEmpty || bytes.length > uploadBytesMax)) throw const FormatException();
+      if (selected.isNotEmpty) talk.draft.point(const ToTalk());
+      _photos.addAll(selected.map(Photo.new));
+      _note = '';
+    } on Object {
+      if (mounted) _note = _p.cannotAdd;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _upload() async {
+    final talk = _talk;
+    final text = talk.draft.text;
+    final who = _who(talk.state);
+    setState(() => _busy = true);
+    try {
+      for (final (i, image) in _photos.indexed) {
+        setState(() => _note = '${_p.uploading} ${i + 1}/${_photos.length}…');
+        image.sent ??= await talk.client.upload(image.bytes);
+        if (!mounted || talk != _talk) return;
+      }
+      if (text != talk.draft.text || talk.draft.to is! ToTalk || who != _who(talk.state)) {
+        _note = _p.changed;
+        return;
+      }
+      _send(_post);
+    } on Object {
+      if (mounted) _note = _p.uploadFailed;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   OpenTalk get _talk => widget.talk;
   late final _reactions = BotReactions.of(context);
   late final _answerers = Answerers.of(context);
@@ -71,6 +152,9 @@ class ComposerState extends State<Composer> {
   @override
   void initState() {
     super.initState();
+    _unlisten = pictures.listen((read) {
+      unawaited(_pick(read));
+    }, () => mounted && _talk.field.hasFocus);
     _talk.field.addListener(_focused);
     _shown.addListener(_remember);
     _talk.choose = _choose;
@@ -85,6 +169,7 @@ class ComposerState extends State<Composer> {
 
   @override
   void dispose() {
+    _unlisten();
     _talk.field.removeListener(_focused);
     _shown.removeListener(_remember);
     if (_talk.choose == _choose) _talk.choose = null;
@@ -128,8 +213,11 @@ class ComposerState extends State<Composer> {
     if (who?.isLost ?? false) return Held(channelEditorWords.who.notSent);
     // The owner has not seen yet who would get it.
     if (who != shown) return Held(channelEditorWords.who.changedElsewhere);
-    final sent = _talk.post(text, to: who?.to);
-    if (sent is Went) _line.currentState?.close();
+    final sent = _talk.post(text, to: who?.to, attachments: [for (final photo in _photos) ?photo.sent]);
+    if (sent is Went) {
+      _photos.clear();
+      _line.currentState?.close();
+    }
     return sent;
   }
 
@@ -182,7 +270,7 @@ class ComposerState extends State<Composer> {
 
   void _send(Sent Function(String text) send) {
     final draft = _talk.draft;
-    if (isBlank(draft.text)) return;
+    if (isBlank(draft.text) && _photos.isEmpty) return;
     _talk.log.makeRoom();
     // The face takes the message when the service accepts it: see `reactionsBetween`.
     final sent = send(draft.text.trim());
@@ -203,6 +291,11 @@ class ComposerState extends State<Composer> {
   }
 
   void _submit() {
+    if (_busy) return;
+    if (_photos.isNotEmpty && _talk.draft.to is ToTalk) {
+      unawaited(_upload());
+      return;
+    }
     switch (_talk.draft.to) {
       case ToTalk():
         _send(_post);
@@ -226,6 +319,7 @@ class ComposerState extends State<Composer> {
       to: to,
       gone: gone,
       besideRequest: requestsIn(state, _talk.channelId).any((request) => isOpenIn(state, request.requestId)),
+      photos: _takesPhotos,
       // An answer goes to the bot that asked. With the question gone, the text can only go as a message.
       who: to is AnswerTo && gone == null ? null : _who(state),
     );
@@ -250,9 +344,9 @@ class ComposerState extends State<Composer> {
     final talk = context.talk;
     final short = isShort(context);
     final draft = _talk.draft;
-    final (:name, :to, :gone, :besideRequest, :who) = facts;
+    final (:name, :to, :gone, :besideRequest, :photos, :who) = facts;
     final pointed = to is AnswerTo ? to : null;
-    final blank = isBlank(draft.text);
+    final blank = isBlank(draft.text) && (_photos.isEmpty || pointed != null);
     final lost = gone != null && !blank;
     // In the field and not over it: a text that starts takes no room from the letters.
     final goesAs = pointed == null && besideRequest && draft.isSettled;
@@ -261,6 +355,52 @@ class ComposerState extends State<Composer> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: short ? 4 : 8,
       children: [
+        if (pointed == null && _photos.isNotEmpty)
+          SizedBox(
+            height: 70,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _photos.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, i) {
+                final photo = _photos[i];
+                return Press(
+                  label: '${_p.remove} ${i + 1}',
+                  onPress: () {
+                    if (!_busy) {
+                      setState(() {
+                        _photos.remove(photo);
+                        _note = '';
+                      });
+                    }
+                  },
+                  child: Stack(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: SizedBox(
+                          width: 78,
+                          height: 70,
+                          child: Pixels(photo.bytes, side: 240, fit: BoxFit.cover, key: ObjectKey(photo)),
+                        ),
+                      ),
+                      Positioned(
+                        right: 2,
+                        top: 2,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(shape: BoxShape.circle, color: talk.background),
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: PicIcon(Pic.close, size: 16, color: talk.strong),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
         if (_note.isNotEmpty) ComposerNote(_note),
         if (pointed != null)
           _GoingTo(
@@ -274,7 +414,11 @@ class ComposerState extends State<Composer> {
             },
             onSendAsMessage: lost && _tried == pointed.requestId
                 ? () {
-                    _send(_post);
+                    if (_photos.isEmpty) {
+                      _send(_post);
+                    } else {
+                      draft.point(const ToTalk());
+                    }
                     _talk.field.requestFocus();
                   }
                 : null,
@@ -297,11 +441,20 @@ class ComposerState extends State<Composer> {
             );
           },
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, _rim, _rim, _rim),
+            padding: EdgeInsets.fromLTRB(photos ? _rim : 18, _rim, _rim, _rim),
             child: Row(
               // The button stays beside the last line.
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
+                if (photos)
+                  Press(
+                    label: _p.add,
+                    onPress: () => unawaited(_pick()),
+                    child: SizedBox.square(
+                      dimension: Sizes.touch,
+                      child: Center(child: PicIcon(Pic.plus, size: 22, color: talk.strong)),
+                    ),
+                  ),
                 Expanded(
                   child: ConstrainedBox(
                     constraints: BoxConstraints(minHeight: Sizes.touch, maxHeight: _most(context)),
@@ -347,7 +500,7 @@ class ComposerState extends State<Composer> {
                   ),
                 ),
                 const SizedBox(width: 6),
-                _SendButton(isOff: blank, motion: _talk.motion, onPress: _submit),
+                _SendButton(isOff: blank || _busy, motion: _talk.motion, onPress: _submit),
               ],
             ),
           ),

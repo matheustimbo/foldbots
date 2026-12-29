@@ -5,6 +5,22 @@
 //! `application/octet-stream`**, whatever the file is: what a client may do with them, the [`Picture`] of the
 //! [`MessageFile`] says. It refuses as `POST /session` does, and with 404 for a file that is not there, or is gone.
 
+//!
+//! # How the owner sends one
+//!
+//! With `POST /upload`, by the same credential, one picture at a time, before the message that carries it. The body is
+//! JSON with two texts: `key`, as in a [`FileRequest`], and `bytes`, the picture in base64 (RFC 4648, section 4, with its
+//! padding), at most [`UPLOAD_BYTES_MAX`](crate::bounds::UPLOAD_BYTES_MAX) once decoded. The answer is 200 with an
+//! [`AttachmentRef`](crate::AttachmentRef) for the `attachments` of a [`PostMessage`](crate::PostMessage). It refuses
+//! as `POST /session` does, with 413 for a picture past a bound, 415 for what is none of the four kinds, 507 when there is
+//! no room for one more, and 503 when the client is to send it again.
+//!
+//! No other device gets it until it stands in a message, and one that no message takes is deleted after a day. **The
+//! service keeps the bytes as they come, and every device and bot of the conversation gets them so.** What a photo says of the
+//! place where it was taken is for the client to remove before it sends.
+//!
+//! The body has no type here because its one example at the bound would weigh more than all the others.
+
 use crate::bounded::Text;
 use crate::bounds::MEDIA_TYPE_MAX;
 use crate::open::open_enum;
@@ -12,7 +28,8 @@ use crate::scalar::{ClientKey, FileId, Uint64};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// A file that a bot shows in its message. From version 9.
+/// A file that stands in a message: from version 9 one that a bot shows, and from version 10 a picture that the owner
+/// sent. For the owner's, the one character that stands for it says nothing of what it shows.
 ///
 /// Words of the message stand for it: the `length` code points of its text from `at` on, which say what it shows. A
 /// client that shows the file puts it in their place, and gives it these words as its name. One that does not, or

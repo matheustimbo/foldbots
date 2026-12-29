@@ -3,7 +3,7 @@
 //!
 //! | What | How much | Past that | What the owner's own use comes to |
 //! |---|---|---|---|
-//! | Messages heard whose command is not over | [`HEARD`], 32 MiB | the call is told [`super::NO_ANSWER`], and the connector tries again | one message for each bot at a time, half a megabyte at T3 Code's own limit: more than 60 of the longest |
+//! | Messages heard whose command is not over | [`HEARD`], 32 MiB | the call is told [`super::NO_ANSWER`], and the connector tries again | one message for each bot at a time, half a megabyte at T3 Code's own limit: more than 60 of the longest, or 5 with all the pictures that one may carry, 5.3 MiB |
 //! | Answers that wait for their caller | [`TOLD`], 64 MiB, and one that is longer goes alone | T3 Code is asked for no more until they went | the connector takes each as it comes |
 //! | Changes held of streams whose caller took no part yet | [`HELD`], 32 MiB | T3 Code is not asked for the next | what comes while the connector reads one |
 //! | Threads and settings on their way from T3 Code | [`READS`], 8 | the others wait their turn | a read takes a moment: on 0.1.17, 100 threads of 0.9 MB that open at once all did in 0.7 s |
@@ -11,6 +11,7 @@
 //! | Those of them that only stop, apart from the others | [`STOPS`], 64, and [`STOPS_OF_ONE`], 8, for one thread | the same | one for a turn |
 //! | Calls to T3 Code outside its WebSocket, each on a connection of its own | [`APART`], 4 | the same | one at a start, and one for each new thread |
 //! | Pictures that a bot shows, read from the disk and on their way to the caller's room | [`FILES`], 2 | the same | two, while the owner's devices show new ones |
+//! | Messages whose pictures are on their way to T3 Code | [`SENDS`], 2, for [`SEND_TIME`] | the same | one for each bot at a time. Apart from the last, so that no file of a bot's keeps the owner's out |
 //! | Reads of the disk for those, until the disk is done with each | [`DISK`], 8, and [`DISK_OF_ONE`], 2, for one bot | the call is told that there is no answer, and the connector tries again | the same two |
 //! | Streams | [`STREAMS`], 384, and [`STREAMS_OF_ONE`], 4, for one thread | as for messages | one for each channel of a bot, and one more for a moment |
 //!
@@ -21,9 +22,9 @@
 //! no place of [`FILES`] after that. So a bot whose disk hangs loses its own pictures alone. Four such bots at once
 //! would keep those of all out, until a disk answers or the node starts again.
 //!
-//! So what a caller can make the node hold is some 130 MiB, some 16 more of short calls, some 50 for two pictures,
-//! some 60 for those that a slow disk still reads and nobody waits for, 8 answers of T3 Code's as long as the longest
-//! thread, and **for each stream up to two changes that nothing here counts**: the one that waits for room to be told,
+//! So what a caller can make the node hold is some 130 MiB, some 16 more of short calls, some 60 of messages
+//! that 8 connections did not send whole yet, some 50 for two pictures, some 60 for those that a slow disk still reads
+//! and nobody waits for, 8 answers of T3 Code's as long as the longest thread, and **for each stream up to two changes that nothing here counts**: the one that waits for room to be told,
 //! and the one that T3 Code sends ahead. One thread has 4 streams, so to make much of that takes a long change in each
 //! of many threads.
 //!
@@ -50,6 +51,9 @@ const APART: usize = 4;
 const STREAMS: usize = 384;
 const STREAMS_OF_ONE: usize = 4;
 const FILES: usize = 2;
+const SENDS: usize = 2;
+/// How long all the pictures of a message may take on their way to T3 Code, which is on this computer.
+const SEND_TIME: Duration = Duration::from_secs(20);
 /// More than [`FILES`] of them: one that never comes back keeps nobody out.
 const DISK: usize = 8;
 const DISK_OF_ONE: usize = 2;
@@ -74,6 +78,7 @@ pub(super) struct Room {
     streams: Arc<Semaphore>,
     streams_of: Each,
     files: Arc<Semaphore>,
+    sends: Arc<Semaphore>,
     /// Of all bots, and of one: each is taken until the disk is done with it.
     disk: Arc<Semaphore>,
     disk_of: Each,
@@ -81,6 +86,7 @@ pub(super) struct Room {
     stops: Arc<Semaphore>,
     stops_of: Each,
     disk_time: Duration,
+    send_time: Duration,
 }
 
 /// So much room for each thread. One that has none taken is forgotten.
@@ -116,12 +122,14 @@ impl Default for Room {
             streams: of(STREAMS),
             streams_of: Each::new(STREAMS_OF_ONE),
             files: of(FILES),
+            sends: of(SENDS),
             disk: of(DISK),
             disk_of: Each::new(DISK_OF_ONE),
             commands: of(COMMANDS),
             stops: of(STOPS),
             stops_of: Each::new(STOPS_OF_ONE),
             disk_time: DISK_TIME,
+            send_time: SEND_TIME,
         }
     }
 }
@@ -174,6 +182,13 @@ impl Room {
     /// Waits to read a picture from the disk, until its answer has room of its own.
     pub async fn files(&self) -> Taken {
         wait(&self.files, 1).await
+    }
+
+    /// Hands the pictures of a message to T3 Code. `None` when that does not take them in time: then its place is
+    /// free for others.
+    pub async fn sends<T>(&self, hands: impl Future<Output = T>) -> Option<T> {
+        let _place = wait(&self.sends, 1).await;
+        tokio::time::timeout(self.send_time, hands).await.ok()
     }
 
     /// Reads a picture from the disk of this bot, by itself: a disk that does not answer must not hold what else the
@@ -256,6 +271,7 @@ mod tests {
     fn room() -> Room {
         Room {
             disk_time: Duration::from_millis(50),
+            send_time: Duration::from_millis(50),
             ..Room::default()
         }
     }
@@ -272,6 +288,24 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), asked)
             .await
             .expect("no read waits for one that never comes back")
+    }
+
+    /// T3 Code may take each picture for as long as one call may last, and a message has eight.
+    #[tokio::test]
+    async fn pictures_that_t3_code_does_not_take_keep_no_other_message_out() {
+        let room = room();
+        let send = async |takes: bool| {
+            let hands = async {
+                if !takes {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let sent = tokio::time::timeout(Duration::from_secs(5), room.sends(hands)).await;
+            sent.expect("nobody waits for ever")
+        };
+        let stuck = futures_util::future::join_all([send(false), send(false), send(false)]).await;
+        assert_eq!(stuck, [None, None, None]);
+        assert_eq!(send(true).await, Some(()));
     }
 
     #[tokio::test]

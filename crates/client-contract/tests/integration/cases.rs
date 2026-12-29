@@ -302,6 +302,7 @@ fn takes(command: &Command) -> Option<(u64, Vec<Ability>)> {
         | Command::RunRoutine(_)
         | Command::RemoveRoutine(_)
         | Command::DismissRoutineNotice(_) => vec![Ability::Routines],
+        Command::PostMessage(m) if !m.attachments.is_empty() => vec![Ability::Attachments],
         Command::PostMessage(m) if m.to.as_ref().is_some_and(|to| !to.is_empty()) => vec![],
         _ => return None,
     };

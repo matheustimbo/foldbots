@@ -152,6 +152,15 @@ impl Stage {
     }
 
     pub async fn say(&self, scene: &Scene, text: &str) -> MessageId {
+        self.with_files(scene, text, vec![]).await
+    }
+
+    pub async fn with_files(
+        &self,
+        scene: &Scene,
+        text: &str,
+        attachments: Vec<t3_adapter::model::Attachment>,
+    ) -> MessageId {
         let message_id = MessageId::random();
         dispatch(
             &self.client,
@@ -159,7 +168,7 @@ impl Stage {
                 thread_id: scene.thread.clone(),
                 message_id: message_id.clone(),
                 text: text.into(),
-                attachments: vec![],
+                attachments,
                 created_by: Actor::User,
                 creation_source: CreationSource::Web,
                 dispatch_mode: DispatchMode::StartImmediately,

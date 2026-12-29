@@ -109,6 +109,7 @@ async fn the_owner_makes_a_bot_and_talks_to_it() {
         Ability::ExistingFolders,
         Ability::Channels,
         Ability::Spaces,
+        Ability::Attachments,
     ];
     assert_eq!(before.abilities, Some(list(abilities.into())));
 
@@ -354,7 +355,8 @@ async fn a_folder_that_exists_takes_an_ability_of_its_own() {
         Some(list(vec![
             Ability::MakeBots,
             Ability::Channels,
-            Ability::Spaces
+            Ability::Spaces,
+            Ability::Attachments
         ]))
     );
     let refused = make(&mut client, "Pipa", uses("Projetos/cartazes")).await;
@@ -367,7 +369,7 @@ async fn a_folder_that_exists_takes_an_ability_of_its_own() {
 #[tokio::test]
 async fn the_service_lists_only_what_works_whole() {
     for (can, lists) in [
-        (&[Ability::ExistingFolders][..], vec![]),
+        (&[Ability::ExistingFolders][..], vec![Ability::Attachments]),
         (
             &[
                 Ability::PublishOnItsOwn,
@@ -379,9 +381,13 @@ async fn the_service_lists_only_what_works_whole() {
                 Ability::RemoveBots,
                 Ability::Channels,
                 Ability::Spaces,
+                Ability::Attachments,
             ],
         ),
-        (&[Ability::AsksFirst, Ability::ExistingFolders], vec![]),
+        (
+            &[Ability::AsksFirst, Ability::ExistingFolders],
+            vec![Ability::Attachments],
+        ),
     ] {
         let world = world(&Tower::with(can)).await;
         let mut client = world.client("web").await;
@@ -1763,7 +1769,7 @@ async fn a_service_with_no_computer_offers_none_of_it() {
     let world = World::new().await;
     let mut client = world.client("web").await;
     let state = client.state().await;
-    assert_eq!(state.abilities, Some(list(vec![])));
+    assert_eq!(state.abilities, Some(list(vec![Ability::Attachments])));
     assert_eq!(state.computer, None);
     let no = rejected(Why::NotOffered);
     assert_eq!(make(&mut client, "Pipa", fresh("a")).await, no);

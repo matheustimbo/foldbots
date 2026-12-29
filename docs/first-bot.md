@@ -373,7 +373,7 @@ Open the conversation of the bot you made and press the pencil at its top, `Edit
 
 ### What the app shows, and what a stolen phone means
 
-The app shows the folders of your home by name, and never a file by itself. A bot can show you a picture (JPEG, PNG, GIF or WebP, up to 10 MB) in its message: a bot with a wall only from its folder, and one with none from wherever your user can read. FoldBots keeps a copy, which goes with the conversation. The app does not show, and gives to no bot:
+The app shows the folders of your home by name, and never a file by itself. A bot can show you a picture (JPEG, PNG, GIF or WebP, up to 10 MB) in its message: a bot with a wall only from its folder, and one with none from wherever your user can read. FoldBots keeps a copy, which goes with the conversation. You can send pictures too, up to 8 in a message, with the button beside the field. The app makes each smaller and takes the place where a photo was taken out of it first. The bot's model reads them, so they go to whoever runs it, as your words do. The app does not show, and gives to no bot:
 
 - hidden folders, such as `.ssh` and `.config`, and what your hidden files are links to;
 - the folders where your shells look for programs, `bin`, `go` and `snap`, the folder of this test, and the folder of this repository where you type its commands;

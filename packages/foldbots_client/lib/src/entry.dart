@@ -14,6 +14,7 @@ typedef DoorAnswer = ({int status, String body});
 
 enum DoorPath {
   session('/session'),
+  upload('/upload'),
   pair('/pair');
 
   const DoorPath(this.path);
