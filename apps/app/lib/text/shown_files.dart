@@ -18,6 +18,9 @@ final class FilePart extends TalkPart {
   final String words;
 }
 
+/// The empty lines at the start, and not what the first line with words is indented by.
+final _emptyBefore = RegExp(r'^(?:[ \t\r]*\n)+');
+
 typedef _Place = ({int from, int to, MessageFile file});
 
 /// The parts of a message with files. One that stands alone on its line, or with others, takes the place of the line.
@@ -35,8 +38,8 @@ List<TalkPart> partsOf(String text, List<MessageFile> files) {
   void end() {
     final words = '$said';
     said.clear();
-    // The line break of the last line goes with the picture under it.
-    final text = words.endsWith('\n') ? words.substring(0, words.length - 1) : words;
+    // The picture brings its own room, so the empty lines beside it go.
+    final text = words.replaceFirst(_emptyBefore, '').trimRight();
     if (text.trim().isNotEmpty) parts.add(WordsPart(text));
   }
 

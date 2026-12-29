@@ -18,7 +18,8 @@ void main() {
     for (final (text, pictures, parts) in [
       ('oi', <String>[], ['oi']),
       ('um gato', ['um gato'], ['[um gato]']),
-      ('Veja:\n\num gato\n\nGostou?', ['um gato'], ['Veja:\n', '[um gato]', '\nGostou?']),
+      ('Veja:\n\num gato\n\nGostou?', ['um gato'], ['Veja:', '[um gato]', 'Gostou?']),
+      ('um gato\n\n    a = 1', ['um gato'], ['[um gato]', '    a = 1']),
       ('Veja\n  um gato  \nGostou?', ['um gato'], ['Veja', '[um gato]', 'Gostou?']),
       ('um gato\num rato', ['um gato', 'um rato'], ['[um gato]', '[um rato]']),
       ('um gato um rato\nfim', ['um gato', 'um rato'], ['[um gato]', '[um rato]', 'fim']),
