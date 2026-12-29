@@ -9,6 +9,7 @@ import '../routes/router.dart';
 import '../theme/theme.dart';
 import '../words/words.dart';
 import 'glass.dart';
+import 'outer_shadow.dart';
 
 /// Between a menu and what opened it, and between it and the edge of the page.
 const _gap = 8.0;
@@ -261,13 +262,9 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver, Singl
 
   Widget _popover(BuildContext context, _Menu menu) {
     const radius = BorderRadius.all(Radius.circular(Sizes.popoverRadius));
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        borderRadius: radius,
-        boxShadow: [
-          BoxShadow(color: Color(0x33000000), offset: Offset(0, 10), blurRadius: 40, blurStyle: BlurStyle.outer),
-        ],
-      ),
+    return OuterShadow(
+      radius: radius,
+      shadows: const [BoxShadow(color: Color(0x33000000), offset: Offset(0, 10), blurRadius: 40)],
       child: Glass(
         radius: radius,
         strength: Glass.menu,

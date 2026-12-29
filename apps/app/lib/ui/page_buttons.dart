@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
 import 'card.dart';
+import 'outer_shadow.dart';
 import 'press.dart';
 
 /// The button that a page or a card is for, as wide as its words or as what holds it. The space above it is the page's.
@@ -109,29 +110,30 @@ class MainFace extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final style = TextStyles.action.copyWith(color: look._text(context));
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: painted ? look._ground(context) : null,
-        borderRadius: radius,
-        border: look == MainLook.asks ? Border.all(color: context.fold.color.stoppedTalk, width: 2) : null,
-        boxShadow: const [
-          BoxShadow(color: Color(0x22000000), offset: Offset(0, 5), blurRadius: 15, blurStyle: BlurStyle.outer),
-        ],
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: Sizes.actionWidth, minHeight: Sizes.action),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 6),
-          child: DefaultTextStyle.merge(
-            style: style,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              spacing: 9,
-              children: [
-                ?before,
-                Flexible(child: Text(says, textAlign: TextAlign.center)),
-              ],
+    return OuterShadow(
+      radius: radius,
+      shadows: const [BoxShadow(color: Color(0x22000000), offset: Offset(0, 5), blurRadius: 15)],
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: painted ? look._ground(context) : null,
+          borderRadius: radius,
+          border: look == MainLook.asks ? Border.all(color: context.fold.color.stoppedTalk, width: 2) : null,
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: Sizes.actionWidth, minHeight: Sizes.action),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 6),
+            child: DefaultTextStyle.merge(
+              style: style,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                spacing: 9,
+                children: [
+                  ?before,
+                  Flexible(child: Text(says, textAlign: TextAlign.center)),
+                ],
+              ),
             ),
           ),
         ),
