@@ -16,10 +16,10 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 pub const PER_EXIT: usize = 2 * node::MAX_CONNECTIONS + node::IDLE_UPSTREAM_CONNECTIONS + 2;
 
 /// Descriptors kept for the process itself past those open at start: the runtime's, the
-/// engine's connections, the policy and credential files while read. Of the engine's, the gate for the central
-/// service has 30 at most, whatever is asked of it: its socket, one caller that is turned away, 3 for each of 8 callers (its
-/// own connection, the one to the engine behind it, and one that may be left of making that), and 4 for what the engine is
-/// asked apart from those (`t3-adapter`, `gate/room.rs`).
+/// engine's connections, the policy and credential files while read. Of the engine's, what it opens for the
+/// central service is 30 at most, whatever that one asks: a socket, one caller that is turned away, 3 for each of
+/// 8 callers (its own connection, the one to the engine behind it, and one that may be left of making that), and 4
+/// for what the engine is asked apart from those.
 pub const RESERVE: usize = 128;
 
 /// One bot's worst case: its exit's, and its engine calls' at the bound.
