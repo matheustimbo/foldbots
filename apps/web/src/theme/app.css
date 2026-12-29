@@ -1971,6 +1971,14 @@ button.identity {
   text-align: center;
 }
 
+.bot-at-work {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  color: var(--fb-talk-support);
+}
+
 .day-divider {
   margin: 6px 0;
   color: var(--fb-talk-dates);
