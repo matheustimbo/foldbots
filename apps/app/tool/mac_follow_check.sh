@@ -132,6 +132,8 @@ git init -q -b main "$origin"
 git clone -q --bare "$origin" "$lab/bare" 2>/dev/null
 mkdir -p "$origin/apps/app/tool" "$origin/apps/app/lib" "$origin/scripts" "$origin/docs"
 cp ../../scripts/ci-areas.sh "$origin/scripts/"
+# Slow to end after the line that is looked for, as on a computer that is busy.
+printf '/bin/sleep 0.1\necho more=false\n' >>"$origin/scripts/ci-areas.sh"
 cp tool/mac_follow.sh tool/flutter.sh "$origin/apps/app/tool/"
 echo '{"flutter": "9.9.9"}' >"$origin/.fvmrc"
 # It keeps to what the real one promises: its two ways, its statuses, one line of what is wrong, and moves that are undone.

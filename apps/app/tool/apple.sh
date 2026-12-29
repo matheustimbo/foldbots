@@ -69,7 +69,7 @@ nobody_has() {
   local owner
   if [ -L "$1" ]; then
     owner="$(readlink "$1")"
-    [ "$owner" = $$ ] || ! ps -p "$owner" -o command= 2>/dev/null | grep -q '_trial\.sh'
+    [ "$owner" = $$ ] || [[ "$(ps -p "$owner" -o command= 2>/dev/null)" != *_trial.sh* ]]
   else
     ! ps -axo pid=,ppid=,command= | awk -v me=$$ '$1 != me && $2 != me && /_trial\.sh/ && !/awk/ { found = 1 } END { exit !found }'
   fi

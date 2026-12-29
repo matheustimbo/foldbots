@@ -281,7 +281,7 @@ stage_previous() {
   [ -n "$from" ] && [ -n "$hash" ] || { say "there is no app of before"; return 0; }
   [ "$hash" != "$(hash_of "$app")" ] || { say "the app of before is the one that is there"; return 0; }
   if [ -e "$beside" ] || [ -L "$beside" ]; then
-    if [ -L "$beside" ] || ! codesign -dv "$beside" 2>&1 | grep -qx 'Identifier=dev.foldbots.app' || [ -n "$(lsof -t -- "$beside/Contents/MacOS/FoldBots" 2>/dev/null || true)" ]; then
+    if [ -L "$beside" ] || ! grep -qx 'Identifier=dev.foldbots.app' <<<"$(codesign -dv "$beside" 2>&1)" || [ -n "$(lsof -t -- "$beside/Contents/MacOS/FoldBots" 2>/dev/null || true)" ]; then
       say "$beside is open, or is not a FoldBots. Quit it or move it away, and ask again"
       return 0
     fi
@@ -300,7 +300,9 @@ same_app() {
   paths="$(git_clone diff --no-renames --name-only "$1" "$2")" || return 1
   [ -n "$paths" ] || return 0
   git_clone show "$2:scripts/ci-areas.sh" >"$home/areas.tmp" 2>/dev/null || return 1
-  bash "$home/areas.tmp" <<<"$paths" 2>/dev/null | grep -qx mac=false
+  # Never in a pipe to `grep -q`: that ends at the line it looks for, and the one who still writes then fails.
+  paths="$(bash "$home/areas.tmp" <<<"$paths" 2>/dev/null)" || return 1
+  grep -qx mac=false <<<"$paths"
 }
 
 # Sets base: the commit that a new one is compared with. With none, the app is built whatever changed.
