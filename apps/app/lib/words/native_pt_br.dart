@@ -38,6 +38,9 @@ class NativeWords {
 
   String get notKeptSays => 'Este aparelho não guardou o que identifica ele.';
   String get notKeptHint => 'O link já foi usado. Faça outro em um aparelho que já entrou e tente de novo.';
+
+  /// Shows and hides the names in the bar of the places.
+  String get placeNames => 'Nomes dos lugares';
 }
 
 const nativeWords = NativeWords();

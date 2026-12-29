@@ -16,6 +16,7 @@ final Map<String, ClientState Function()> scenes = {
   'routines': routines,
   'routines-first': () => withRoutines(const []),
   'none': () => space(const []),
+  'quiet': () => space([bot('Pipa', job: 'Site'), bot('Bento', job: 'Convites'), bot('Tuca')]),
 };
 
 /// One of each: a bot that asks, one that stopped, two at work, and the rest.

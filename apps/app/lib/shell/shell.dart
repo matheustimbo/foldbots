@@ -24,7 +24,7 @@ import 'over_pages.dart';
 import 'page_turn.dart';
 import 'swipe_back.dart';
 
-enum _Part { list, page, panel }
+enum _Part { list, page, panel, rail }
 
 /// The space on screen: the list, what it opens, and the panel, each where the width of the window puts
 /// it. The three are the same widgets at every width, so a device that opens or closes keeps the page
@@ -355,8 +355,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
             key: _carry,
             child: _draggable(
               context,
-              CustomMultiChildLayout(
-                delegate: _ShellLayout(width, hasPanel: talk != null),
+              _BesideRail(
+                layout: width,
+                hasPanel: talk != null,
+                rail: placesRail(focusNode: _placeHere, open: (channelId) => _list.currentState?.open(channelId)),
                 children: [
                   LayoutId(
                     id: _Part.list,
@@ -451,14 +453,66 @@ class _ListSide extends StatelessWidget {
   );
 }
 
+/// The bar of the places where there is room for it, and the rest of the shell beside it. The rest gives room to the names
+/// in the bar as they come.
+class _BesideRail extends StatelessWidget {
+  const _BesideRail({required this.layout, required this.hasPanel, required this.rail, required this.children});
+  final ShellWidth layout;
+  final bool hasPanel;
+  final Widget rail;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final hasRail = context.hasRail;
+    final color = context.fold.color;
+    final all = [
+      ...children,
+      if (hasRail)
+        LayoutId(
+          id: _Part.rail,
+          child: MediaQuery(
+            data: media,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: color.listBackground,
+                border: Border(
+                  right: BorderSide(color: color.divider, width: Sizes.border),
+                ),
+              ),
+              child: FocusTraversalGroup(child: rail),
+            ),
+          ),
+        ),
+    ];
+    final bar = !hasRail ? 0.0 : media.padding.left + context.railWidth;
+    return MediaQuery(
+      data: hasRail ? media.removePadding(removeLeft: true) : media,
+      child: TweenAnimationBuilder(
+        tween: Tween(end: bar),
+        duration: Motion.of(context, Motion.grow),
+        curve: Curves.easeOutCubic,
+        builder: (context, bar, _) => CustomMultiChildLayout(
+          delegate: _ShellLayout(layout, hasPanel: hasPanel, bar: bar),
+          children: all,
+        ),
+      ),
+    );
+  }
+}
+
 class _ShellLayout extends MultiChildLayoutDelegate {
-  _ShellLayout(this.width, {required this.hasPanel});
+  _ShellLayout(this.width, {required this.hasPanel, required this.bar});
   final ShellWidth width;
   final bool hasPanel;
 
+  /// How wide the bar of the places is.
+  final double bar;
+
   @override
   void performLayout(Size size) {
-    final list = listWidth(size.width);
+    final list = listWidth(width, size.width - bar);
     final panel = hasPanel ? Sizes.panel : 0.0;
     void place(_Part part, double left, double width) {
       if (!hasChild(part)) return;
@@ -466,15 +520,16 @@ class _ShellLayout extends MultiChildLayoutDelegate {
       positionChild(part, Offset(left, 0));
     }
 
-    place(_Part.list, 0, list);
+    place(_Part.rail, 0, bar);
+    place(_Part.list, bar, list);
     if (width == ShellWidth.phone) {
       place(_Part.page, 0, size.width);
     } else {
-      place(_Part.page, list, size.width - list - panel);
+      place(_Part.page, bar + list, size.width - bar - list - panel);
     }
     place(_Part.panel, size.width - panel, panel);
   }
 
   @override
-  bool shouldRelayout(_ShellLayout old) => old.width != width || old.hasPanel != hasPanel;
+  bool shouldRelayout(_ShellLayout old) => old.width != width || old.hasPanel != hasPanel || old.bar != bar;
 }

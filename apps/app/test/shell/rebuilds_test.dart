@@ -15,7 +15,7 @@ void main() {
   Finder row(String name) => find.byKey(ValueKey<HomeRowId>((channelId: talkWith(name), botId: botNamed(name))));
 
   testWidgets('a message of one conversation rebuilds its row, and nothing else of the list', (tester) async {
-    await showApp(tester, client: client, size: side);
+    await showApp(tester, client: client);
     final rebuilt = await rebuiltBy(
       tester,
       () => client.change(

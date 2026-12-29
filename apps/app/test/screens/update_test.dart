@@ -5,6 +5,7 @@ import 'package:app/ui/press.dart';
 import 'package:app/words/native_pt_br.dart';
 import 'package:app/words/time.dart';
 import 'package:app/words/words.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -464,6 +465,20 @@ void main() {
       await press(tester, nativeWords.openStore);
       expect(device.visits, 1);
       expect(toast(tester), isEmpty);
+    });
+
+    testWidgets('has the version of the server over the edge of its card', (tester) async {
+      for (final size in [phone, three]) {
+        await open(tester, updating(updates['current']!()), size: size, device: TestDevice()..visits = 0);
+        // The last letter, and not the box that the text is in.
+        final words = find.descendant(of: find.byType(UpdateScreen), matching: find.textContaining('Versão de 23'));
+        final text = tester.renderObject<RenderParagraph>(find.descendant(of: words, matching: find.byType(RichText)));
+        final last = text.getBoxesForSelection(
+          TextSelection(baseOffset: 0, extentOffset: text.text.toPlainText().length),
+        );
+        final end = text.localToGlobal(Offset(last.last.right, 0)).dx;
+        expect(end, moreOrLessEquals(tester.getRect(find.byKey(const ValueKey('the card'))).right, epsilon: 6));
+      }
     });
 
     testWidgets('says so when the store does not open', (tester) async {

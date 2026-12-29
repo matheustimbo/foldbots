@@ -1,10 +1,12 @@
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
 import '../routes/route.dart';
 import '../routes/router.dart';
+import '../screens/home/row_words.dart';
 import '../screens/table.dart';
 import '../store/channels.dart';
 import '../store/groups.dart';
@@ -12,8 +14,10 @@ import '../store/select.dart';
 import '../text/names.dart';
 import '../theme/theme.dart';
 import '../ui/avatar.dart';
+import '../ui/folded.dart';
 import '../ui/press.dart';
 import '../ui/said.dart';
+import '../words/sentences.dart';
 import '../words/words.dart';
 import 'layout.dart';
 
@@ -46,37 +50,24 @@ class _WhoStands extends StatelessWidget {
         same: _same,
         builder: (context, side, _) {
           final color = context.fold.color;
-          final hint = TextStyles.hint.copyWith(color: color.hint);
+          final hint = TextStyles.place.copyWith(color: color.hint, height: 1.4);
           final n = side.waits ? side.rows.length : 0;
           String names(Iterable<Bot> bots) => namesOf([for (final bot in bots) isolate(calledBy(bot))]);
           Widget say(String text, TextStyle style) => Text(text, style: style, textAlign: TextAlign.center);
           return Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (side.rows.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 18),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 470),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      alignment: WrapAlignment.center,
-                      children: [for (final (bot, talk) in side.rows) _Standing(bot, talk, key: ValueKey(bot.botId))],
-                    ),
-                  ),
-                ),
               Semantics(
                 header: true,
                 child: say(
-                  n == 0 ? t.home.noneWaiting : t.empty.waiting(names(side.rows.map((row) => row.$1)), n),
-                  TextStyles.emptySide.copyWith(color: color.text),
+                  n == 0 ? t.home.noneWaiting : t.empty.waiting(names(side.rows.map((row) => row.bot)), n),
+                  TextStyles.role.copyWith(fontSize: 30, height: 1.2, color: color.text),
                 ),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 8),
               say(n == 0 ? t.empty.choose : t.empty.chooseWaiting(n), hint),
               if (side.working.isNotEmpty) say(t.empty.working(names(side.working), side.working.length), hint),
-              const _Keys(),
+              if (side.rows.isNotEmpty) ...[const SizedBox(height: 32), _Cards(side.rows)],
             ],
           );
         },
@@ -94,22 +85,26 @@ class SideGround extends StatelessWidget {
   Widget build(BuildContext context) => ColoredBox(
     color: context.fold.color.emptySide,
     child: Center(
-      child: SingleChildScrollView(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24), child: child),
+      child: SingleChildScrollView(padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24), child: child),
     ),
   );
 }
 
-typedef _Side = ({List<(Bot, ChannelId)> rows, bool waits, List<Bot> working});
+/// A bot that stands there, the conversation that it opens, and what it asks, does or said last.
+typedef _Row = ({Bot bot, ChannelId talk, String says});
+typedef _Side = ({List<_Row> rows, bool waits, List<Bot> working});
 
 _Side _standing(ClientState state) {
   final groups = groupsOf(state);
   final waits = groups.waiting.isNotEmpty;
   // A bot that asks in two channels stands once, for the first.
-  final once = <BotId, (Bot, ChannelId)>{};
-  for (final (:channelId, :botId) in waits ? groups.waiting : groups.talks) {
+  final once = <BotId, _Row>{};
+  for (final (:channelId, :botId) in waits ? groups.waiting : groups.working.followedBy(groups.talks)) {
     // One that was removed waits for nobody, and does not stand here.
     final bot = botId == null ? null : botById(state, botId);
-    if (bot != null) once.putIfAbsent(bot.botId, () => (bot, channelId));
+    if (bot != null) {
+      once.putIfAbsent(bot.botId, () => (bot: bot, talk: channelId, says: _says(state, bot, channelId)));
+    }
     if (!waits && once.length == _free) break;
   }
   return (
@@ -119,82 +114,114 @@ _Side _standing(ClientState state) {
   );
 }
 
-bool _same(_Side a, _Side b) => a.waits == b.waits && listEquals(a.rows, b.rows) && listEquals(a.working, b.working);
-
-class _Standing extends StatefulWidget {
-  const _Standing(this.bot, this.talk, {super.key});
-  final Bot bot;
-  final ChannelId talk;
-
-  @override
-  State<_Standing> createState() => _StandingState();
+String _says(ClientState state, Bot bot, ChannelId talk) {
+  for (final request in state.requests) {
+    if (request.channelId == talk && request.botId == bot.botId) return inFull(request.summary.value);
+  }
+  if (isWithoutFolder(bot)) return t.noFolder.hint;
+  final last = talkIn(state, talk)?.lastMessage;
+  return lastWords(last, owner: state.owner, writer: null, none: activityText(bot.activity));
 }
 
-class _StandingState extends State<_Standing> {
-  bool _named = false;
+bool _same(_Side a, _Side b) => a.waits == b.waits && listEquals(a.rows, b.rows) && listEquals(a.working, b.working);
+
+/// The bots, each on a sheet: side by side where there is room for that, and else one under the other.
+class _Cards extends StatelessWidget {
+  const _Cards(this.rows);
+  final List<_Row> rows;
+
+  static const double _gap = 16;
+  static const double _least = 168;
+  static const double _most = 240;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, room) {
+      final across = min(rows.length, _free);
+      final each = min(_most, (room.maxWidth - _gap * (across - 1)) / across);
+      final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+      if (each < _least * min(scale, 1.4)) {
+        return ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 10,
+            children: [for (final row in rows) _Card(row, tall: false, key: ValueKey(row.bot.botId))],
+          ),
+        );
+      }
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        spacing: _gap,
+        children: [
+          for (var i = 0; i < rows.length; i += across)
+            IntrinsicHeight(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: _gap,
+                children: [
+                  for (final row in rows.skip(i).take(across))
+                    SizedBox(
+                      width: each,
+                      child: _Card(row, tall: true, key: ValueKey(row.bot.botId)),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      );
+    },
+  );
+}
+
+class _Card extends StatelessWidget {
+  const _Card(this.row, {required this.tall, super.key});
+  final _Row row;
+
+  /// The face is over the words, and not beside them.
+  final bool tall;
 
   @override
   Widget build(BuildContext context) {
     final color = context.fold.color;
-    return Stack(
-      clipBehavior: Clip.none,
-      alignment: Alignment.topCenter,
+    final align = tall ? TextAlign.center : TextAlign.start;
+    final words = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: tall ? CrossAxisAlignment.center : CrossAxisAlignment.start,
       children: [
-        MouseRegion(
-          onEnter: (_) => setState(() => _named = true),
-          onExit: (_) => setState(() => _named = false),
-          child: Press(
-            label: t.empty.open(spokenName(widget.bot)),
-            onPress: () => RouterScope.of(context).go(TalkRoute(widget.talk), beside: context.shellWidth.beside),
-            radius: const BorderRadius.all(Radius.circular(16)),
-            child: Padding(
-              padding: const EdgeInsets.all(2),
-              child: Avatar(widget.bot, size: context.shellWidth.placesAside ? Sizes.standingWide : Sizes.standing),
-            ),
-          ),
+        Said(calledBy(row.bot), lines: 1, style: TextStyles.emptySide.copyWith(color: color.text)),
+        const SizedBox(height: 3),
+        Said(
+          row.says,
+          lines: 2,
+          align: align,
+          style: TextStyles.hint.copyWith(color: color.hint),
         ),
-        if (_named)
-          Positioned(
-            bottom: (context.shellWidth.placesAside ? Sizes.standingWide : Sizes.standing) + 4,
-            child: IgnorePointer(
-              child: ExcludeSemantics(
-                child: Container(
-                  constraints: const BoxConstraints(maxWidth: 192),
-                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: color.text,
-                    borderRadius: const BorderRadius.all(Radius.circular(8)),
-                  ),
-                  child: Said(
-                    calledBy(widget.bot),
-                    lines: 1,
-                    style: TextStyles.situation.copyWith(color: color.emptySide),
-                  ),
-                ),
-              ),
-            ),
-          ),
       ],
     );
+    return Press(
+      label: t.empty.open(spokenName(row.bot)),
+      hint: row.says,
+      onPress: () => RouterScope.of(context).go(TalkRoute(row.talk), beside: context.shellWidth.beside),
+      radius: const BorderRadius.all(Radius.circular(Sizes.letterRadius)),
+      focusOutside: true,
+      child: Folded(
+        color: context.talk.balloon,
+        flap: color.wash,
+        child: Padding(
+          padding: tall ? const EdgeInsets.fromLTRB(16, 24, 16, 20) : const EdgeInsets.fromLTRB(14, 12, 28, 12),
+          child: tall
+              ? Column(children: [Avatar(row.bot, size: 104), const SizedBox(height: 14), words])
+              : Row(
+                  spacing: 14,
+                  children: [
+                    Avatar(row.bot, size: 56),
+                    Expanded(child: words),
+                  ],
+                ),
+        ),
+      ),
+    );
   }
-}
-
-/// How the keyboard walks the list: said where there is a mouse, and so a keyboard.
-class _Keys extends StatelessWidget {
-  const _Keys();
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: RendererBinding.instance.mouseTracker,
-    builder: (context, _) => !RendererBinding.instance.mouseTracker.mouseIsConnected
-        ? const SizedBox.shrink()
-        : Padding(
-            padding: const EdgeInsets.only(top: 14),
-            child: Text(
-              t.empty.keys,
-              textAlign: TextAlign.center,
-              style: TextStyles.aside.copyWith(color: context.fold.color.faint),
-            ),
-          ),
-  );
 }
