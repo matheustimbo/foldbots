@@ -1,29 +1,33 @@
-# The release build of the iOS app, signed by nobody. ios.yml runs it for a pull request and testflight.yml for a merge,
-# so what a pull request proves is what goes out. It runs the code of every dependency, and has no secret at all.
-name: iOS build
+# The release build of the iOS app or of the Mac app, signed by nobody. apple.yml runs it for a pull request and
+# testflight.yml for a merge, so what a pull request proves is what goes out. It runs the code of every dependency, and has no secret at all.
+name: Apple build
 
 on:
   workflow_call:
     inputs:
+      app:
+        description: ios or mac
+        type: string
+        required: true
       commit:
         description: The commit to build
         type: string
         required: true
       keep:
-        description: Whether another job takes the archive
+        description: Whether another job takes the app
         type: boolean
         default: false
     outputs:
       version:
         description: The version of the app, from its pubspec
-        value: ${{ jobs.archive.outputs.version }}
+        value: ${{ jobs.build.outputs.version }}
 
 permissions:
   contents: read
 
 jobs:
-  archive:
-    name: Unsigned release archive
+  build:
+    name: Unsigned release
     runs-on: macos-26 # with an Xcode that Apple takes builds of: 26 or newer
     timeout-minutes: 45
     outputs:
@@ -47,17 +51,16 @@ jobs:
           echo "FOLDBOTS_FLUTTER=$RUNNER_TEMP/flutter" >> "$GITHUB_ENV"
           git config --global --add safe.directory "$RUNNER_TEMP/flutter"
           flutter/bin/flutter --version
-      - run: apps/app/tool/ios_archive.sh
+      - run: apps/app/tool/store_build.sh "$APP" "$RUNNER_TEMP/app.tar.gz"
+        env:
+          APP: ${{ inputs.app }}
       - id: version
         run: sed -n 's/^version:[[:space:]]*\([0-9.]*\).*/version=\1/p' apps/app/pubspec.yaml >> "$GITHUB_OUTPUT"
-      # In a tar, for an artifact keeps no mode and no link.
-      - if: inputs.keep
-        run: tar -czf "$RUNNER_TEMP/Runner.xcarchive.tar.gz" -C apps/app/build/ios/archive Runner.xcarchive
       - if: inputs.keep
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-archive
-          path: ${{ runner.temp }}/Runner.xcarchive.tar.gz
+          name: ${{ inputs.app }}-app
+          path: ${{ runner.temp }}/app.tar.gz
           retention-days: 7 # as long as docs/testflight.md says that a job may be started again
           overwrite: true # by a second try of the same run
           if-no-files-found: error

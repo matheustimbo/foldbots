@@ -1,6 +1,6 @@
-# Builds the iOS app of a pull request that touches it, so that a broken build is seen before the merge. No secret, also
-# for a fork. It is apart from ci.yml because scripts/ci-tested.sh takes no run there that left a job out.
-name: iOS
+# Builds the iOS app and the Mac app of a pull request that touches them, so that a broken build is seen before the merge.
+# No secret, also for a fork. It is apart from ci.yml because scripts/ci-tested.sh takes no run there that left a job out.
+name: Apple apps
 
 on:
   pull_request:
@@ -13,16 +13,17 @@ defaults:
     shell: bash # with pipefail
 
 concurrency:
-  group: ios-${{ github.ref }}
+  group: apple-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   plan:
-    name: Whether it reaches the iOS app
+    name: Which apps it reaches
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       ios: ${{ steps.areas.outputs.ios }}
+      mac: ${{ steps.areas.outputs.mac }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,10 +35,20 @@ jobs:
           git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
           scripts/ci-areas.sh < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
 
-  build:
+  ios:
     name: iOS app
     needs: plan
     if: needs.plan.outputs.ios == 'true'
-    uses: ./.github/workflows/ios-build.yml
+    uses: ./.github/workflows/apple-build.yml
     with:
+      app: ios
+      commit: ${{ github.sha }}
+
+  mac:
+    name: Mac app
+    needs: plan
+    if: needs.plan.outputs.mac == 'true'
+    uses: ./.github/workflows/apple-build.yml
+    with:
+      app: mac
       commit: ${{ github.sha }}

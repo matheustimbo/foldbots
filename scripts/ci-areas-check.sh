@@ -16,38 +16,42 @@ expect "rust web client app" crates/central/src/lib.rs
 expect "web app" apps/web/src/i18n/pt.json
 expect "web app" design/tokens.json
 expect "web app" packages/foldies/data/geometry.json
-expect "client app ios" packages/foldbots_client/lib/foldbots_client.dart
+expect "client app ios mac" packages/foldbots_client/lib/foldbots_client.dart
 expect "client app" packages/foldbots_client/test/client_test.dart
 expect "client app" apps/app/tool/chrome.dart
-expect "app ios" packages/foldies_flutter/lib/foldies_flutter.dart
+expect "app ios mac" packages/foldies_flutter/lib/foldies_flutter.dart
 expect "app" packages/foldies_flutter/tool/drawing.mjs
-expect "app ios" apps/app/lib/main.dart docs/flutter-app.md
-expect "app ios" apps/app/pubspec.lock
+expect "app ios mac" apps/app/lib/main.dart docs/flutter-app.md
+expect "app ios mac" apps/app/pubspec.lock
 expect "app ios" apps/app/ios/Runner/Info.plist
-expect "app ios" apps/app/tool/ios_archive.sh
+expect "app mac" apps/app/macos/Runner/Info.plist apps/app/macos/Runner/Release.entitlements
+expect "app" apps/app/tool/mac_trial.sh
+expect "app ios mac" apps/app/tool/store_build.sh
 expect "app" apps/app/test/kit.dart apps/app/android/build.gradle.kts apps/app/web/index.html apps/app/tool/web.sh
 # The icons are drawn by packages/foldies, whose check reads them.
 expect "web app ios" apps/app/ios/Runner/Assets.xcassets/AppIcon.appiconset/Contents.json
-expect "web app" apps/app/macos/Runner/Assets.xcassets/AppIcon.appiconset/Contents.json
-expect "ios" .github/workflows/ios-build.yml scripts/testflight-app.py
-# Their cases run in every pull request (.github/workflows/ios.yml).
-expect "" .github/workflows/testflight.yml .github/workflows/ios.yml scripts/testflight-send.sh docs/testflight.md
+expect "web app mac" apps/app/macos/Runner/Assets.xcassets/AppIcon.appiconset/Contents.json
+expect "ios mac" .github/workflows/apple-build.yml scripts/testflight-app.py
+# Their cases run in every pull request (.github/workflows/apple.yml).
+expect "" .github/workflows/testflight.yml .github/workflows/apple.yml scripts/testflight-send.sh docs/testflight.md
 expect "" README.md AGENTS.md
-expect "rust web client app ios" apps/app/lib/main.dart crates/jail/src/lib.rs
+expect "rust web client app ios mac" apps/app/lib/main.dart crates/jail/src/lib.rs
 # What reaches everything: what builds and runs the rest, what tests read, and what nobody named.
 for path in Cargo.lock mise.toml pnpm-lock.yaml .github/workflows/ci.yml scripts/node.sh docs/install.md \
   packages/foldies-new/a.ts apps/new/a a; do
   expect "rust web client app" "$path"
 done
-expect "rust web client app ios" packages/client-contract-dart/lib/a.dart
-expect "rust web client app ios" .fvmrc
-expect "rust web client app ios" ""
-# A path that nobody named does not reach `ios`, so every package of this repository that the app takes has to be named.
+expect "rust web client app ios mac" packages/client-contract-dart/lib/a.dart
+expect "rust web client app ios mac" .fvmrc
+expect "rust web client app ios mac" ""
+# A path that nobody named reaches neither app, so every package of this repository that the app takes has to be named.
 taken="$(sed -n 's|^ *path: "\.\./\.\./\(.*\)"$|\1|p' ../apps/app/pubspec.lock)"
 [ -n "$taken" ] || { echo "FAIL apps/app/pubspec.lock names no package of this repository" >&2; failed=1; }
 for package in $taken; do
-  grep -qx ios=true <<<"$(./ci-areas.sh <<<"$package/lib/a.dart")" ||
-    { echo "FAIL the iOS app is built from $package, and a change there does not reach ios" >&2; failed=1; }
+  for area in ios mac; do
+    grep -qx "$area=true" <<<"$(./ci-areas.sh <<<"$package/lib/a.dart")" ||
+      { echo "FAIL the app is built from $package, and a change there does not reach $area" >&2; failed=1; }
+  done
 done
 [ "$failed" = 0 ] && echo "ci-areas: every case holds"
 exit "$failed"

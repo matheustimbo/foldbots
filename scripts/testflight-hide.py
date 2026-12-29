@@ -6,14 +6,21 @@ Only the lines that speak of an error, and in them no id, name, address or path 
 import pathlib
 import re
 import sys
+import unicodedata
 
-text = pathlib.Path(sys.argv[1]).read_text(errors="replace")
+
+def read(path):
+    # A Mac may write an accent as a letter of its own.
+    return unicodedata.normalize("NFC", path.read_text(errors="replace"))
+
+
+text = read(pathlib.Path(sys.argv[1]))
 known = pathlib.Path(sys.argv[2])
-for one in known.read_text().splitlines() if known.is_file() else ():
+for one in read(known).splitlines() if known.is_file() else ():
     if one:
         text = re.sub(re.escape(one), "[hidden]", text, flags=re.I)
 for pattern in (
-    r"(?:Apple|iPhone|iOS) (?:Distribution|Development|Developer)(?:: [^\"\n(]*)(?:\([^)\n]*\))?",  # a certificate
+    r"(?:(?:Apple|iPhone|iOS) (?:Distribution|Development|Developer)|3rd Party Mac Developer (?:Application|Installer))(?:: [^\"\n(]*)(?:\([^)\n]*\))?",  # a certificate
     r"[\w.+-]+@[\w-]+\.[\w.]+",
     r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}",
     r"\b[0-9a-fA-F]{40}\b",
