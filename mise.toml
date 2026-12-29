@@ -147,7 +147,7 @@ run = "node check/frames.mjs"
 # The Flutter app. Flutter is not among mise's tools: the scripts take the version that .fvmrc pins from
 # PATH, from fvm, or from FOLDBOTS_FLUTTER, and refuse any other. `first-bot-build` alone brings it.
 [tasks.testflight-check]
-description = "What sends the iOS app to TestFlight, on Linux: when, with which number, the signing with stand-ins for Apple's tools, the owner's setup script, and what no log may show"
+description = "What sends the iOS app and the Mac app to TestFlight, on Linux: when, with which number, the signing with stand-ins for Apple's tools, the owner's setup script, and what no log may show"
 run = ["scripts/ci-areas-check.sh", "scripts/testflight-check.sh"]
 
 [tasks.app-check]

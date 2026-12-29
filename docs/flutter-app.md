@@ -18,7 +18,7 @@ To port a screen, read this page and the React screen.
 | `tool/pair_loop.sh <program>` | A desktop build of `test/demo/pair_loop.dart`: comes in by a link, opens again, is removed, has nothing left |
 | `tool/mac_trial.sh` | On a Mac: builds the app from this checkout and puts it at `~/Applications/FoldBots.app`, to try it. With `--beside`, next to the one there |
 | `tool/iphone_trial.sh` | On a Mac: builds the app and puts it on the owner's paired iPhone. Needs their Apple team |
-| `tool/ios_archive.sh` | On a Mac: the iOS release that nobody signed. CI makes it, and signs and sends it elsewhere: [docs/testflight.md](testflight.md) |
+| `tool/store_build.sh ios\|mac <file.tar.gz>` | On a Mac: the release for iOS or for the Mac that nobody signed. CI makes it, and signs and sends it elsewhere: [docs/testflight.md](testflight.md) |
 | `tool/mac_trial_check.sh` | On a Mac: the cases of the two above, with stand-ins for Flutter, the signing and the iPhone |
 | `tool/keyring.sh` | Linux only: the safe place against a real keyring of its own, open and locked, and against none. With a command, runs it there |
 | `dart run tool/shots.dart <build> <folder> '#/' ...` | Pictures of a web build at four widths in three themes. `SIZES=320x568,1060x780` takes other windows |
@@ -85,8 +85,9 @@ its own in the safe place and a folder of its own for that file: it never touche
 | Windows | None yet | |
 
 A release for macOS needs more than a team's signature to have its place: an application identifier or a keychain access
-group in its entitlements, and a provisioning profile that allows it. Neither is in the project yet, so a release there
-keeps nothing and says so.
+group in its entitlements, and a provisioning profile that allows it. The one that goes to TestFlight gets the identifier when
+it is signed (`scripts/testflight-profile.py`), and the signing looks for it in the finished package. It is not in the
+project, for it names the team: a release that is built by hand keeps nothing and says so.
 
 On Linux any program of the same user can read the token from a keyring that is unlocked. The keyring keeps it from other
 users and from whoever takes the disk, and from nobody else.
@@ -105,7 +106,7 @@ on a device. An iOS simulator has a Keychain only for a build that is signed to 
 
 ### Trying it on a Mac and an iPhone
 
-After each merge the app goes to the owner's iPhone and iPad through TestFlight: [docs/testflight.md](testflight.md). What
+After each merge the app goes to the owner's iPhone, iPad and Mac through TestFlight: [docs/testflight.md](testflight.md). What
 follows is for a checkout that is not in `main`.
 
 To try the Mac app with a real service, `git pull` and run `apps/app/tool/mac_trial.sh`. It makes a profile build. The app

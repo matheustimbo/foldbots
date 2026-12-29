@@ -14,8 +14,9 @@ import Security
 ///
 /// That keychain is there only for a build that has an application identifier or a keychain access group
 /// (`com.apple.application-identifier`, `keychain-access-groups`). A signature of a team is not enough: both entitlements
-/// need a provisioning profile that allows them. `Release.entitlements` has neither yet, for there is no team. Until then a
-/// release keeps nothing, and the app says so, also when a read answers "not found" and only the write is refused.
+/// need a provisioning profile that allows them. `Release.entitlements` has neither, for it would name the team: the app that
+/// goes to TestFlight gets the first when it is signed (`docs/testflight.md`). A release that is built in another way
+/// keeps nothing, and the app says so, also when a read answers "not found" and only the write is refused.
 /// It never goes to the login keychain instead, which holds an item apart by a list of programs and goes with the disk.
 ///
 /// A trial, which is any build but a release, has no team. It uses the login keychain, under `dev.foldbots.app.trial`:
