@@ -4281,7 +4281,7 @@ setup_with_no_wall_gives_the_bot_what_the_owner_has() {
       format: 1, run: `${test}/run`, launcher: `${one}/bin/foldbots-launch`, policy: `${one}/policy.json`, wall: "none",
       bots: [{ id: "lia", provider: "claude-code", socket_dir: `${at}/exit`, launch: { project: `${at}/project`, private: `${at}/private`, state: `${at}/state`, ...launch } }],
       app: { home: `${test}/app`, never: file.app?.never, not_searched: [], models: { strongest: "claude-opus-5-6", fastest: "claude-sonnet-5-6" }, bot: { provider: "claude-code", launch } },
-      engine: { endpoint: `http://127.0.0.1:${engine}`, session: `${test}/keys/engine-node`, cli: `${one}/bin/t3`, base_dir: `${one}/engine`, model: "claude-opus-5-6" },
+      engine: { endpoint: `http://127.0.0.1:${engine}`, session: `${test}/keys/engine-node`, base_dir: `${one}/engine`, model: "claude-opus-5-6" },
     })' "$test" "$at/home" "$engine" "$at/path:$at/path/system:/usr/bin:/bin" || die "the bot is given something else"
   forbids 1 "$test" || die "a bot made in the app may have the test folder"
   ! grep -rqF -e MADE-UP-LOGIN -e MADE-UP-word "$test" || die "the login or the owner's own word was copied"
