@@ -98,8 +98,9 @@ pub(super) enum Trouble {
     #[error("T3 Code {0} does not work with this program")]
     Incompatible(String),
     #[error(
-        "its provider instance is not registered, or is off, or starts another program than its \
-         own. Nothing is sent to it, and what you write waits. Is `foldbots-node` running?"
+        "its provider instance is not registered, or is off, or its settings were changed in T3 \
+         Code. Nothing is sent to it, and what you write waits. Start `foldbots-node` again: it \
+         puts them back, or says why not"
     )]
     NotRegistered,
     #[error(

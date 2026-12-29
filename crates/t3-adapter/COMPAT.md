@@ -812,7 +812,7 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   (`on_the_owners_own_instance_the_gate_only_stops`)
   A bot's instance that is not as the node made it counts as no bot's: neither the one the thread is on, nor one that
   a command names. All of it is compared but its name, its colour and whether it is on, and a field that is empty
-  counts as none. The program is not enough: on 0.1.17 T3 Code keeps an instance as it was
+  counts as none. `usageAccess` is left out too, see below. The program is not enough: on 0.1.17 T3 Code keeps an instance as it was
   given, its `environment` reaches the program, and `homePath` becomes its `CLAUDE_CONFIG_DIR`. What `launchArgs` does
   was not seen, and it is compared too. The gate reads the settings for it before each such command. Someone can
   still change them after that look, and T3 Code starts a turn with what the instance is when the turn begins. For a
@@ -820,6 +820,19 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   (`nothing_begins_on_a_bots_instance_that_starts_another_program`,
   `nothing_names_a_bots_instance_that_starts_another_program`,
   `an_instance_with_more_than_the_node_gave_it_is_no_bots`, with the stand-in alone)
+- **`usageAccess`, on a bot's instance.** T3 Code asks the owner for each instance, a bot's too, whether it may read
+  its usage, and writes `allowed` or `denied` on it. By its client's code the welcome screen writes `allowed` on every
+  provider that is on. So this changes nothing for a bot, and a registration keeps it: without it T3 Code asks
+  again (`an_answer_about_usage_in_t3_code_stops_no_bot_and_stays`, with the stand-in; the question was seen on the
+  real 0.1.17). What T3 Code does with `allowed`, by the code of 0.1.17:
+  - It reads the transcripts in the owner's own `~/.claude/projects`. A bot's instance names no other folder, and the
+    request on the real one named that.
+  - It reads the account's id in `~/.claude.json`. When the bot's Claude Code says that it is on a subscription, it
+    also takes the owner's token from `~/.claude/.credentials.json` and asks Anthropic how much is used.
+  - It does both itself, outside the jail, with the login of the owner who said yes. No bot gets any of it, and the gate
+    tells none of it to the central service.
+  - It runs no program for it but the instance's own, to ask for the usage once more: for a bot the launcher, which
+    starts the jail. On the real one no other program was seen after a yes.
 - **What a message lets go.** A user's `message.dispatch` lets all go on that the thread holds, each turn on
   the instance it was queued with. So the gate lets none pass while a turn there runs or waits for an
   instance that is no bot's. The connector takes such a turn back, and the message goes after.

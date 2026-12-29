@@ -10,7 +10,7 @@
 //! | Commands that T3 Code has not answered | [`COMMANDS`], 64 | the same | one for each bot at a time |
 //! | Those of them that only stop, apart from the others | [`STOPS`], 64, and [`STOPS_OF_ONE`], 8, for one thread | the same | one for a turn |
 //! | Calls to T3 Code outside its WebSocket, each on a connection of its own | [`APART`], 4 | the same | one at a start, and one for each new thread |
-//! | Streams | [`STREAMS`], 512, and [`STREAMS_OF_ONE`], 4, for one thread | as for messages | one for each channel of a bot, and one more for a moment |
+//! | Streams | [`STREAMS`], 384, and [`STREAMS_OF_ONE`], 4, for one thread | as for messages | one for each channel of a bot, and one more for a moment |
 //!
 //! **What is taken back keeps its place** until T3 Code answered, or until it had [`super::TURN_MAX`] for it: it works on
 //! at what it was asked.
@@ -38,7 +38,8 @@ const TOLD: usize = 64 << 20;
 const HELD: usize = 32 << 20;
 const READS: usize = 8;
 const APART: usize = 4;
-const STREAMS: usize = 512;
+/// Below what one connection may ask at once ([`super::CALLS_MAX`]), so that one with all of them still stops a bot.
+const STREAMS: usize = 384;
 const STREAMS_OF_ONE: usize = 4;
 const COMMANDS: usize = 64;
 const STOPS: usize = 64;

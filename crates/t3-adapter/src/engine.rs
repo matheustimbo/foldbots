@@ -291,6 +291,10 @@ impl Provision for T3Engine {
         let held = self.instances().await?.remove(&instance_id);
         let known = held.as_ref().and_then(|held| held["displayName"].as_str());
         let shown = known.map_or_else(|| shown_as(bot.as_str()), str::to_owned);
+        // The owner's answer to T3 Code. Without it T3 Code asks again after each start.
+        let usage = held
+            .as_ref()
+            .and_then(|held| held.get("usageAccess").cloned());
         let instance = ProviderInstance {
             driver: BOT_DRIVER.into(),
             enabled: true,
@@ -300,6 +304,7 @@ impl Provision for T3Engine {
             }),
             extra: [("displayName".to_owned(), shown.into())]
                 .into_iter()
+                .chain(usage.map(|usage| ("usageAccess".to_owned(), usage)))
                 .collect(),
         };
         let change = match &held {
@@ -379,11 +384,12 @@ pub(crate) fn program_of(instance: &Value) -> Option<PathBuf> {
     instance["config"]["binaryPath"].as_str().map(PathBuf::from)
 }
 
-/// Whether an instance is as the node made it, but for how it looks. Its environment, its folder of settings and its
+/// Whether an instance is as the node made it, but for how it looks and the owner's answer about usage, which T3 Code
+/// asks for each instance and which changes nothing of what runs. Its environment, its folder of settings and its
 /// arguments can change what runs there as much as its program can, and so may what T3 Code gets later. A field that
 /// is there and says nothing changes nothing.
 pub(crate) fn as_made(instance: &Value, program: &Path) -> bool {
-    let looks = ["enabled", "displayName", "accentColor"];
+    let looks = ["enabled", "displayName", "accentColor", "usageAccess"];
     let empty = |value: &Value| match value {
         Value::Null => true,
         Value::String(text) => text.is_empty(),

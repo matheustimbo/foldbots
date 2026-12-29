@@ -667,3 +667,46 @@ async fn an_instance_shows_under_its_bots_name() {
     assert_eq!(lab.t3.state().instances[&instance("lia")], own);
     clean(server.stop().await);
 }
+
+/// T3 Code asks the owner, for each instance, whether it may read what the login has used, and writes the answer on
+/// the instance. It changes nothing of what runs.
+#[tokio::test]
+async fn an_answer_about_usage_in_t3_code_stops_no_bot_and_stays() {
+    let lab = Lab::new().await;
+    let (_server, mut owner) = lab.at_work().await;
+    lab.t3.run(1, "completed");
+    owner.until_it("lia", BotActivity::Done).await;
+    lab.t3.state().instances[&instance("lia")]["usageAccess"] = json!("denied");
+
+    owner.write("lia", "you there?").await;
+    lab.t3.until_asked(2).await;
+
+    // The next start of the bot keeps the answer, or T3 Code would ask again each time.
+    lab.registers("lia", &lab.at("lia-project")).await;
+    assert_eq!(
+        lab.t3.state().instances[&instance("lia")]["usageAccess"],
+        "denied"
+    );
+}
+
+/// Someone gives a bot's instance a setting of theirs. The bot stops and says what cures it, and a start of the node
+/// does: it puts the instance back as it was made.
+#[tokio::test]
+async fn a_bot_whose_instance_was_changed_works_again_after_the_node_starts() {
+    let lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    lab.t3.run(1, "completed");
+    owner.until_it("lia", BotActivity::Done).await;
+    lab.t3.state().instances[&instance("lia")]["environment"] =
+        json!([{ "name": "PLAIN", "value": "1", "sensitive": false }]);
+
+    owner.write("lia", "you there?").await;
+    server.says("its settings were changed").await;
+    server.says("Start `foldbots-node` again").await;
+    assert_eq!(lab.t3.done("message.dispatch").len(), 1);
+
+    lab.registers("lia", &lab.at("lia-project")).await;
+    lab.t3.until_asked(2).await;
+    let own = &lab.t3.state().instances[&instance("lia")];
+    assert!(own.get("environment").is_none(), "{own}");
+}

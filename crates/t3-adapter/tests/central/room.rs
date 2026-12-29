@@ -520,7 +520,36 @@ async fn streams_have_a_bound_for_a_thread_and_for_all() {
         assert_eq!(exit["exit"]["cause"][0]["error"]["_tag"], no_answer());
         refused += 1;
     }
-    assert_eq!((opened, refused), (512, 92));
+    assert_eq!((opened, refused), (384, 220));
+}
+
+/// One connection with every stream it can get still has room for its calls, a stop first of all.
+#[tokio::test]
+async fn a_stop_passes_when_every_stream_is_taken() {
+    let (lab, mut raw) = at_work().await;
+    for n in 0..150 {
+        let id = format!("foldbots-s{n}");
+        let mut made = Thread::default();
+        made.about = lab.t3.state().threads["foldbots-t"].about.clone();
+        made.about["id"] = json!(id);
+        lab.t3.state().threads.insert(id, made);
+    }
+    let follow = "orchestration.subscribeThread";
+    let mut opened = 0;
+    loop {
+        let of = json!({ "threadId": format!("foldbots-s{}", opened / 4) });
+        raw.asks(follow, of).await;
+        let told = raw.hears().await.expect("the connection is open");
+        if told["_tag"] != "Chunk" {
+            break;
+        }
+        opened += 1;
+    }
+    assert!(opened > 300, "{opened} are too few for the owner's bots");
+    let stop = json!({ "runId": "run-1" });
+    let stopped = raw.commands("run.interrupt", stop).await;
+    stopped.expect("the stop passes");
+    assert_eq!(lab.t3.done("run.interrupt").len(), 1);
 }
 
 /// A caller that asks, takes it back and takes no end of it: with so many ends for it, its connection goes.
