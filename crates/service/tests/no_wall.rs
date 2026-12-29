@@ -46,6 +46,14 @@ type Test = (&'static str, fn());
 const TESTS: &[Test] = &[
     ("a_bot_works_and_its_stop_leaves_nothing", a_bot_works),
     ("a_bot_from_the_app_works_too", a_bot_from_the_app),
+    (
+        "a_bot_starts_again_when_a_hidden_file_links_to_its_folder",
+        a_linked_folder,
+    ),
+    (
+        "a_bot_that_has_its_folder_waits_for_no_look",
+        a_look_that_fails,
+    ),
     ("a_jail_that_cannot_start_stays_an_error", a_broken_jail),
     ("the_service_says_that_it_has_no_wall", the_service_says),
 ];
@@ -297,6 +305,64 @@ fn a_bot_from_the_app() {
         .expect("it is forgotten");
     assert!(!engine.registered().contains_key("m") && !places.exists());
     assert!(folder.join("hello.txt").exists(), "what it made stays");
+}
+
+/// Tools that a bot runs in its folder leave links to it in the owner's hidden files: mise and pnpm do. A
+/// bot with no wall could write there anyway, so they do not keep it from its own folder. A folder that is
+/// new to a bot stays refused, with a wall or without.
+fn a_linked_folder() {
+    let mut app = App::new(&[]);
+    let mut file = app.file.clone();
+    open(&app.lab, &mut file);
+    app.file = file;
+    let engine = LabEngine::default();
+    let runtime = runtime();
+    let (kept, held, other) = (app.folder("kept"), app.folder("held"), app.folder("other"));
+    app.kept("k", &kept);
+    // Asked for, and not kept yet: its folder is still new to it.
+    app.kept("h", &held);
+    app.write("h", &app.text("h", &held, "asksToSend", &json!("held")));
+    let tool = app.lab.root.join(".local/state/tool");
+    std::fs::create_dir_all(&tool).unwrap();
+    for (name, to) in [("kept", &kept), ("held", &held), ("other", &other)] {
+        std::os::unix::fs::symlink(to, tool.join(name)).unwrap();
+    }
+    let mut node = runtime.block_on(app.start(&engine));
+    let refused: Vec<&str> = node.refused().iter().map(|no| no.bot.as_str()).collect();
+    assert_eq!(refused, ["h"]);
+    assert!(node.refused()[0].reason.contains("a hidden file"));
+    works(&app.lab, &engine.registered()["k"], &kept);
+    let made = runtime.block_on(node.make(app.ask_in("m", &other)));
+    let no = made.expect_err("a folder that is new to a bot").to_string();
+    assert!(no.contains("a hidden file"), "{no}");
+}
+
+/// Where the hidden files lead is never known: the bot that goes to another folder waits for it, and the one
+/// that has its folder, which comes after it, does not.
+fn a_look_that_fails() {
+    let mut app = App::new(&[]);
+    let mut file = app.file.clone();
+    open(&app.lab, &mut file);
+    app.file = file;
+    std::fs::create_dir_all(app.lab.root.join(".local/state")).unwrap();
+    let (before, after) = (app.folder("before"), app.folder("after"));
+    let was = json!({"changing": {"before": {"generation": 1, "folder": before, "made": false,
+                                             "publishes": "asksToSend"}}});
+    let mut changing: Value =
+        serde_json::from_str(&app.text("b", &after, "asksToSend", &was)).unwrap();
+    changing["now"]["generation"] = json!(2);
+    app.kept("b", &before);
+    app.write("b", &changing.to_string());
+    app.kept("k", &app.folder("kept"));
+    let mut config = app.config();
+    config.app.as_mut().unwrap().looks.entries = 0;
+    let engine = LabEngine::default();
+    let node = runtime().block_on(Node::start(config, engine.clone()));
+    let node = node.unwrap();
+    let up: Vec<String> = engine.registered().keys().cloned().collect();
+    assert_eq!(up, ["k"], "{:?}", node.refused());
+    // It waits, and is not refused.
+    assert!(node.refused().is_empty(), "{:?}", node.refused());
 }
 
 /// The same node with a wall that cannot be built here or anywhere: its tools do nothing.

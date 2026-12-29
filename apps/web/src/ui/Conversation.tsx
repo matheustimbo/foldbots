@@ -12,6 +12,7 @@ import { botById, endedLines, outgoingTexts, shownHistory, type ClientState, typ
 import { isChanging } from "../core/update.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar, sameFace } from "./Avatar.tsx";
+import { BotAtWork, showsAtWork } from "./BotAtWork.tsx";
 import { MessageText, shownText } from "./BotText.tsx";
 import { useClient } from "./client-context.ts";
 import { ChannelFaces } from "./ChannelFaces.tsx";
@@ -423,6 +424,7 @@ export function Conversation({ state, channelId, wide, three = false, onBack, on
             {outgoing.map((o) => (
               <OutgoingMessage key={o.id} outgoing={o} onRetry={removed === undefined ? (id) => client.retry(id) : null} onDismiss={(id) => client.dismiss(id)} />
             ))}
+            {bot !== undefined && removed === undefined && history !== undefined && !nothingYet && showsAtWork(state, bot, messages) && <BotAtWork bot={bot} messages={messages} now={now} />}
             {first && !isSilent && history?.hasOlder === false && isFirstRequest(state, messages, outgoing) && <p className="can-leave fb-text-hint">{t.newBot.arrived.canLeave}</p>}
             {noFolder && history !== undefined && <NoFolder bot={bot} path={state.settings.get(bot.botId)?.settings?.folder ?? null} onChoose={onEdit !== undefined && mayMove(state, bot) ? () => onEdit(bot, true) : null} />}
             {bot?.activity === "error" && !noFolder && requests.length === 0 && history !== undefined && <StoppedLetter bot={bot} />}

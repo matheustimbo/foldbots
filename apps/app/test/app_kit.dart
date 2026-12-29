@@ -59,6 +59,20 @@ base class TestDevice implements ThisDevice {
   @override
   String? takeNote(String key) => notes.remove(key);
 
+  /// How often the store was opened. Null: a device whose app comes from none.
+  int? visits;
+
+  /// Whether the store opens.
+  bool hasStore = true;
+  @override
+  Future<bool> Function()? get openStore => switch (visits) {
+    null => null,
+    _ => () async {
+      visits = visits! + 1;
+      return hasStore;
+    },
+  };
+
   /// How often the page was loaded again. Null: a device that cannot.
   int? reloads;
   @override

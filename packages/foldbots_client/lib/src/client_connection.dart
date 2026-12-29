@@ -284,7 +284,7 @@ extension _Connecting on FoldClient {
 
   void _open() {
     final isCurrent = _currentOnly();
-    _connectionTimer = _timer(_lost, connectTimeoutMs);
+    _connectionTimer = _timer(_late, connectTimeoutMs);
     final abort = _connecting = Abort();
     unawaited(_opened(abort, isCurrent));
   }
@@ -538,6 +538,11 @@ extension _Connecting on FoldClient {
 
   /// Nothing arrived for too long, as far as an app can tell.
   void _silent() => _lost(isUnheard: true);
+
+  /// No connection came in time. A timer is given this and not [_lost], which has optional parameters:
+  /// dart2wasm makes no code for a call of such a function by a shorter type, so in the app's web page
+  /// the timer would throw.
+  void _late() => _lost();
 
   void _lost({String said = '', bool isUnheard = false}) {
     final reason = _closeReason(said);
