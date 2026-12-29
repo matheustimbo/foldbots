@@ -249,6 +249,66 @@ for word in "$owner" "$team" someone@ 9Z8Y7X6W5V "Other Name" ZZ99ZZ99ZZ "Third 
 done
 for word in "has no access" ITMS-90062 20261228.905; do grep -qF -- "$word" <<<"$shown" || fail "the log does not say $word"; done
 
+# A name with accents, in each way that a tool may write it. The words around it have to stay, where the line can be read.
+python3 -I - "$here/testflight-hide.py" "$lab" <<'PY' || : >"$failure"
+import html, pathlib, subprocess, sys, unicodedata, urllib.parse
+script, lab = sys.argv[1], pathlib.Path(sys.argv[2])
+name = "Comércio São João"
+(lab / "accents").write_bytes((name + "\n").encode())
+def each(change):
+    return "".join(change(one) if ord(one) > 127 else one for one in name).encode()
+def octets(form):
+    return each(lambda one: "".join(form % byte for byte in one.encode()))
+readable = {
+    "as it is": name.encode(),
+    "an accent apart": unicodedata.normalize("NFD", name).encode(),
+    "in capitals": name.upper().encode(),
+    "a dictionary of macOS": each(lambda one: "\\U%04x" % ord(one)),
+    "the same with an accent apart": "".join(one if ord(one) < 128 else "\\U%04x" % ord(one) for one in unicodedata.normalize("NFD", name)).encode(),
+    "eight digits": each(lambda one: "\\U%08x" % ord(one)),
+    "JSON": each(lambda one: "\\u%04X" % ord(one)),
+    "JSON in JSON": each(lambda one: "\\\\u%04x" % ord(one)),
+    "Swift": each(lambda one: "\\u{%x}" % ord(one)),
+    "XML": each(lambda one: "&#%d;" % ord(one)),
+    "XML in hex": each(lambda one: "&#x%x;" % ord(one)),
+    "XML in XML": each(lambda one: "&amp;#%d;" % ord(one)),
+    "HTML": each(lambda one: "&%s;" % html.entities.codepoint2name[ord(one)]),
+    "a URL": urllib.parse.quote(name).encode(),
+    "a form": urllib.parse.quote_plus(name).encode(),
+    "a URL in a URL": urllib.parse.quote(urllib.parse.quote(name)).encode(),
+    "octal": octets("\\%03o"),
+    "hex": octets("\\x%02x"),
+    "question marks": each(lambda one: "?"),
+    "a sign for what was lost": each(lambda one: "\ufffd"),
+}
+unreadable = {
+    "Latin-1": name.encode("latin-1"),
+    "the old letters of a Mac": name.encode("mac_roman"),
+    "octal of Latin-1": each(lambda one: "\\%03o" % ord(one)),
+    "a URL of Latin-1": urllib.parse.quote(name, encoding="latin-1").encode(),
+    "the signs of vis": each(lambda one: "".join("\\M-%c" % (byte & 0x7F) for byte in one.encode())),
+    "half a letter": name.encode() + b" \\ud83d",
+}
+wrong = []
+for how, said in [*readable.items(), *unreadable.items()]:
+    (lab / "accented").write_bytes(b"error first: all is well\nerror one: provider " + said + b" may not\nerror last: all is well\n")
+    shown = subprocess.run([sys.executable, "-I", script, lab / "accented", lab / "accents"], capture_output=True).stdout.decode()
+    if any(part in shown.lower() for part in ("com\u00e9", "rcio", "jo\u00e3o", " s", "jo")):
+        wrong.append(f"the log shows a name with accents, written as {how}: {shown!r}")
+    if "error first: all is well" not in shown or "error last: all is well" not in shown:
+        wrong.append(f"the lines beside a name written as {how} are gone: {shown!r}")
+    if how in readable and "error one: provider [hidden] may not" not in shown:
+        wrong.append(f"the error is gone with a name written as {how}: {shown!r}")
+    if how in unreadable and "left out" not in shown:
+        wrong.append(f"the log does not say that it left out a line, with a name written as {how}: {shown!r}")
+# A line break that was written out stays in its line: nothing that a tool says gives an order to GitHub.
+(lab / "accented").write_bytes(b"error%0A::stop-commands::x\\u000a::stop-commands::y &#10;::stop-commands::z\n")
+shown = subprocess.run([sys.executable, "-I", script, lab / "accented", lab / "accents"], capture_output=True).stdout.decode()
+if "\n::" in shown:
+    wrong.append(f"a line break came out of a log: {shown!r}")
+sys.exit("\n".join("FAIL " + one for one in wrong) or 0)
+PY
+
 ### Signing and sending, with stand-ins for Apple's tools
 
 mac="$lab/mac"
@@ -387,15 +447,16 @@ plistlib.dump(info, open(sys.argv[2], "wb"))
 PY
   chmod -R u=rwX,go=rX "$lab/FoldBots.app"
 }
-# program <file> <type: 2 a program, 6 a library> <processor...>
+# program <file> <type: 2 a program, 6 a library> <processor...>, and with FAT=64 in a file of the newer kind for several
 program() {
   python3 -I - "$@" <<'PY'
-import struct, sys
+import os, struct, sys
 path, sort, *processors = sys.argv[1:]
 parts = [struct.pack("<8I", 0xFEEDFACF, int(one, 16), 0, int(sort), 0, 0, 0, 0) for one in processors]
-head = struct.pack(">2I", 0xCAFEBABE, len(parts))
+newer = os.environ.get("FAT") == "64"
+head = struct.pack(">2I", 0xCAFEBABF if newer else 0xCAFEBABE, len(parts))
 for n, one in enumerate(processors):
-    head += struct.pack(">5I", int(one, 16), 0, 4096 + 32 * n, 32, 0)
+    head += struct.pack(">2I2Q2I" if newer else ">5I", int(one, 16), 0, 4096 + 32 * n, 32, 0, *[0] * newer)
 open(path, "wb").write(parts[0] if len(parts) == 1 else head.ljust(4096, b"\0") + b"".join(parts))
 PY
 }
@@ -480,10 +541,6 @@ pack "$apple/mac.p12" app_mac installer_mac
 signing_mac=(MAC_CERTIFICATE_P12="$(base64 -w0 "$apple/mac.p12")" MAC_CERTIFICATE_PASSWORD=made-up MAC_PROFILE="$(base64 -w0 "$apple/good_mac.provisionprofile")")
 mac_app
 : >"$mac/did"
-# An accent, as one letter where it is known and as two in what a tool says.
-printf 'Companhia S\303\243o\n' >"$lab/accent"
-printf 'error of Companhia Sa\314\203o\n' >"$lab/accented"
-if grep -q Companhia <<<"$(python3 -I "$here/testflight-hide.py" "$lab/accented" "$lab/accent")"; then fail "the log shows a name with an accent"; fi
 said="$("${runner[@]}" "${signing_mac[@]}" "$here/testflight-send.sh" sign mac "$lab/FoldBots.app" 0.1.0 2>&1)" || fail "signing the Mac app failed: $said"
 grep -q '^ok signed: mac 0.1.0 (20[0-9]*\.[0-9]*)$' <<<"$said" || fail "signing the Mac app said: $said"
 if grep -qE "$team|$owner" <<<"$said"; then fail "signing the Mac app names the account"; fi
@@ -581,6 +638,11 @@ spoiled "with a library for one processor" "App is for x86_64" program Framework
 spoiled "with another program in it" "does not know how to sign" program MacOS/helper 2 0x01000007 0x0100000C
 spoiled "with a program among its libraries" "does not know how to sign" program Frameworks/App.framework/Versions/A/helper 2 0x01000007 0x0100000C
 spoiled "with a library in another place" "does not know how to sign" program Resources/a.dylib 6 0x01000007 0x0100000C
+FAT=64 spoiled "with another program in it, of the newer kind" "does not know how to sign" program MacOS/helper 2 0x01000007 0x0100000C
+FAT=64 spoiled "with a library of the newer kind for one processor" "App is for" program Frameworks/App.framework/Versions/A/App 6 0x0100000C 0x0200000C
+mac_app
+FAT=64 program "$bundle/Contents/MacOS/FoldBots" 2 0x01000007 0x0100000C
+"${check[@]}" >/dev/null || fail "a good Mac app of the newer kind was refused"
 spoiled "with a file that only its owner reads" "not for everybody to read" chmod 600 Resources/Assets.car
 spoiled "with a link out of it" "leads out of the app" ln -s ../../../archive Resources/out
 spoiled "with a link to a place of the machine" "leads out of the app" ln -s /etc/hosts Resources/out
@@ -752,6 +814,27 @@ for name, job in jobs.items():
     # Each app goes its own way: nothing of one waits for the other.
     if any(one.endswith("-mac") != name.endswith("-mac") for one in re.findall(r"[\w-]+", " ".join(re.findall(r"needs: (.*)", job))) + re.findall(r"needs\.([\w-]+)", job)):
         wrong.append(f"the job {name} waits for the other app")
+# What starts it: main of this repository, after a push, and nothing that a fork or another branch can make.
+asked = " ".join(re.search(r"if: &after-ci >-\n((?:      .*\n)+)", jobs["plan"])[1].split())
+if asked != ("github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || ( github.event.workflow_run.conclusion == 'success' && "
+             "github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && "
+             "startsWith(github.event.workflow_run.path, '.github/workflows/ci.yml') && "
+             "github.event.workflow_run.head_repository.full_name == github.repository))"):
+    wrong.append(f"testflight.yml starts in another way than the cases know: {asked}")
+# Nobody may write with the token, and no step of git keeps it.
+reads = "permissions: &reads\n      contents: read\n      actions: read # which run was the last that sent\n    outputs:"
+if reads not in jobs["plan"] or "\npermissions:\n  contents: read\n\n" not in flow or sorted(re.findall(r"permissions:(.*)", flow)) != ["", " &reads"] + [" *reads"] * 3 \
+        or any("permissions: *reads\n" not in jobs[name] for name in ("send", "plan-mac", "send-mac")):
+    wrong.append("testflight.yml gives a job other permissions than to read")
+for name in "testflight.yml", "apple.yml", "apple-build.yml":
+    taken = re.findall(r"uses: actions/checkout@.*\n((?:          .*\n|        with:\n)*)", flows[name])
+    if not taken or len(taken) != flows[name].count("actions/checkout@") or any("          persist-credentials: false\n" not in one for one in taken):
+        wrong.append(f"{name} leaves the token of GitHub in a checkout")
+    if name != "testflight.yml" and re.findall(r"permissions:(?:.*\n(?:  .*\n)*)", flows[name]) != ["permissions:\n  contents: read\n"]:
+        wrong.append(f"{name} has other permissions than to read")
+# The environment is what keeps the secrets to main. Another name would be a new one, open to all.
+if re.findall(r"environment:.*", flow) != ["environment: testflight"] * 2:
+    wrong.append("the two jobs that send are not in the environment testflight")
 if "pull_request" in flow or "secrets: inherit" in flow or re.search(r"secrets[^.\w]*\[", flow):
     wrong.append("testflight.yml gives a secret to more than its two jobs")
 send, sends_mac = jobs["send"], jobs["send-mac"]

@@ -102,20 +102,30 @@ Apple's errors without the ids and names. To read them whole you need a Mac with
 
 ### Each year
 
-The certificates and the profiles last a year. The run warns 30 days before. Builds that are in TestFlight go on. Do one app
-after the other, each from `begin` to its end: `finish` and `finish-mac` take away the key of the request that they used.
+The certificates and the profiles last a year. The run warns 30 days before. **Send a new build before you revoke
+anything**: Apple says that a build which was sent and never reviewed, as all of these are, [may become Invalid
+Binary](https://developer.apple.com/support/certificates/) when its certificate is revoked. Do one app after the other, each
+from `begin` to its end: `finish` and `finish-mac` take away the key of the request that they used.
 
-- **iOS**: steps 1, 3, 4 and 7 again, with the same `.p8` if you kept it, or a new key. Then revoke the old certificate of
-  FoldBots, and no other: its date tells it. When Apple says in step 3 that there are too many, there is no room for the new
-  one beside the old. Then revoke first: **the certificate of FoldBots alone, told by its date of expiry**, which is the one
-  that the warning is about. The others are of other apps. Make the new one right after, with the kind that the old one had.
-  Until step 7 is done, a merge builds the app and its signing fails, and nothing else happens.
-- **Mac**: steps 1, 2, 3 and 5 of [the Mac](#the-mac). The same goes for its two certificates.
+- **iOS**: steps 1, 3, 4 and 7 again, with the same `.p8` if you kept it, or a new key. Run the workflow by hand, and wait
+  until the new build is on a device. Then revoke the old certificate, or leave it to expire.
+- **Mac**: the same with steps 1, 2, 3 and 5 of [the Mac](#the-mac), and its two certificates.
+- **When there is no room** for the new one beside the old (Apple says that there are too many), the old one has to go first.
+  Revoke it, make the new one right after, of the same kind, do the other steps, and run the workflow by hand. Until that build
+  arrives, the testers may lose the one that they have, and a merge builds the app and fails to sign it.
+
+**Which certificate is the old one of FoldBots**: before you make a new profile, open the old one under
+[Profiles](https://developer.apple.com/account/resources/profiles/list) > **Edit**. The one certificate that is marked there is
+it. The date alone does not tell: another app may have one of the same day. The certificate of the Mac's installer is in no
+profile. It is the only Mac Installer Distribution, or the one that expires with the Mac App Distribution. If two could be
+it, revoke neither, and let it expire. The others are of other apps.
 
 ### If a secret got out
 
-Revoke the key in the profile of the second account, and the certificate of FoldBots in Certificates. Neither touches
-another app. Then steps 1, 3, 4, 6 and 7, and for the Mac 1, 2, 3 and 5 of its own.
+Revoke the key: in the profile of the second account, or for a key of the team under Users and Access > **Integrations**. Then
+revoke the certificate of FoldBots in Certificates ([which one](#each-year)). Here nothing waits for a new build: the testers
+may lose the one that they have. No certificate of another app is touched, but whatever sends another app with the same key of
+the team needs a new one too. Then steps 1, 3, 4, 6 and 7, and for the Mac 1, 2, 3 and 5 of its own.
 
 ### There is no room for a certificate
 
@@ -167,13 +177,17 @@ What each can do if it gets out, by [Apple's table of roles](https://developer.a
 | Team key, **Developer** | Certificate and profile | Builds and TestFlight of every app of the account. No release, no people, no new distribution certificate | A key, a certificate, a profile |
 | **Key of a user, Developer, who sees FoldBots alone** | Certificate and profile | Builds and TestFlight of FoldBots | The same, and the invitation |
 
-The third is used:
+**Only the third keeps the damage to FoldBots.** With a key of the team, of either role, whoever gets it reaches every app of
+the account. That holds for both apps here, for the iOS app and the Mac app go with the same key. The certificates are of
+FoldBots alone in every case, but it is the key that sends.
+
+The third is the one to prefer:
 
 1. The account has other apps, and Apple cannot keep a team key to one app. Only the key of a user has the apps of that user.
 2. Cloud signing is given to Admin and Account Holder. Apple lets a user of a lower role have it, and does not say the same of
    a key; reports differ. An Admin key would also be able to add people and release apps.
 3. The certificate alone sends nothing, and does not put an app on anybody's device: that takes a profile, and a key.
-4. The certificate and the key are of FoldBots only, so taking them back stops nothing else.
+4. The certificate and that key are of FoldBots only, so taking them back stops nothing else.
 5. It costs you one invitation, and a renewal each year.
 
 ### The Mac app

@@ -77,4 +77,4 @@ if len(sys.argv) > 2:
     (out / "entitlements.plist").write_bytes(plistlib.dumps(entitlements))
     (out / "certificate").write_text(certificate)
     secret = {team, identifier.partition(".")[0], uuid, certificate, profile.get("Name"), profile.get("TeamName")}
-    (out / "hidden").write_text("".join(f"{one}\n" for one in sorted(filter(None, secret), key=len, reverse=True)))
+    (out / "hidden").write_text("".join(f"{one}\n" for one in sorted(filter(None, secret), key=len, reverse=True)), encoding="utf-8")

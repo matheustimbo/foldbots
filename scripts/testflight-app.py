@@ -44,11 +44,13 @@ def programs(path):
     with open(path, "rb") as file:
         head = file.read(4096)
         at = [0]
-        if head[:4] == b"\xca\xfe\xba\xbe" and len(head) >= 8:
+        # A file for several processors: a number at the start says which of the two kinds, with places of 32 or 64 bits.
+        one = {b"\xca\xfe\xba\xbe": ">5I", b"\xca\xfe\xba\xbf": ">2I2Q2I"}.get(head[:4])
+        if one and len(head) >= 8:
             count = struct.unpack(">I", head[4:8])[0]
             if count > 20:  # a class of Java begins so too
                 return {}
-            at = [struct.unpack(">5I", head[8 + 20 * n:28 + 20 * n])[2] for n in range(count)]
+            at = [struct.unpack_from(one, head, 8 + struct.calcsize(one) * n)[2] for n in range(count)]
         found = {}
         for start in at:
             file.seek(start)
