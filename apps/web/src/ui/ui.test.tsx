@@ -2264,7 +2264,7 @@ describe("bot faces", () => {
 
   it("names an activity it does not know as an activity, never as idle", async () => {
     await mount("ordinary", { at: channelOf(CORAL), seed: (s) => ({ ...s, bots: s.bots.map((b) => ({ ...b, activity: { raw: "dancing" } })) }) });
-    expect(screen.getByText("Em atividade")).toBeTruthy();
+    expect(document.querySelector(".conversation-header .situation")?.textContent).toBe("Em atividade");
     expect(faceIn(document.querySelector<HTMLElement>(".conversation-header") ?? document.body)?.getAttribute("data-state")).toBe("working");
   });
 

@@ -17,6 +17,7 @@ import '../channel/channel_arrived.dart';
 import '../edit_bot/bot_pages.dart';
 import '../edit_bot/bot_stands.dart';
 import '../new_bot/first_bot.dart';
+import 'at_work.dart';
 import 'boxes.dart';
 import 'composer.dart';
 import 'facts.dart';
@@ -414,6 +415,8 @@ typedef _TailView = ({
   Bot? bot,
   bool isRemoved,
   List<RequestSummary> requests,
+  Bot? atWork,
+  Timestamp? asked,
 });
 
 /// Under the last message: what is on its way, what the bot's state asks of the owner, and the requests, which stay at
@@ -429,6 +432,24 @@ class _Tail extends StatelessWidget {
     final outgoing = outgoingTexts(state, talk.channelId);
     final requests = requestsIn(state, talk.channelId);
     final lost = bot != null && isWithoutFolder(bot);
+    final removed = removedIn(state, talk.channelId) != null;
+    final messages = history?.messages;
+    final said = messages != null && messages.isNotEmpty;
+    final atWork =
+        !removed &&
+            history != null &&
+            (said || outgoing.isNotEmpty) &&
+            bot != null &&
+            showsAtWork(state, bot, said ? messages[messages.length - 1] : null)
+        ? bot
+        : null;
+    // What the bot works on: the last thing said to it, by the owner or by a routine.
+    Timestamp? asked;
+    for (var at = (atWork == null || messages == null ? 0 : messages.length) - 1; at >= 0; at--) {
+      if (messages![at].author is BotAuthor) continue;
+      asked = messages[at].sentAt;
+      break;
+    }
     return (
       isSpaceFull: state.spaceFull == true,
       outgoing: outgoing,
@@ -438,8 +459,10 @@ class _Tail extends StatelessWidget {
       folder: lost ? state.settings[bot.botId]?.settings?.folder : null,
       isStopped: bot?.activity == BotActivityKnown.error && !lost && requests.isEmpty && history != null,
       bot: bot,
-      isRemoved: removedIn(state, talk.channelId) != null,
+      isRemoved: removed,
       requests: requests,
+      atWork: atWork,
+      asked: asked,
     );
   }
 
@@ -452,6 +475,8 @@ class _Tail extends StatelessWidget {
       a.isStopped == b.isStopped &&
       a.bot?.botId == b.bot?.botId &&
       a.isRemoved == b.isRemoved &&
+      identical(a.atWork, b.atWork) &&
+      a.asked == b.asked &&
       listEquals(a.requests, b.requests);
 
   @override
@@ -475,6 +500,7 @@ class _Tail extends StatelessWidget {
               ),
             ),
           ),
+        if (tail.atWork case final bot?) AtWork(bot, since: tail.asked),
         if (tail.lost case final bot?) _noFolder(context, bot, tail.folder),
         if (tail.isStopped) const StoppedLetter(),
         if (tail.bot case final bot? when talk.isSilent.value) Silent(bot),
