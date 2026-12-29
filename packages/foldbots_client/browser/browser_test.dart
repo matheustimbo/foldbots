@@ -159,6 +159,23 @@ void main() {
     });
   });
 
+  // WebAssembly once had no code for this: the timer threw, and the page stayed as it was for ever.
+  test('a client that nobody answers in time says so and tries '
+      'again', () async {
+    final silent = await DeviceCredential.open(store, at('silent'));
+    var waits = 0;
+    final client = FoldClient(
+      webSocketTransport(at('silent'), silent),
+      setTimer: (run, ms) {
+        if (ms == connectTimeoutMs) waits++;
+        return Timer(Duration(milliseconds: ms ~/ 100), run).cancel;
+      },
+    )..start();
+    addTearDown(client.stop);
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(waits, greaterThan(1));
+  });
+
   test('two that must not use a link at once take turns, and a failure of one '
       'holds back no other', () async {
     final order = <String>[];
