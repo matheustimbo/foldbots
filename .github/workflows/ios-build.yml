@@ -1,0 +1,63 @@
+# The release build of the iOS app, signed by nobody. ios.yml runs it for a pull request and testflight.yml for a merge,
+# so what a pull request proves is what goes out. It runs the code of every dependency, and has no secret at all.
+name: iOS build
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: The commit to build
+        type: string
+        required: true
+      keep:
+        description: Whether another job takes the archive
+        type: boolean
+        default: false
+    outputs:
+      version:
+        description: The version of the app, from its pubspec
+        value: ${{ jobs.archive.outputs.version }}
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    name: Unsigned release archive
+    runs-on: macos-26 # with an Xcode that Apple takes builds of: 26 or newer
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      # The Flutter of .fvmrc, by the SHA-256 that its own list of releases gives. tool/flutter.sh refuses any other.
+      FLUTTER_URL: https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.50.1-stable.zip
+      FLUTTER_SHA256: 872883d49965e0cc1d8e477d2d87f2f45930d13f94b34889e53783586f04c715
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Install the pinned Flutter
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o flutter.zip "$FLUTTER_URL"
+          echo "${FLUTTER_SHA256}  flutter.zip" | shasum -a 256 -c -
+          unzip -q flutter.zip
+          rm flutter.zip
+          echo "FOLDBOTS_FLUTTER=$RUNNER_TEMP/flutter" >> "$GITHUB_ENV"
+          git config --global --add safe.directory "$RUNNER_TEMP/flutter"
+          flutter/bin/flutter --version
+      - run: apps/app/tool/ios_archive.sh
+      - id: version
+        run: sed -n 's/^version:[[:space:]]*\([0-9.]*\).*/version=\1/p' apps/app/pubspec.yaml >> "$GITHUB_OUTPUT"
+      # In a tar, for an artifact keeps no mode and no link.
+      - if: inputs.keep
+        run: tar -czf "$RUNNER_TEMP/Runner.xcarchive.tar.gz" -C apps/app/build/ios/archive Runner.xcarchive
+      - if: inputs.keep
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-archive
+          path: ${{ runner.temp }}/Runner.xcarchive.tar.gz
+          retention-days: 7 # as long as docs/testflight.md says that a job may be started again
+          overwrite: true # by a second try of the same run
+          if-no-files-found: error
