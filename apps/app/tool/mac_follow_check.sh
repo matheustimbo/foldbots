@@ -3,7 +3,8 @@
 # the repository and GitHub's answer are made up, in a temporary folder. launchd, the signing, the build and the app that
 # runs are stand-ins, so nothing of the owner's has a part in it. What mac_trial.sh itself does: tool/mac_trial_check.sh.
 #
-#   apps/app/tool/mac_follow_check.sh [part...]     all of them, at once, or those: before after news open wrong ended owner
+#   apps/app/tool/mac_follow_check.sh [part...]     all of them, at once, or those: before after news open wrong both
+#   hangs fvm asks ended owner
 set -euo pipefail
 cd "$(dirname "$0")/.."
 for needed in git jq; do
@@ -12,7 +13,7 @@ done
 if [ "$#" != 1 ]; then
   # shellcheck source=scripts/at-once.sh
   source ../../scripts/at-once.sh
-  [ "$#" -gt 0 ] || set -- before after open news wrong ended owner
+  [ "$#" -gt 0 ] || set -- before after owner open news wrong hangs both fvm asks ended
   for part in "$@"; do at_once "$part" tool/mac_follow_check.sh "$part"; done
   all_ended
   exit
@@ -57,6 +58,8 @@ SH
 stand_in curl <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$LAB/curled"
+# The owner's own settings are not read, and nothing but https is spoken, for so long at most.
+[[ "$*" == "-q "*"--proto =https --max-time "* ]] || { echo "curl was asked in another way" >>"$LAB/told"; exit 2; }
 [ ! -e "$LAB/api-fails" ] || exit 22
 cat "$LAB/runs"
 SH
@@ -64,6 +67,7 @@ stand_in ditto <<<'cp -Rp "$1" "$2"'
 stand_in fvm <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$LAB/fvm"
+[ ! -e "$LAB/fvm-fails" ] || exit 1
 mkdir -p "$HOME/fvm/versions/$2/bin/cache"
 printf '{"frameworkVersion": "%s"}\n' "$2" >"$HOME/fvm/versions/$2/bin/cache/flutter.version.json"
 SH
@@ -147,8 +151,8 @@ case "$1" in
   --beside)
     [ ! -e "$LAB/build-fails" ] || stop 1 "the build failed, and nothing was replaced"
     if [ -e "$LAB/build-hangs" ]; then
-      trap 'echo ended >"$LAB/build-ended"; exit 1' TERM
-      touch "$LAB/building"
+      trap 'echo ended >"$LAB/build-ended"; [ -s "$LAB/build-hangs" ] || exit 1' TERM
+      echo $$ >"$LAB/building"
       while :; do /bin/sleep 0.05; done
     fi
     rm -rf "$apps/.made"
@@ -184,6 +188,9 @@ passed() {
     printf '{"head_sha": "%s", "event": "push", "head_branch": "main", "status": "completed", "conclusion": "success"}\n' "$one"
   done | jq -s '{workflow_runs: .}' >"$lab/runs"
 }
+mkdir "$lab/hooks"
+printf '#!/bin/sh\ncase "$PWD" in */.foldbots-mac/*) touch "$LAB/hooked" ;; esac\n' >"$lab/hooks/post-checkout"
+chmod +x "$lab/hooks/post-checkout"
 commit apps/app/lib/main.dart
 first="$made"
 
@@ -204,8 +211,10 @@ open_app() { /bin/sleep 60 & echo $! >"$lab/open"; }
 fresh() {
   close_app
   idle
-  rm -rf "$home" "$lab"/{told,free,curled,api-fails,fvm,quits,kill-at,loaded,launched,nobody-there,one-at-a-time,trials,busy,build-fails,build-hangs,building,build-ended,swap-fails}
+  rm -rf "$home" "$lab"/{told,free,curled,api-fails,fvm,fvm-fails,hooked,quits,kill-at,loaded,launched,nobody-there,one-at-a-time,trials,busy,build-fails,build-hangs,building,build-ended,swap-fails}
   mkdir -p "$home"
+  # A setting of the owner's git, which the clone is to know nothing of.
+  printf '[core]\n\thooksPath = %s\n' "$lab/hooks" >"$home/.gitconfig"
   : >"$lab/said"
   git_lab reset -q --hard "$first"
   git_lab push -q -f "$lab/bare" main
@@ -233,7 +242,15 @@ builds() { cat "$lab/trials" 2>/dev/null | grep -c -- --beside || true; }
 built() { [ "$(builds)" = "$1" ] || fail "$2: it built $(builds) times, and not $1"; }
 told() { [ "$(cat "$lab/told" 2>/dev/null | wc -l)" -eq "$1" ] || fail "$2: the owner was not told $1 times"; }
 says() { grep -qF -- "$1" "$lab/said" || fail "$2: it does not say \"$1\""; }
-hour_later() { local a b; read -r a b _ <"$state/failed"; echo "$a $b 1" >"$state/failed"; later "$1"; }
+# An hour or more after the last failure.
+hour_later() {
+  local file a b
+  for file in "$state"/failed-*; do
+    [ ! -e "$file" ] || { read -r a b _ <"$file"; echo "$a $b 1" >"$file"; }
+  done
+  later "$1"
+}
+swaps() { grep -c -- --swap "$lab/trials" || true; }
 
 # --- The cases
 
@@ -246,6 +263,7 @@ news_cases() {
   [ "$(readlink "$home/.local/bin/foldbots-mac")" = "$state/mac_follow.sh" ] || fail "first install: no command"
   if command -v plutil >/dev/null; then plutil -lint -s "$home/Library/LaunchAgents/$label.plist" || fail "first install: the agent's file"; fi
   ! grep -rq ABCDE12345 "$lab/said" "$state/log" || fail "first install: the team's id was said"
+  [ ! -e "$lab/hooked" ] || fail "first install: a hook of the owner's git ran"
   echo "ok on: installs the newest commit that passed, with the Flutter that is pinned"
 
   rm "$lab/trials" "$lab/curled"
@@ -328,6 +346,10 @@ news_cases() {
   passed "$made"
   later "another main"
   built 3 "another main"
+  does status; says "rm $state/seen $state/installed" "another main"
+  rm "$state/seen" "$state/installed"
+  later "another main, and what it says was done"
+  is "$made" "another main, and what it says was done"
   echo "ok takes only a commit of main that is newer than what is installed"
 }
 
@@ -377,7 +399,7 @@ open_cases() {
   later "another run of mac_trial.sh"
   is "$before" "another run of mac_trial.sh"
   told 0 "another run of mac_trial.sh"
-  [ ! -e "$state/failed" ] || fail "another run of mac_trial.sh: it counts as a failure"
+  [ ! -e "$state/failed-swap" ] && [ ! -e "$state/failed-build" ] || fail "another run of mac_trial.sh: it counts as a failure"
   rm "$lab/busy"
   later "another run of mac_trial.sh ended"
   is "$made" "another run of mac_trial.sh ended"
@@ -405,7 +427,7 @@ wrong_cases() {
   is "$first" "a build that fails"
   built 1 "a build that fails"
   told 1 "a build that fails"
-  does status; says "failed:    ${made:0:7}" "a build that fails"; says "$state/failed.log" "a build that fails"
+  does status; says "failed:    the build of ${made:0:7}" "a build that fails"; says "$state/failed.log" "a build that fails"
   ! grep -q ABCDE12345 "$lab/said" "$state/log" "$lab/told" || fail "a build that fails: the team's id was said"
   grep -q ABCDE12345 "$state/failed.log" || fail "a build that fails: its log was not kept"
   [ -z "$(find "$state/failed.log" -perm -040 -o -perm -004)" ] || fail "a build that fails: others can read its log"
@@ -426,7 +448,8 @@ wrong_cases() {
   rm "$lab/build-fails"
   does now || fail "now, repaired"
   is "$made" "now, repaired"
-  [ ! -e "$state/failed" ] || fail "now, repaired: the failure is still there"
+  [ ! -e "$state/failed-build" ] || fail "now, repaired: the failure is still there"
+  does status; ! grep -q "^failed\|failed.log" "$lab/said" || fail "now, repaired: status still says that it failed"
   echo "ok a build that fails keeps the app, is told once, and is tried three times, an hour apart, or now"
 
   before="$made"
@@ -435,7 +458,7 @@ wrong_cases() {
   later "a swap that fails"
   minute "a swap that fails"
   is "$before" "a swap that fails"
-  [ "$(grep -c -- --swap "$lab/trials")" = 2 ] || fail "a swap that fails: it was tried each minute"
+  [ "$(swaps)" = 2 ] || fail "a swap that fails: it was tried each minute"
   told 3 "a swap that fails"
   rm "$lab/swap-fails"
   does now || fail "a swap that failed, now"
@@ -470,11 +493,110 @@ wrong_cases() {
   later "the API does not answer"
   is "$before" "offline"
   told 0 "offline"
-  [ ! -e "$state/failed" ] || fail "offline: it counts as a failure"
+  [ ! -e "$state/failed-build" ] || fail "offline: it counts as a failure"
   rm "$lab/api-fails"
   later "online again"
   is "$made" "online again"
   echo "ok no network is no failure, and status says so"
+}
+
+both_cases() {
+  installed
+  commit apps/app/lib/main.dart; passed "$made"
+  touch "$lab/swap-fails"
+  later "a swap that fails, and then a build"
+  commit apps/app/lib/main.dart; passed "$made"
+  touch "$lab/build-fails"
+  for _ in 1 2 3 4 5 6; do later "both fail"; hour_later "both fail, an hour later"; done
+  [ "$(swaps)" -le 3 ] || fail "both fail: $(swaps) swaps were tried"
+  [ "$(builds)" -le 4 ] || fail "both fail: it built $(builds) times"
+  told 2 "both fail"
+  rm "$lab/swap-fails" "$lab/build-fails"
+  does now || fail "both, repaired"
+  is "$made" "both, repaired"
+  echo "ok a swap and a build that both fail are each tried three times, and told once"
+}
+
+hangs_cases() {
+  local before pid deaf
+  installed
+  before="$first"
+  commit apps/app/lib/main.dart; passed "$made"
+  # A build of a minute at most, for the case. It ends when it is told to, and the next has to be killed.
+  sed 's/run_long 45 /run_long 1 /' "$state/mac_follow.sh" >"$lab/short"
+  ! cmp -s "$lab/short" "$state/mac_follow.sh" || fail "a build that hangs: there is no limit"
+  cp "$lab/short" "$state/mac_follow.sh"
+  for deaf in "" deaf; do
+    rm -f "$lab/build-ended" "$lab/building"
+    printf '%s' "$deaf" >"$lab/build-hangs"
+    echo built >"$state/clone/apps/app/build" # what a build leaves, which git ignores
+    echo /apps/app/build >"$state/clone/.git/info/exclude"
+    hour_later "a build that hangs"
+    pid="$(cat "$lab/building")"
+    ! kill -0 "$pid" 2>/dev/null || fail "a build that hangs: it still runs"
+    [ -e "$lab/build-ended" ] || fail "a build that hangs: it was not told to end"
+    is "$before" "a build that hangs"
+  done
+  told 1 "a build that hangs"
+  does status; says "took more than" "a build that hangs"
+  [ ! -e "$state/clone/apps/app/build" ] || fail "the build after one that failed: it begins with what that left"
+  rm "$lab/build-hangs"
+  hour_later "a build that hung"
+  is "$made" "a build that hung"
+  echo "ok a build that hangs is ended, and is a failure"
+}
+
+fvm_cases() {
+  local before rest
+  installed
+  before="$first"
+  echo '{"flutter": "9.9.10"}' >"$origin/.fvmrc"
+  commit apps/app/lib/main.dart; passed "$made"
+  touch "$lab/fvm-fails"
+  for _ in 1 2 3 4 5; do hour_later "fvm fails"; done
+  later "fvm fails, within the hour"
+  [ "$(grep -c 9.9.10 "$lab/fvm")" = 5 ] || fail "fvm fails: it was tried $(grep -c 9.9.10 "$lab/fvm") times"
+  told 0 "fvm fails"
+  is "$before" "fvm fails"
+  # What waits for six hours is told, one time.
+  read -r _ rest <"$state/not-now" || true
+  echo "$(($(date +%s) - 21700))${rest:+ $rest}" >"$state/not-now"
+  hour_later "fvm fails for long"
+  hour_later "fvm fails for long"
+  told 1 "fvm fails for long"
+  rm "$lab/fvm-fails"
+  hour_later "fvm goes"
+  is "$made" "fvm goes"
+  [ ! -e "$state/not-now" ] || fail "fvm goes: it still counts the hours"
+  echo "ok fvm that fails is tried each hour, and told once after six hours"
+
+  commit apps/app/lib/main.dart; passed "$made"
+  rm "$lab/told"
+  open_app
+  later "open for long"
+  [ ! -e "$state/not-now" ] || fail "open for long: it counts the hours"
+  close_app
+  echo "ok an app that is open for long is not told"
+}
+
+asks_cases() {
+  local pid second
+  installed
+  # Two ask while a round goes: the later one is answered, and the first does not wait for ever.
+  open_app
+  touch "$lab/loaded"
+  : >"$lab/one-at-a-time"
+  bash "$state/mac_follow.sh" now >"$lab/first" 2>&1 & pid=$!
+  for _ in $(seq 100); do [ ! -e "$state/request" ] || break; /bin/sleep 0.05; done
+  bash "$state/mac_follow.sh" now >"$lab/second" 2>&1 & second=$!
+  for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; /bin/sleep 0.05; done
+  ! kill -0 "$pid" 2>/dev/null || { kill "$pid" "$second"; fail "two that ask: the first waits for ever"; }
+  grep -q "another command" "$lab/first" || fail "two that ask: the first does not say why it ends"
+  rm "$lab/one-at-a-time"
+  "$lab/tick"
+  wait "$second" || fail "two that ask: the second"
+  close_app
+  echo "ok of two commands the later one is answered, and the first ends"
 }
 
 # killed <before|after>: the power goes at each move, while one app takes the place of another.
@@ -494,7 +616,8 @@ killed() {
     rm -rf "$lab/kill-at" "$lab/one-at-a-time"
     [ "$left" -le 0 ] || break
     case "$(there)" in "$first" | "$made" | "") ;; *) fail "killed $when move $at: the app is neither" ;; esac
-    for _ in 1 2; do later "killed $when move $at"; done
+    later "killed $when move $at"
+    [ "$(there)" = "$made" ] && [ ! -e "$state/staged" ] || later "killed $when move $at, again"
     is "$made" "killed $when move $at"
     [ "$(cat "$state/previous/FoldBots.app/Contents/MacOS/FoldBots")" = "$first" ] || fail "killed $when move $at: the app of before is not kept"
     [ "$(cat "$state/previous/commit")" = "$first" ] || fail "killed $when move $at: it is not known which the app of before is"
@@ -599,10 +722,14 @@ owner_cases() {
   commit apps/app/lib/main.dart; passed "$made"
   later "a new script"
   cmp -s "$origin/apps/app/tool/mac_follow.sh" "$state/mac_follow.sh" || fail "a new script: it is still the old one"
-  echo 'if' >>"$origin/apps/app/tool/mac_follow.sh"
-  commit apps/app/lib/main.dart; passed "$made"
-  later "a script that is broken"
-  bash -n "$state/mac_follow.sh" 2>/dev/null || fail "a script that is broken: it was taken"
+  # One that cannot be read, and one that can and ends badly when it runs.
+  for bad in 'if' 'echo "${nothing}"'; do
+    { sed -n '1,/^set -euo/p' tool/mac_follow.sh; echo "$bad"; sed '1,/^set -euo/d' tool/mac_follow.sh; } >"$origin/apps/app/tool/mac_follow.sh"
+    commit apps/app/lib/main.dart; passed "$made"
+    later "a script that is broken"
+    is "$made" "a script that is broken"
+    ! cmp -s "$origin/apps/app/tool/mac_follow.sh" "$state/mac_follow.sh" || fail "a script that is broken: it was taken"
+  done
   cp tool/mac_follow.sh "$origin/apps/app/tool/"
   commit docs/a.md; passed "$made"
   later "a new script alone"
@@ -635,7 +762,7 @@ owner_cases() {
 }
 
 case "$1" in
-  before | after | news | open | wrong | ended | owner) "$1_cases" ;;
+  before | after | news | open | wrong | both | hangs | fvm | asks | ended | owner) "$1_cases" ;;
   *) echo "FAIL there is no part $1" >&2; exit 1 ;;
 esac
 close_app

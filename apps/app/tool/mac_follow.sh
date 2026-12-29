@@ -33,7 +33,8 @@ beside="$HOME/Applications/FoldBots new.app"
 #   installed       <commit> <hash> <new|back>: the app that this put there. `back`: the owner asked for it
 #   staged          <commit> <hash> <new|back>: the app that waits beside it
 #   seen            the newest commit that needs nothing more: it was built, or its app is the same
-#   failed          <commit> <times> <when>
+#   failed-build, failed-swap   <commit> <times> <when>. Two, for the build of one commit may fail while the app of another waits
+#   not-now         <since when> [told]: something else than the open app is in the way
 #   previous/       the app of before, and its commit. keeping/ is the same, of a swap that is not done yet
 #   request, asked  what a command wants, and the same once `tick` took it. said: what it is told. answered: which is done
 #   tip, looked, reached, waits, short, failed.log, log
@@ -87,51 +88,82 @@ notify() {
 
 # --- Failures: said one time for each commit, and tried three times, an hour apart
 
+# may_try <build|swap> <commit>
 may_try() {
   local failed_commit times at
-  read -r failed_commit times at <<<"$(get failed "($commit|-) $number $number")" || true
-  [ "$failed_commit" = "$1" ] && [ -z "$asked" ] || return 0
+  read -r failed_commit times at <<<"$(get "failed-$1" "($commit|-) $number $number")" || true
+  [ "$failed_commit" = "$2" ] && [ -z "$asked" ] || return 0
   if [ "$times" -ge 3 ]; then
-    wait_for "$(cut -c1-7 <<<"$1") failed $times times. It waits for a newer commit, or for: foldbots-mac now"
+    wait_for "$(cut -c1-7 <<<"$2") failed $times times. It waits for a newer commit, or for: foldbots-mac now"
     return 1
   fi
   [ $(($(now) - at)) -ge 3600 ] || [ "$at" -gt "$(now)" ]
 }
-# failure <commit> <what went wrong> [<the log that says more>]
+# failure <build|swap> <commit> <what went wrong> [<the log that says more>]
 failure() {
   local failed_commit times at
-  read -r failed_commit times at <<<"$(get failed "($commit|-) $number $number")" || true
-  [ "$failed_commit" = "$1" ] || times=0
-  put failed "$1 $((times + 1)) $(now)"
+  read -r failed_commit times at <<<"$(get "failed-$1" "($commit|-) $number $number")" || true
+  [ "$failed_commit" = "$2" ] || times=0
+  put "failed-$1" "$2 $((times + 1)) $(now)"
   # A copy, for the next run begins that log anew.
   rm -f "$home/failed.log"
-  [ ! -f "${3-}" ] || cp "$3" "$home/failed.log"
-  wait_for "$(cut -c1-7 <<<"$1") failed: $2"
+  [ ! -f "${4-}" ] || cp "$4" "$home/failed.log"
+  wait_for "$(cut -c1-7 <<<"$2") failed: $3"
   [ "$times" -gt 0 ] || notify "An update of the app failed, and the one that works stays. To see why: foldbots-mac status"
+}
+
+# Nothing failed, and it is tried again. That the app is open is the owner's to know. What else lasts is told one time.
+not_yet() {
+  local since told
+  wait_for "$1"
+  [[ "$1" != *"FoldBots is running"* ]] || return 0
+  read -r since told <<<"$(get not-now "$number( told)?")" || true
+  since="${since:-$(now)}"
+  if [ -z "$told" ] && [ $(($(now) - since)) -ge 21600 ]; then
+    notify "The app has not been updated for hours. To see why: foldbots-mac status"
+    told=told
+  fi
+  put not-now "$since${told:+ $told}"
 }
 
 # --- What may take long, and is to end when this is told to
 
 long=
-# run_long <file for what it says> <command...>, in a process group of its own.
+# run_long <minutes at most> <file for what it says> <command...>, in a process group of its own. 124 when the time was over.
+# The time is that in which the Mac is awake. This waits itself, so there is no other process that may stay behind.
 run_long() {
-  local to="$1" code=0
-  shift
+  local left=$(($1 * 60)) to="$2" code=0
+  shift 2
   set -m
   "$@" >"$to" 2>&1 </dev/null &
   long=$!
   set +m
+  while kill -0 "$long" 2>/dev/null; do
+    if [ "$left" = 0 ]; then
+      end_group
+      long=
+      return 124
+    fi
+    left=$((left - 1))
+    sleep 1
+  done
   wait "$long" || code=$?
   long=
   return "$code"
 }
+end_group() {
+  kill -TERM -- "-$long" 2>/dev/null || true
+  for _ in $(seq 20); do
+    kill -0 -- "-$long" 2>/dev/null || break
+    sleep 1
+  done
+  kill -KILL -- "-$long" 2>/dev/null || true
+  wait "$long" 2>/dev/null || true
+}
 # mac_trial.sh gives its lock back and puts right what it moved, when a signal and not a kill ends it.
 end_long() {
   trap '' TERM INT HUP
-  if [ -n "$long" ]; then
-    kill -TERM -- "-$long" 2>/dev/null || true
-    wait "$long" 2>/dev/null || true
-  fi
+  [ -z "$long" ] || end_group
   exit 143
 }
 
@@ -139,10 +171,12 @@ trial_log="$HOME/Library/Logs/FoldBots/mac_trial.log"
 # trial <--beside|--swap>. Its status 75 says that it is only not now. $why: the line that says what is wrong.
 trial() {
   local code=0
-  run_long "$home/trial.tmp" "$clone/apps/app/tool/mac_trial.sh" "$1" || code=$?
+  run_long 45 "$home/trial.tmp" "$clone/apps/app/tool/mac_trial.sh" "$1" || code=$?
   cat "$home/trial.tmp" >>"$home/log"
   why="$(sed -n 's/^FAIL //p' "$home/trial.tmp" | head -n 1)"
   why="${why:-mac_trial.sh ended with $code}"
+  [ "$code" != 124 ] || why="it took more than 45 minutes, and was ended"
+  [ "$code" = 75 ] || rm -f "$home/not-now"
   return "$code"
 }
 
@@ -164,14 +198,16 @@ ready_clone() {
   # Only this uses the clone, so a lock in it is of one that was killed.
   find "$clone/.git" -name '*.lock' -type f -delete
 }
+# check_out <commit> [-x]: with it, what git ignores goes too, which is all that a build left.
 check_out() {
-  git_clone checkout --quiet --force --detach "$1" && git_clone reset --quiet --hard && git_clone clean -fdq
+  git_clone checkout --quiet --force --detach "$1" && git_clone reset --quiet --hard && git_clone clean -ffdq ${2-}
 }
 
 # The script of the commit that was just dealt with takes the place of this one. It is a rename: who runs keeps the old file.
+# One that does not run would be the last, for only a script that runs brings the next.
 renew_self() {
   git_clone show "$1:apps/app/tool/mac_follow.sh" >"$home/mac_follow.sh.tmp" 2>/dev/null &&
-    bash -n "$home/mac_follow.sh.tmp" 2>/dev/null || return 0
+    run_long 1 /dev/null /bin/bash "$home/mac_follow.sh.tmp" status || return 0
   chmod 700 "$home/mac_follow.sh.tmp"
   mv -f "$home/mac_follow.sh.tmp" "$home/mac_follow.sh"
 }
@@ -192,7 +228,7 @@ settle() {
       mv "$home/keeping" "$home/previous"
     fi
     put installed "$staged_commit $staged_hash $staged_kind"
-    rm -f "$home/failed"
+    rm -f "$home/failed-swap"
     [ "$staged_kind" = back ] || renew_self "$staged_commit"
     wait_for "installed $(name_of "$staged_commit")"
   else
@@ -220,16 +256,16 @@ swap() {
     wait_for "$(name_of "$staged_commit") waits until you quit the app"
     return 0
   fi
-  may_try "$staged_commit" || return 0
+  may_try swap "$staged_commit" || return 0
   # The script that does it is of a commit whose CI passed, also when the clone was just made.
   from="$staged_commit"
   [ "$staged_kind" = new ] || from="$(get seen "$commit")"
-  [ -n "$from" ] && ready_clone && check_out "$from" && keep_app || { failure "$staged_commit" "it could not get ready to replace the app"; return 0; }
+  [ -n "$from" ] && ready_clone && check_out "$from" && keep_app || { failure swap "$staged_commit" "it could not get ready to replace the app"; return 0; }
   trial --swap || code=$?
   case "$code" in
     0) settle ;;
-    75) wait_for "$(name_of "$staged_commit") waits: $why" ;;
-    *) failure "$staged_commit" "$why" "$trial_log" ;;
+    75) not_yet "$(name_of "$staged_commit") waits: $why" ;;
+    *) failure swap "$staged_commit" "$why" "$trial_log" ;;
   esac
 }
 
@@ -307,12 +343,13 @@ look() {
     if [ "$tip" != "$target" ]; then
       wait_for "CI has not passed on what is newer than $(cut -c1-7 <<<"${base:-$floor}")"
     elif [ -z "$staged_commit" ]; then
+      rm -f "$home/not-now"
       wait_for "nothing is newer than $(name_of "$target")"
     fi
     return 0
   fi
   [ -z "$floor" ] || git_clone merge-base --is-ancestor "$floor" "$target" ||
-    { wait_for "main does not have the commit of this app any more. Nothing is built"; return 0; }
+    { wait_for "main was written anew without the commit of this app, and nothing is built. To begin from the new one: rm $home/seen $home/installed"; return 0; }
 
   if [ -n "$base" ] && same_app "$base" "$target"; then
     put seen "$target"
@@ -324,8 +361,8 @@ look() {
 }
 
 build() {
-  local target="$1" code=0 free pinned hash
-  may_try "$target" || return 0
+  local target="$1" code=0 free pinned hash failed_commit times
+  may_try build "$target" || return 0
   free="$(df -Pk "$home" | awk 'NR == 2 { print $4 }')"
   if [ "$free" -lt $((10 * 1024 * 1024)) ]; then
     wait_for "the disk has less than 10 GB free, which a build needs"
@@ -336,24 +373,34 @@ build() {
   rm -f "$home/short"
 
   wait_for "building $(name_of "$target")"
-  check_out "$target" || { failure "$target" "git could not check it out"; return 0; }
-  if ! bash -e "$clone/apps/app/tool/flutter.sh" >/dev/null 2>&1; then
+  read -r failed_commit times _ <<<"$(get failed-build "($commit|-) $number $number")" || true
+  if [ "${times:-0}" = 0 ]; then check_out "$target"; else check_out "$target" -x; fi || { failure build "$target" "git could not check it out"; return 0; }
+  run_long 5 /dev/null bash -e "$clone/apps/app/tool/flutter.sh" || code=$?
+  [ "$code" != 124 ] || { failure build "$target" "to look for Flutter took more than 5 minutes, and was ended"; return 0; }
+  if [ "$code" != 0 ]; then
     pinned="$(sed -n 's/.*"flutter": *"\([0-9A-Za-z.+-]*\)".*/\1/p' "$clone/.fvmrc")"
     say "installing Flutter $pinned"
-    run_long "$home/trial.tmp" fvm install "$pinned" --setup ||
-      { failure "$target" "fvm could not install Flutter $pinned" "$home/trial.tmp"; return 0; }
+    # That is most of all the network. It does not count, and is tried each hour.
+    if ! run_long 30 "$home/trial.tmp" fvm install "$pinned" --setup; then
+      tail -n 20 "$home/trial.tmp" >>"$home/log"
+      [ "$failed_commit" = "$target" ] || times=0
+      put failed-build "$target $times $(now)"
+      not_yet "fvm could not install Flutter $pinned. It is tried again in an hour"
+      return 0
+    fi
+    code=0
   fi
   trial --beside || code=$?
   case "$code" in
     0) ;;
-    75) wait_for "$(name_of "$target") is not built yet: $why"; return 0 ;;
-    *) failure "$target" "$why" "$trial_log"; return 0 ;;
+    75) not_yet "$(name_of "$target") is not built yet: $why"; return 0 ;;
+    *) failure build "$target" "$why" "$trial_log"; return 0 ;;
   esac
   hash="$(hash_of "$beside")"
-  [[ "$hash" =~ ^$commit$ ]] || { failure "$target" "the build has no signature to know it by"; return 0; }
+  [[ "$hash" =~ ^$commit$ ]] || { failure build "$target" "the build has no signature to know it by"; return 0; }
   put staged "$target $hash new"
   put seen "$target"
-  rm -f "$home/failed"
+  rm -f "$home/failed-build"
 }
 
 # --- What launchd runs
@@ -363,8 +410,8 @@ end_tick() {
   trap - EXIT
   if [ -n "$asked_id" ]; then
     [ -n "$tick_done" ] || say "it ended before it was done ($code). $home/log says more"
-    rm -f "$home/asked"
     put answered "$asked_id"
+    rm -f "$home/asked"
   fi
   exit "$code"
 }
@@ -401,8 +448,8 @@ tick() {
   fi
   tick_done=yes
   if [ -n "$asked_id" ]; then
-    rm -f "$home/asked"
     put answered "$asked_id"
+    rm -f "$home/asked"
     asked='' asked_id=''
   fi
 
@@ -423,10 +470,10 @@ tick() {
 # --- What the owner types
 
 is_on() { launchctl print "$job" >/dev/null 2>&1; }
-# launchd may take a while to end a build.
+# launchd may take a while to end a build: ExitTimeOut, below.
 take_down() {
   launchctl bootout "$job" >/dev/null 2>&1 || true
-  for _ in $(seq 30); do
+  for _ in $(seq 70); do
     is_on || return 0
     sleep 1
   done
@@ -450,6 +497,10 @@ follow() {
     # `answered` comes after the last line, so what is said is looked at one more time.
     [ -z "$last" ] || return 0
     if [ "$(get answered "$number-$number")" = "$id" ]; then last=yes; continue; fi
+    # Looked at in the order in which `tick` moves it on, and the answer comes before the last of them goes.
+    if ! grep -qs " $id\$" "$home/request" "$home/asked" && [ "$(get answered "$number-$number")" != "$id" ]; then
+      stop "another command came after this one, and has the answer"
+    fi
     is_on || stop "it was turned off meanwhile"
     sleep 1
   done
@@ -473,6 +524,8 @@ turn_on() {
     mv -f "$home/on.tmp" "$home/mac_follow.sh"
   fi
   ln -sfn "$home/mac_follow.sh" "$link"
+  # Nothing else writes this file: a script that brings itself up to date does not. After a change here the owner has to run
+  # `on` again. ProcessType is not Background: a Mac then gives a build a small part of its slow processors.
   cat >"$home/plist.tmp" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -488,7 +541,7 @@ turn_on() {
   </dict>
   <key>RunAtLoad</key><true/>
   <key>StartInterval</key><integer>60</integer>
-  <key>ProcessType</key><string>Background</string>
+  <key>ExitTimeOut</key><integer>60</integer>
   <key>Nice</key><integer>10</integer>
   <key>LowPriorityIO</key><true/>
 </dict>
@@ -524,7 +577,7 @@ ago() {
 }
 
 status() {
-  local at_commit at_hash kind seen looked reached failed_commit times at tip
+  local at_commit at_hash kind seen looked reached failed_commit times at tip which log=
   if is_on; then echo "on"; else echo "off"; fi
   [ -d "$home" ] || return 0
   read -r at_commit at_hash kind <<<"$(get_app installed)" || true
@@ -548,11 +601,13 @@ status() {
   looked="$(get looked "$number")" reached="$(get reached "$number")"
   echo "looked:    $(ago "$looked")"
   [ "${looked:-0}" -le "${reached:-0}" ] || echo "           GitHub did not answer. It last did: $(ago "$reached")"
-  read -r failed_commit times at <<<"$(get failed "($commit|-) $number $number")" || true
-  if [ -n "$failed_commit" ]; then
-    echo "failed:    $(name_of "$failed_commit"), $times times, last $(ago "$at")"
-    [ ! -e "$home/failed.log" ] || echo "           $home/failed.log says why, with names and ids of yours: read it before you show it"
-  fi
+  for which in build swap; do
+    read -r failed_commit times at <<<"$(get "failed-$which" "($commit|-) $number $number")" || true
+    [ "${times:-0}" != 0 ] || continue
+    echo "failed:    the $which of $(name_of "$failed_commit"), $times times, last $(ago "$at")"
+    log="$home/failed.log"
+  done
+  [ -z "$log" ] || [ ! -e "$log" ] || echo "           $log says why, with names and ids of yours: read it before you show it"
   echo "log:       $home/log"
 }
 
