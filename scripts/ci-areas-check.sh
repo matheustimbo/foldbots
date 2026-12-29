@@ -35,7 +35,8 @@ expect "web app ios" apps/app/ios/Runner/Assets.xcassets/AppIcon.appiconset/Cont
 expect "web app mac" apps/app/macos/Runner/Assets.xcassets/AppIcon.appiconset/Contents.json
 expect "ios mac" .github/workflows/apple-build.yml scripts/testflight-app.py
 # Their cases run in every pull request (.github/workflows/apple.yml).
-expect "" .github/workflows/testflight.yml .github/workflows/apple.yml scripts/testflight-send.sh docs/testflight.md
+expect "" .github/workflows/testflight.yml scripts/testflight-send.sh docs/testflight.md
+expect "trial" .github/workflows/apple.yml
 expect "" README.md AGENTS.md
 expect "rust web client app ios mac" apps/app/lib/main.dart crates/jail/src/lib.rs
 # What reaches everything: what builds and runs the rest, what tests read, and what nobody named.

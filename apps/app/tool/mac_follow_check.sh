@@ -575,6 +575,10 @@ fvm_cases() {
   open_app
   later "open for long"
   [ ! -e "$state/not-now" ] || fail "open for long: it counts the hours"
+  # What was in the way before is not any more, once the open app is what it waits for.
+  echo "$(($(date +%s) - 21700))" >"$state/not-now"
+  later "open, after something else"
+  [ ! -e "$state/not-now" ] || fail "open, after something else: it still counts the hours"
   close_app
   echo "ok an app that is open for long is not told"
 }

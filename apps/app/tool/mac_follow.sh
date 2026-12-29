@@ -116,7 +116,10 @@ failure() {
 not_yet() {
   local since told
   wait_for "$1"
-  [[ "$1" != *"FoldBots is running"* ]] || return 0
+  if [[ "$1" == *"FoldBots is running"* ]]; then
+    rm -f "$home/not-now"
+    return 0
+  fi
   read -r since told <<<"$(get not-now "$number( told)?")" || true
   since="${since:-$(now)}"
   if [ -z "$told" ] && [ $(($(now) - since)) -ge 21600 ]; then
@@ -253,6 +256,7 @@ swap() {
   settle
   [ -n "$staged_commit" ] || return 0
   if [ -n "$(open_apps)" ]; then
+    rm -f "$home/not-now"
     wait_for "$(name_of "$staged_commit") waits until you quit the app"
     return 0
   fi

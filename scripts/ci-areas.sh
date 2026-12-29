@@ -46,8 +46,9 @@ while IFS= read -r path; do
     packages/foldies_flutter/* | docs/flutter-app.md) app=true ;;
     packages/client-contract-dart/* | .fvmrc) rust=true web=true client=true app=true ios=true mac=true ;;
     .github/workflows/apple-build.yml | scripts/testflight-app.py) ios=true mac=true ;;
+    .github/workflows/apple.yml) trial=true ;; # It has that job.
     # Their cases (scripts/testflight-check.sh) run in every pull request.
-    .github/workflows/apple.yml | .github/workflows/testflight.yml | scripts/testflight-* | docs/testflight.md) ;;
+    .github/workflows/testflight.yml | scripts/testflight-* | docs/testflight.md) ;;
     README.md | AGENTS.md | LICENSE) ;;
     *) rust=true web=true client=true app=true ;;
   esac
