@@ -35,4 +35,49 @@ void main() {
     expect(tester.getRect(find.byType(HomeList)).bottom, 544);
     expect(tester.getRect(find.byType(SearchField)).bottom, 544 - 13);
   });
+
+  // Safari on an iPad on its side, with its tabs: 688 for the page, and the keyboard takes 422 of them. A field that is made
+  // anew as the keyboard comes closes it at once, and the owner sees none.
+  group('on an iPad on its side, the field of a page keeps the keyboard that it opened:', () {
+    final state = space(
+      [bot('Bento'), bot('Pipa')],
+      channels: [
+        channel('casa', 'casa', ['Bento', 'Pipa']),
+      ],
+    );
+    for (final (name, at) in <(String, AppRoute)>[
+      ('a new bot', FixedRoute.newBot),
+      ('a new folder', FixedRoute.botFolder),
+      ('a new channel', FixedRoute.newChannel),
+      ('a message', const TalkRoute(ChannelId('talk-Bento'))),
+      ('a bot that is there', const EditBotRoute(EditPart.all, BotId('bot-Bento'))),
+      ('a channel that is there', const EditChannelRoute(ChannelId('casa'))),
+      ('a routine', const NewRoutineRoute()),
+    ]) {
+      testWidgets(name, (tester) async {
+        await showApp(tester, client: FakeClient(state), size: const Size(1180, 688), at: at.hash);
+        // The list beside the page has the search.
+        final fields = find.byWidgetPredicate((it) => it is EditableText && it.focusNode.debugLabel != 'the search');
+        final count = fields.evaluate().length;
+        expect(count, greaterThan(0));
+        for (var i = 0; i < count; i++) {
+          await tester.ensureVisible(fields.at(i));
+          await tester.pumpAndSettle();
+          final field = tester.state<EditableTextState>(fields.at(i));
+          field.widget.focusNode.requestFocus();
+          await tester.pump();
+          expect(tester.testTextInput.isVisible, isTrue);
+          tester.testTextInput.log.clear();
+          await type(tester, 422);
+          expect(field.mounted, isTrue, reason: 'field $i was made anew');
+          expect(field.widget.focusNode.hasPrimaryFocus, isTrue);
+          expect(tester.testTextInput.log.map((call) => call.method), isNot(contains('TextInput.clearClient')));
+          expect(tester.testTextInput.isVisible, isTrue);
+          expect(tester.getRect(fields.at(i)).bottom, lessThanOrEqualTo(688 - 422), reason: 'field $i is under it');
+          await type(tester, 0);
+          expect(field.mounted, isTrue);
+        }
+      });
+    }
+  });
 }

@@ -362,21 +362,24 @@ class _PageFrameState extends State<PageFrame> with SingleTickerProviderStateMix
 }
 
 /// Whether the owner writes in a field of the page, asked only [when] that matters.
+///
+/// The widgets are the same [when] it does and when not: a keyboard that comes changes that, and a field that is made
+/// anew closes the keyboard that it just opened.
 class _WhileWriting extends StatelessWidget {
   const _WhileWriting({required this.when, required this.builder});
   final bool when;
   final Widget Function(BuildContext context, bool writes) builder;
 
+  static final _nothing = Listenable.merge(const []);
+
   @override
-  Widget build(BuildContext context) => when
-      ? ListenableBuilder(
-          listenable: FocusManager.instance,
-          builder: (context, _) => builder(
-            context,
-            FocusManager.instance.primaryFocus?.context?.findAncestorStateOfType<EditableTextState>() != null,
-          ),
-        )
-      : builder(context, false);
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: when ? FocusManager.instance : _nothing,
+    builder: (context, _) => builder(
+      context,
+      when && FocusManager.instance.primaryFocus?.context?.findAncestorStateOfType<EditableTextState>() != null,
+    ),
+  );
 }
 
 /// A button that is only a picture, in the room of a finger. [label] is what it says aloud.
