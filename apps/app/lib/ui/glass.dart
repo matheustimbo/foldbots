@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
+import 'outer_shadow.dart';
 
 /// Over a scrolling list on the web, the fade and a stronger tint replace live backdrop sampling.
 class TintOnly extends InheritedWidget {
@@ -59,15 +60,12 @@ class Glass extends StatelessWidget {
       ),
       child: child,
     );
-    final surface = DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: radius,
-        boxShadow: [
-          if (!tinted)
-            const BoxShadow(color: Color(0x12000000), offset: Offset(0, 3), blurRadius: 10, blurStyle: BlurStyle.outer),
-          if (halo case final halo?) BoxShadow(color: halo, spreadRadius: 3, blurStyle: BlurStyle.outer),
-        ],
-      ),
+    final surface = OuterShadow(
+      radius: radius,
+      shadows: [
+        if (!tinted) const BoxShadow(color: Color(0x12000000), offset: Offset(0, 3), blurRadius: 10),
+        if (halo case final halo?) BoxShadow(color: halo, spreadRadius: 3),
+      ],
       child: ClipRRect(
         borderRadius: radius,
         child: tinted ? paint : BackdropFilter.grouped(filter: _blur, enabled: isStill, child: paint),
