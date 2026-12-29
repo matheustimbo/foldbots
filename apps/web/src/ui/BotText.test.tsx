@@ -49,6 +49,11 @@ describe("nothing is fetched because of a message", () => {
     expect(said(root)).toBe("Olhe: um gato (https://espia.example/gato.png)");
     expect(harmful(root)).toEqual([]);
   });
+  it("says of a picture on the computer that it cannot be seen, and not where it is", () => {
+    const root = show("Olhe:\n![um gato](/home/eu/gato.png)");
+    expect(said(root)).toBe("Olhe:\num gato (imagem que não dá para mostrar)");
+    expect(harmful(root)).toEqual([]);
+  });
   it("draws nothing that loads, whatever is written", () => expect(harmful(show(HOSTILE))).toEqual([]));
   it("touches nothing of the page around it, and asks for nothing by script", () => {
     const asks = ["fetch", "Image", "XMLHttpRequest", "WebSocket", "EventSource", "Worker"].map((name) => {

@@ -179,7 +179,19 @@ function Table({ align, head, rows }: Table) {
 }
 
 function Pieces({ of }: { of: readonly Piece[] }) {
-  return of.map((piece, i) => <Fragment key={i}>{"to" in piece ? <Address link={piece} /> : dressed(piece)}</Fragment>);
+  return of.map((piece, i) => <Fragment key={i}>{"to" in piece ? <Address link={piece} /> : "lost" in piece ? <LostPicture words={piece.lost} /> : dressed(piece)}</Fragment>);
+}
+
+/** Its words, and that it cannot be seen. */
+function LostPicture({ words }: { words: readonly Run[] }) {
+  return (
+    <>
+      <span dir="auto">
+        <Pieces of={words} />
+      </span>{" "}
+      <span className="link-address">({t.conversation.picture.lost})</span>
+    </>
+  );
 }
 
 function dressed({ text, code, bold, italic, struck }: Run): ReactNode {

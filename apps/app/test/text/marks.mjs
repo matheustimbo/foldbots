@@ -21,7 +21,7 @@ const random = Array.from({ length: 450 }, () => Array.from({ length: 6 + (next(
 const looks = ["\uFF57\uFF57\uFF57.banco.example", "\u{1D421}\u{1D42D}\u{1D42D}\u{1D429}\uFF1A\uFF0F\uFF0Fbanco", "\u24D7ttps:\u2044\u2044banco", "banco.example\uFF0Fentrar", "www\uFF0Ebanco", "\u3392 e \u33C2", "banco\u2024example/x", "10\u2100", "caf\u00E9.ol\u00E1/x"].map((words) => `[${words}](https://a.example/x)`);
 
 const styles = (it) => ["code", "bold", "italic", "struck"].filter((style) => it[style]).map((style) => style[0]).join("");
-const piece = (it) => ("to" in it ? { to: it.to, words: it.words.map(piece), shown: shown(it) } : styles(it) === "" ? it.text : [it.text, styles(it)]);
+const piece = (it) => ("lost" in it ? { lost: it.lost.map(piece) } : "to" in it ? { to: it.to, words: it.words.map(piece), shown: shown(it) } : styles(it) === "" ? it.text : [it.text, styles(it)]);
 const shown = (link) => {
   const { words, address, far } = linkShown(link);
   return [words !== null, address, far];

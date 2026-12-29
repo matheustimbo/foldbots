@@ -1,5 +1,6 @@
 // What a bot writes, read as Markdown. A bot is a confined program that chooses this text, so the
-// reading gives data and never markup: there is no block or piece for an image or for HTML, a link holds
+// reading gives data and never markup: there is no block or piece for HTML, an image of the web is a link, one of the
+// computer is its words (the service takes out those that can be shown before the text comes here), a link holds
 // only an `http:` or `https:` address as the browser would go to it, and what is not a mark stays as its
 // characters. The time it takes follows the length of the text: no search goes over the same characters
 // more than a fixed number of times.
@@ -18,7 +19,11 @@ export interface Link {
   readonly to: string;
   readonly words: readonly Run[];
 }
-export type Piece = Run | Link;
+/** A picture that is not on the web, and that the service did not take out of the text: nobody can show it. `lost` stands for it, and is never empty. */
+export interface Lost {
+  readonly lost: readonly Run[];
+}
+export type Piece = Run | Link | Lost;
 
 export interface Item {
   /** As the bot wrote it, or null in a list with no numbers. */
@@ -59,7 +64,7 @@ export function readMarks(text: string, writing: boolean): readonly Block[] | nu
   return plain.includes(null) || bare(plain.join("")) !== bare(said) ? blocks : null;
 }
 
-const isBare = (piece: Piece): piece is Run => !("to" in piece) && !piece.code && !piece.bold && !piece.italic && !piece.struck;
+const isBare = (piece: Piece): piece is Run => !("to" in piece) && !("lost" in piece) && !piece.code && !piece.bold && !piece.italic && !piece.struck;
 const bare = (text: string) => text.replace(/\s+/gu, "");
 
 /**
@@ -95,7 +100,7 @@ export function shortWords(text: string, cut: boolean): string {
 
 const runs = (of: readonly Run[]) => of.map(({ text }) => text).join("");
 function wordsOf(blocks: readonly Block[], link: (it: Link) => string): string {
-  const pieces = (of: readonly Piece[]) => of.map((piece) => ("to" in piece ? link(piece) : piece.text)).join("");
+  const pieces = (of: readonly Piece[]) => of.map((piece) => ("to" in piece ? link(piece) : "lost" in piece ? runs(piece.lost) : piece.text)).join("");
   const words = (block: Block): string => {
     switch (block.kind) {
       case "paragraph":
@@ -343,7 +348,7 @@ interface Mark {
 type Token = Piece | Mark;
 
 const SPECIAL = /[\\`*_~\]<]|!?\[|https?:\/\//gi;
-const ESCAPED = "*_~`[]#>|";
+const ESCAPED = "*_~`[]#>|!";
 const isWord = (c: string) => /^[\p{L}\p{N}]/u.test(c);
 
 /** The run of one character that starts at `from`. */
@@ -411,12 +416,17 @@ function readPieces(text: string, open: boolean): Piece[] {
       case "]": {
         const start = brackets.pop();
         const raw = start === undefined || text.charAt(at) !== "(" ? null : destination(text, at + 1);
-        if (start === undefined || raw === null || webAddress(raw) === null) say(sign);
+        const first = start === undefined ? undefined : tokens[start];
+        const isPicture = first !== undefined && "text" in first && first.text === "![";
+        if (start === undefined || raw === null || (!isPicture && webAddress(raw) === null)) say(sign);
         else {
           // What is between the brackets is of the link, which is on one line and holds no other.
-          const words = dress(tokens.splice(start).slice(1), false).flatMap((piece) => ("to" in piece ? piece.words : [{ ...piece, text: piece.text.replaceAll("\n", " ") }]));
+          const words = dress(tokens.splice(start).slice(1), false).flatMap((piece) => ("to" in piece ? piece.words : "lost" in piece ? piece.lost : [{ ...piece, text: piece.text.replaceAll("\n", " ") }]));
           brackets.length = 0;
-          linked(raw, at + raw.length + 2, words);
+          if (!linked(raw, at + raw.length + 2, words)) {
+            tokens.push({ lost: NOTHING_SEEN.test(runs(words)) ? [{ text: fileOf(raw) }] : words });
+            at += raw.length + 2;
+          }
         }
         break;
       }
@@ -438,6 +448,12 @@ function readPieces(text: string, open: boolean): Piece[] {
     }
   }
   return dress(tokens, open);
+}
+
+/** The name of the file at a path, for a picture with no words. The bytes themselves have none. */
+function fileOf(path: string): string {
+  const name = /^data:/i.test(path) ? "" : (path.split("/").at(-1) ?? "");
+  return NOTHING_SEEN.test(name) ? "image" : name;
 }
 
 /** For each run of backticks that opens a code, where the next one of the same length is. */
@@ -535,10 +551,11 @@ function dress(tokens: readonly Token[], open: boolean): Piece[] {
     for (const style of ["bold", "italic", "struck"] as const) depth[style] += steps[at]?.[style] ?? 0;
     const styles = { ...(depth.bold > 0 && { bold: true }), ...(depth.italic > 0 && { italic: true }), ...(depth.struck > 0 && { struck: true }) };
     if ("to" in token) pieces.push({ to: token.to, words: token.words.map((run) => ({ ...run, ...styles })) });
+    else if ("lost" in token) pieces.push({ lost: token.lost.map((run) => ({ ...run, ...styles })) });
     else {
       const run: Run = "mark" in token ? { text: token.mark.repeat(left[at] ?? 0), ...styles } : { ...token, ...styles };
       const last = pieces.at(-1);
-      if (last !== undefined && !("to" in last) && sameStyle(last, run)) pieces[pieces.length - 1] = { ...last, text: last.text + run.text };
+      if (last !== undefined && !("to" in last) && !("lost" in last) && sameStyle(last, run)) pieces[pieces.length - 1] = { ...last, text: last.text + run.text };
       else if (run.text !== "") pieces.push(run);
     }
   });

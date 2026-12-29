@@ -326,6 +326,7 @@ The test must show that:
 | `CopyBox` | A text to take elsewhere |
 | `Dots` | Something goes on. In a button they take the colour of its words |
 | `MessageText` | The text of a message. A bot's is read as Markdown |
+| `ShownPicture` | A picture that a bot shows: on its way, there, or why it cannot be. A press opens it large |
 | `SelectableWords` | Around a conversation: its text can be selected and copied |
 | `RingScope`, `showsRing(focusNode)` | The focus ring, for who goes by the keyboard. The app has the scope, and `Press` asks already |
 | `ScrollBox` | What may be wider than its place |
@@ -364,7 +365,10 @@ an answer. What moves the button, or changes what it is about, starts again.
 `text/marks.dart` reads it and `ui/bot_text.dart` draws it. A bot is a confined program, and this text is where it
 could reach out:
 
-- Nothing of it is loaded. A picture is a link.
+- Nothing of it is loaded by its address. `![words](https://…)` is a link. One that names a file is what the bot
+  shows: the service has it as a file of the message, with the words left where it stood, and `ui/shown_picture.dart`
+  draws it there from the bytes that the service gives this device. A file that the service does not have is said in
+  words, never as Markdown.
 - A link shows its whole address, as `webAddress` gives it, and opens only when it is pressed. One that leads into
   the app itself is no link.
 - Each piece keeps its direction to itself, so that no letter reorders the app's words.

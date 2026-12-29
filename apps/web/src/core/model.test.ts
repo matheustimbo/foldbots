@@ -39,7 +39,8 @@ import { ENDED_HELD, MESSAGES_HELD, disconnected, endedBefore, endedLines, initi
 
 const ofTasks = import.meta.glob<string>("../../../../crates/client-contract/golden/v7/*_task*.json", { query: "?raw", import: "default", eager: true });
 const ofRoutines = import.meta.glob<string>("../../../../crates/client-contract/golden/v8/*_{routine,run}*.json", { query: "?raw", import: "default", eager: true });
-/** The recorded frames whose names start so: those of tasks are of version 7, those of routines of version 8. */
+const ofFiles = import.meta.glob<string>("../../../../crates/client-contract/golden/v9/*_message_files*.json", { query: "?raw", import: "default", eager: true });
+/** The recorded frames whose names start so: those of tasks are of version 7, those of routines of version 8, those of files of version 9. */
 const frames = (prefix: string, of = ofTasks): [name: string, text: string][] =>
   Object.entries(of).flatMap(([path, text]) => {
     const name = path.slice(path.lastIndexOf("/") + 1);
@@ -216,6 +217,22 @@ describe("events", () => {
       expect(ask(before, asked, reply), name).toEqual(before);
     }
     expect([...kinds].sort()).toEqual(["routineCreated", "routineRunsRead", "routinesRead"]);
+  });
+
+  it("changes nothing but the position for the files of a message, and holds nothing of a read of them", () => {
+    const before = page(live(), [message("m-1")]);
+    const [told, answered] = [frames("evt_message_files", ofFiles), frames("rpl_message_files", ofFiles)];
+    expect([told.length > 5, answered.length > 0]).toEqual([true, true]);
+    for (const [name, text] of told) {
+      const frame = decodeServiceFrame(text);
+      if (!("event" in frame)) throw new Error(`${name} is no event`);
+      expect(event(before, frame.event), name).toEqual({ ...before, position: 11n });
+    }
+    for (const [name, text] of answered) {
+      const frame = decodeServiceFrame(text);
+      if (!("reply" in frame)) throw new Error(`${name} is no reply`);
+      expect(ask(before, { type: "readMessageFiles", channelId: DM, messageId: MessageId("m-1") }, frame.reply), name).toEqual(before);
+    }
   });
 
   it("owes the state for a bot, a channel or a request it should hold and does not", () => {

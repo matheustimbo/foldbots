@@ -8,6 +8,7 @@ function line(pieces: readonly Piece[]): string {
   return pieces
     .map((piece): string => {
       if ("to" in piece) return `<a ${piece.to}>${line(piece.words)}</a>`;
+      if ("lost" in piece) return `<lost>${line(piece.lost)}</lost>`;
       const { text, code, struck, italic, bold } = piece;
       return [code && "c", struck && "s", italic && "i", bold && "b"].reduce<string>((inner, tag) => (tag ? `<${tag}>${inner}</${tag}>` : inner), text);
     })
@@ -98,10 +99,21 @@ describe("links", () => {
     "[x](//a.example)",
     "[x](https://banco.example@outro.example/)",
     "[x](https://)",
-    "![x](data:image/png;base64,AAAA)",
     "<javascript:alert(1)>",
     "https://banco.example@outro.example/",
   ])("leaves every other address as its characters: %j", (text) => expect(readMarks(text, false)).toBeNull());
+
+  it.each([
+    ["![x](data:image/png;base64,AAAA)", "<lost>x</lost>"],
+    ["Veja: ![um **gato**](/home/eu/gato.png)!", "Veja: <lost>um <b>gato</b></lost>!"],
+    ["**![um gato](gato.png)**", "<lost><b>um gato</b></lost>"],
+    ["![](/home/eu/gato.png) ![ ](data:image/png;base64,AA/AA)", "<lost>gato.png</lost> <lost>image</lost>"],
+    ["![x](javascript:alert(1))", "<lost>x</lost>"],
+    ["`![x](a.png)` \\![x](a.png)", "<c>![x](a.png)</c> ![x](a.png)"],
+  ])("gives the words of a picture that is not of the web, and never where it is: %j", (text, expected) => {
+    expect(one(text)).toBe(expected);
+    if (!text.includes("`")) for (const said of [spokenWords(text), shortWords(text, false)]) expect(said).not.toMatch(/!\[|\(|\/home/);
+  });
 });
 
 describe("lines", () => {
@@ -349,7 +361,7 @@ it("loses no letter of a text, whatever its marks", () => {
         return [block.head, ...block.rows].flat().map(words).join("");
     }
   };
-  const words = (of: readonly Piece[]): string => of.map((p) => ("to" in p ? words(p.words) + (words(p.words) === p.to ? "" : p.to) : p.text)).join("");
+  const words = (of: readonly Piece[]): string => of.map((p) => ("to" in p ? words(p.words) + (words(p.words) === p.to ? "" : p.to) : "lost" in p ? words(p.lost) : p.text)).join("");
   for (let n = 0; n < 3000; n++) {
     const text = Array.from({ length: 24 }, () => pieces[next() % pieces.length]).join("").replace(/(`{3,}|~{3,})(?: *[\w+#.-]+)+/g, "$1"); // the name of a language is not shown
     const blocks = readMarks(text, n % 2 === 0);
