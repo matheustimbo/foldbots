@@ -26,7 +26,8 @@
 //! more of them than the look goes through ([`links::BOUND`]), no folder that was there is a bot's. The
 //! owner's terminal says which hidden folder is too big or too deep, and the owner's file can leave one out
 //! of the look. A new folder that the node makes right in [`FOLDBOTS`] is a bot's all the same: it was not
-//! there, so nothing of before leads to it but what the first two of the holes below say.
+//! there, so nothing of before leads to it but what the first two of the holes below say. And so is the
+//! folder that a bot with no wall already has: it writes wherever the owner does.
 //!
 //! # What these rules cannot see
 //!

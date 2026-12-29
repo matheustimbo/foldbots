@@ -33,7 +33,8 @@
 //! that failed is made again later. So does a bot whose start was cut by the limit of a step. Each is
 //! started beside the node, one at a time, which meanwhile answers whatever it is asked
 //! ([`Node::go_on`]). It is started once, and has as long for it as at a start of the node
-//! ([`App::up_within`]); one that then does not run is refused, as there.
+//! ([`App::up_within`]); one that then does not run is refused, as there. With no wall a bot that has its
+//! folder waits for no look, and no link of the hidden files keeps it from there.
 //!
 //! A new folder that the node makes right in `FoldBots` waits for no look when its bot is made, and its
 //! bot comes up again also when the look failed ([`AppBots::linked_so_far`]).
@@ -60,7 +61,7 @@ use tokio::time::timeout_at;
 use broker::{BotId, Engine, ProviderStart, Provision};
 use launch::settings::Private;
 
-use crate::config::{App, BotConfig, Claim, Config, InReach, Refusal, check_app_id};
+use crate::config::{App, BotConfig, Claim, Config, InReach, Refusal, Wall, check_app_id};
 use crate::folders::{But, FOLDBOTS, Fit, Found, Ground, Links, Plan, Unfit};
 use crate::records::{self, Publishes, Record, Records, Setting, State};
 use crate::{MOST_SHOWN, Node, Room, another_program, bot, fds, one_line};
@@ -684,7 +685,15 @@ impl AppBots {
                 ..Unfit::cannot_work(why)
             }));
         };
-        let mut ground = self.ground(config, bot)?;
+        // With no wall a bot writes where the owner does, so a link to the folder it has gives it nothing:
+        // the tools it runs there leave some (mise, pnpm). A folder that is new to it is refused by them.
+        let none = Ok(BTreeSet::new());
+        let linked = match config.wall {
+            Wall::None if !record.is_new() => &none,
+            _ => &*self.linked,
+        };
+        let plan = self.plan(config, Some(bot), false);
+        let mut ground = Ground::new(plan, linked).map_err(No::Refused)?;
         if !record.is_new() {
             ground = ground.of_one_that_has_its_folder();
         }
@@ -1704,8 +1713,16 @@ impl<E: Engine + Provision> Node<E> {
         started
     }
 
+    /// Whether `bot` starts wherever the hidden files lead: see [`AppBots::fit`].
+    fn needs_no_look(&self, bot: &str) -> bool {
+        self.config.wall == Wall::None && self.app.as_ref().is_some_and(|app| !app.is_new(bot))
+    }
+
     /// Learns by `until` where the hidden files lead, as far as the start of `bot` needs it.
     async fn look_to_start(&mut self, bot: &str, until: Instant) -> Result<(), No> {
+        if self.needs_no_look(bot) {
+            return Ok(());
+        }
         let made = self
             .app
             .as_ref()
@@ -1741,7 +1758,9 @@ impl<E: Engine + Provision> Node<E> {
     pub(crate) async fn start_app(&mut self, room: Room) {
         self.say_what_is_searched();
         let Some(app) = &self.app else { return };
-        let (all, at_start) = (app.to_start.clone(), app.app().looks.at_start);
+        let (mut all, at_start) = (app.to_start.clone(), app.app().looks.at_start);
+        // One that needs no look does not wait behind one that does.
+        all.sort_by_key(|bot| !self.needs_no_look(bot));
         for (up, bot) in all.iter().enumerate() {
             // A start may last longer than what a look found is good for.
             let looked = self.look_to_start(bot, Instant::now() + at_start).await;
@@ -1902,11 +1921,15 @@ impl<E: Engine + Provision> Node<E> {
                 self.say_how(&bot, up.is_ok());
             }
         }
-        let Some(app) = &mut self.app else { return };
+        let Some(app) = &self.app else { return };
         let waiting = app.waiting();
         let Some(mut bot) = waiting.first().cloned() else {
             return;
         };
+        if let Some(free) = waiting.iter().find(|bot| self.needs_no_look(bot)) {
+            return self.start_beside(free.clone());
+        }
+        let Some(app) = &mut self.app else { return };
         let Some(found) = app.links(&self.config).ready() else {
             return self.say_who_waits(&late());
         };
@@ -1927,6 +1950,11 @@ impl<E: Engine + Provision> Node<E> {
                 None => return,
             }
         }
+        self.start_beside(bot);
+    }
+
+    /// Starts `bot` beside the node.
+    fn start_beside(&mut self, bot: String) {
         let start = self.start_of(&bot, Room::now(fds::room().left));
         let Some(app) = &mut self.app else { return };
         if let Some(known) = app.known.get_mut(&bot) {
