@@ -2,6 +2,7 @@ import 'package:app/routes/route.dart';
 import 'package:app/screens/update/update_screen.dart';
 import 'package:app/ui/avatar.dart';
 import 'package:app/ui/press.dart';
+import 'package:app/words/native_pt_br.dart';
 import 'package:app/words/time.dart';
 import 'package:app/words/words.dart';
 import 'package:flutter/services.dart';
@@ -33,9 +34,10 @@ void main() {
     String at = page,
     Size size = phone,
     double textScale = 1,
+    TestDevice? device,
   }) async {
     client = FakeClient(state);
-    await showApp(tester, client: client, at: at, size: size, textScale: textScale);
+    await showApp(tester, client: client, at: at, size: size, textScale: textScale, device: device);
   }
 
   Future<void> openOn(WidgetTester tester, String name, {Size size = phone}) =>
@@ -454,11 +456,40 @@ void main() {
     expect(rebuilt.where((each) => outside([each], find.byType(UpdateScreen)).isEmpty), isEmpty);
   });
 
+  group('the app itself', () {
+    testWidgets('has a button of its own, beside that of the server', (tester) async {
+      final device = TestDevice()..visits = 0;
+      await open(tester, updating(updates['current']!()), device: device);
+      expect(texts(tester), containsAllInOrder(['Servidor', 'Versão de 23 de dezembro', 'Procurar de novo', 'App']));
+      await press(tester, nativeWords.openStore);
+      expect(device.visits, 1);
+      expect(toast(tester), isEmpty);
+    });
+
+    testWidgets('says so when the store does not open', (tester) async {
+      final device = TestDevice()
+        ..visits = 0
+        ..hasStore = false;
+      await open(tester, updating(updates['current']!()), device: device);
+      await press(tester, nativeWords.openStore);
+      expect(toast(tester), nativeWords.storeShut);
+    });
+
+    testWidgets('is not told of where it comes from no store', (tester) async {
+      await openOn(tester, 'current');
+      expect(find.text(nativeWords.openStore), findsNothing);
+      expect(find.text(nativeWords.updateServer), findsNothing);
+      expect(texts(tester), contains('Versão de 23 de dezembro'));
+    });
+  });
+
   testWidgets('nothing is cut at 200% text, at any width', (tester) async {
     for (final size in [phone, halves, side, three]) {
       for (final name in updates.keys) {
-        await open(tester, updating(updates[name]!()), size: size, textScale: 2);
-        expect(tester.takeException(), isNull, reason: '$name $size');
+        for (final device in [TestDevice(), TestDevice()..visits = 0]) {
+          await open(tester, updating(updates[name]!()), size: size, textScale: 2, device: device);
+          expect(tester.takeException(), isNull, reason: '$name $size, from a store: ${device.visits != null}');
+        }
       }
     }
   });
