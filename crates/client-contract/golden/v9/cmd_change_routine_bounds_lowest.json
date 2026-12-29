@@ -1,0 +1,27 @@
+{
+  "commandId": "cmd_change_routine_bounds_lowest-0f3a9c2e7b5d",
+  "command": {
+    "type": "changeRoutine",
+    "routineId": "routine_1",
+    "revision": 0,
+    "plan": {
+      "name": "Resumo da manhã",
+      "text": "Resuma o que mudou no projeto desde ontem e diga o que está parado.",
+      "botId": "bot_pipa",
+      "channelId": "ch_pipa",
+      "schedule": {
+        "kind": "weekly",
+        "days": [
+          "monday",
+          "tuesday",
+          "wednesday",
+          "thursday",
+          "friday"
+        ],
+        "hour": 8,
+        "minute": 0,
+        "zone": "America/Sao_Paulo"
+      }
+    }
+  }
+}

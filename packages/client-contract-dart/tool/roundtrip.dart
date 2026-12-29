@@ -57,6 +57,13 @@ final _codecs = <String, _Codec>{
     describe: (text) => describeEntryRefused(EntryRefused.fromText(text)),
     roundTrip: (text) => EntryRefused.fromText(text).toJson(),
   ),
+  'fileRequest': (
+    describe: (text) {
+      FileRequest.fromText(text);
+      return 'fileRequest';
+    },
+    roundTrip: (text) => FileRequest.fromText(text).toJson(),
+  ),
 };
 
 T _frame<T extends ServiceFrame>(String text) => switch (ServiceFrame.fromText(text)) {

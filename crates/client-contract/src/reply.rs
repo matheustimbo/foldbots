@@ -6,12 +6,14 @@ use crate::bot::{
 use crate::bounded::{List, Text};
 use crate::bounds::{
     ABILITIES_MAX, BOTS_MAX, CHANNELS_MAX, DEVICES_MAX, ENDED_REQUESTS_MAX, FOLDER_NOTICES_MAX,
-    FOLDERS_MAX, MESSAGE_TEXT_MAX, OPEN_REQUESTS_MAX, PAGE_MAX, PAGE_REMOVED_BOTS_MAX,
-    REMOVED_BOT_NOTICES_MAX, REMOVED_BOT_NOTICES_PAGE_MAX, REMOVED_BOTS_MAX, REMOVED_BOTS_PAGE_MAX,
-    ROUTINE_RUNS_PAGE_MAX, ROUTINES_PAGE_MAX, SERVICE_ADDRESS_MAX, SPACES_MAX, TASKS_PAGE_MAX,
+    FOLDERS_MAX, MESSAGE_FILES_MAX, MESSAGE_TEXT_MAX, OPEN_REQUESTS_MAX, PAGE_MAX,
+    PAGE_REMOVED_BOTS_MAX, REMOVED_BOT_NOTICES_MAX, REMOVED_BOT_NOTICES_PAGE_MAX, REMOVED_BOTS_MAX,
+    REMOVED_BOTS_PAGE_MAX, ROUTINE_RUNS_PAGE_MAX, ROUTINES_PAGE_MAX, SERVICE_ADDRESS_MAX,
+    SPACES_MAX, TASKS_PAGE_MAX,
 };
 use crate::device::Device;
 use crate::event::{AwayNotice, EventEnvelope};
+use crate::file::MessageFile;
 use crate::folder::{FolderEntry, FolderNotice, FolderProblem, RemovedBotNotice};
 use crate::message::{Channel, Message};
 use crate::open::{Member, UnknownMember, open_enum};
@@ -19,7 +21,7 @@ use crate::request::{BotRequest, EndedRequest, RequestSummary};
 use crate::routine::{Routine, RoutineRun};
 use crate::scalar::{
     ApprovalToken, BotId, ChannelId, ClientId, CommandId, DeviceLinkCode, DeviceLinkId, FolderPath,
-    PersonId, RoutineId, SpaceId, Timestamp, Uint64, ZoneName,
+    MessageId, PersonId, RoutineId, SpaceId, Timestamp, Uint64, ZoneName,
 };
 use crate::task::Task;
 use crate::update::Update;
@@ -116,6 +118,7 @@ pub enum Reply {
     TaskRead(TaskRead),
     RoutinesRead(RoutinesRead),
     RoutineRunsRead(RoutineRunsRead),
+    MessageFilesRead(MessageFilesRead),
     RoutineCreated(RoutineCreated),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The command it answers is answered, and was not rejected.
@@ -258,6 +261,19 @@ pub struct MessagesRead {
     /// version 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_bots: Option<List<BotFace, PAGE_REMOVED_BOTS_MAX>>,
+}
+
+/// The files of a message, in answer to `readMessageFiles`, as they are at `position`. They take the place of those
+/// the client held, as in [`MessageFilesChanged`](crate::MessageFilesChanged), and later events apply on top.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageFilesRead {
+    /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+    pub position: Uint64,
+    pub channel_id: ChannelId,
+    pub message_id: MessageId,
+    /// In the order of the text.
+    pub files: List<MessageFile, MESSAGE_FILES_MAX>,
 }
 
 /// A page of a channel's requests that no longer wait, in answer to `readEndedRequests`. It holds
@@ -681,6 +697,7 @@ impl<'de> Deserialize<'de> for Reply {
             "taskRead" => Self::TaskRead(member.known()?),
             "routinesRead" => Self::RoutinesRead(member.known()?),
             "routineRunsRead" => Self::RoutineRunsRead(member.known()?),
+            "messageFilesRead" => Self::MessageFilesRead(member.known()?),
             "routineCreated" => Self::RoutineCreated(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_REPLY)?),
         })

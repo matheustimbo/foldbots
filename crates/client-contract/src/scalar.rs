@@ -160,6 +160,8 @@ branded_strings!(
     ZoneName: ZONE_NAME_MAX,
     /// Stored content that a message refers to instead of carrying it.
     AttachmentId: ID_MAX,
+    /// One [file](crate::MessageFile) that stands in a message. It opens nothing by itself.
+    FileId: ID_MAX,
     /// An instant in RFC 3339 form, in UTC, with one shape: `YYYY-MM-DDTHH:MM:SS`, an optional
     /// fraction of 1 to 9 digits after a dot, then `Z`, as in `2026-12-19T10:00:00Z` and
     /// `2026-12-19T10:00:00.250Z`. No offset, not even `+00:00`, no lower case `t` or `z`, and no

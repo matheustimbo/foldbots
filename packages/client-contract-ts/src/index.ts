@@ -2,7 +2,7 @@
 // Do not edit. Run `mise run client-contract-gen`.
 
 /** The version of the contract this code was generated from. */
-export const CONTRACT_VERSION = 8;
+export const CONTRACT_VERSION = 9;
 /** The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it. */
 export const FRAME_BYTES_MAX = 2097152;
 /** The most levels of objects and arrays one frame nests, the envelope included. */
@@ -339,7 +339,7 @@ export function encodeCommandEnvelope(v: CommandEnvelope): Record<string, unknow
 export type CommandId = string & { readonly __brand: "CommandId" };
 export const CommandId = (value: string): CommandId => value as CommandId;
 
-export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | RemoveDevice | NoticeDevice | CommandMakeDeviceLink | EndDeviceLink | ReadFolders | MakeBot | ReadBotSettings | EditBot | NoticeBots | ReadFolderNotices | PauseBot | ResumeBot | RemoveBot | ReadRemovedBots | ReadRemovedBotNotices | MakeChannel | EditChannel | RemoveChannel | MakeSpace | RenameSpace | RemoveSpace | CommandLookForUpdate | StartUpdate | LeaveUpdate | DismissUpdateNotice | ReadTasks | ReadTask | CancelTask | ReadRoutines | ReadRoutineRuns | CreateRoutine | ChangeRoutine | PauseRoutine | ResumeRoutine | RunRoutine | RemoveRoutine | DismissRoutineNotice | CommandUnknown;
+export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | RemoveDevice | NoticeDevice | CommandMakeDeviceLink | EndDeviceLink | ReadFolders | MakeBot | ReadBotSettings | EditBot | NoticeBots | ReadFolderNotices | PauseBot | ResumeBot | RemoveBot | ReadRemovedBots | ReadRemovedBotNotices | MakeChannel | EditChannel | RemoveChannel | MakeSpace | RenameSpace | RemoveSpace | CommandLookForUpdate | StartUpdate | LeaveUpdate | DismissUpdateNotice | ReadTasks | ReadTask | CancelTask | ReadRoutines | ReadRoutineRuns | ReadMessageFiles | CreateRoutine | ChangeRoutine | PauseRoutine | ResumeRoutine | RunRoutine | RemoveRoutine | DismissRoutineNotice | CommandUnknown;
 /** A kind this build does not know, sent by a newer client. Keeps every field that arrived. */
 export interface CommandUnknown {
   readonly type: "$unknown";
@@ -432,6 +432,8 @@ export function decodeCommand(j: unknown, at = "$"): Command {
       return decodeReadRoutines(o, at);
     case "readRoutineRuns":
       return decodeReadRoutineRuns(o, at);
+    case "readMessageFiles":
+      return decodeReadMessageFiles(o, at);
     case "createRoutine":
       return decodeCreateRoutine(o, at);
     case "changeRoutine":
@@ -536,6 +538,8 @@ export function encodeCommand(v: Command): Record<string, unknown> {
       return encodeReadRoutines(v);
     case "readRoutineRuns":
       return encodeReadRoutineRuns(v);
+    case "readMessageFiles":
+      return encodeReadMessageFiles(v);
     case "createRoutine":
       return encodeCreateRoutine(v);
     case "changeRoutine":
@@ -1822,6 +1826,34 @@ export function encodeReadRoutineRuns(v: ReadRoutineRuns): Record<string, unknow
   };
 }
 /**
+ * Read the files that stand in one message. The service answers with `messageFilesRead`, or `notFound` for a message
+ * it does not hold in this channel. From version 9.
+ *
+ * A client sends it for a message whose `fileCount` says that it has some, so a service that does not know this
+ * command is never asked. It takes no ability.
+ */
+export interface ReadMessageFiles {
+  readonly type: "readMessageFiles";
+  readonly channelId: ChannelId;
+  readonly messageId: MessageId;
+}
+export function decodeReadMessageFiles(j: unknown, at = "$"): ReadMessageFiles {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "readMessageFiles") fail(`${at}.type`, "expected readMessageFiles");
+  return {
+    type: "readMessageFiles",
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
+  };
+}
+export function encodeReadMessageFiles(v: ReadMessageFiles): Record<string, unknown> {
+  return {
+    type: "readMessageFiles",
+    channelId: v.channelId,
+    messageId: v.messageId,
+  };
+}
+/**
  * Create a routine, `active` from the start. The service sends `routineChanged`, and answers with
  * [`RoutineCreated`](crate::RoutineCreated), whole again to a resend.
  *
@@ -2994,7 +3026,7 @@ export function encodeEventEnvelope(v: EventEnvelope): Record<string, unknown> {
   };
 }
 
-export type Event = MessageAdded | MessageDelta | TaskStateChanged | AuthorizationPending | MessageCreated | MessageAppended | MessageFinished | MessageFailed | ChannelPreviewChanged | UnreadChanged | BotChanged | BotActivityChanged | BotRequestOpened | BotRequestResolved | AwayDismissed | SpaceFullChanged | DevicesChanged | DeviceLinkEnded | ChannelChanged | ChannelRemoved | BotRemoved | SpacesChanged | ComputerChanged | UpdateChanged | TaskChanged | RoutineChanged | RoutineRemoved | RoutineRunChanged | EventUnknown;
+export type Event = MessageAdded | MessageDelta | TaskStateChanged | AuthorizationPending | MessageCreated | MessageAppended | MessageFinished | MessageFailed | ChannelPreviewChanged | UnreadChanged | BotChanged | BotActivityChanged | BotRequestOpened | BotRequestResolved | AwayDismissed | SpaceFullChanged | DevicesChanged | DeviceLinkEnded | ChannelChanged | ChannelRemoved | BotRemoved | SpacesChanged | ComputerChanged | UpdateChanged | TaskChanged | RoutineChanged | RoutineRemoved | RoutineRunChanged | MessageFilesChanged | EventUnknown;
 /**
  * A kind this build does not know, sent by a newer service. Keeps every field that arrived.
  * The client ignores it.
@@ -3062,6 +3094,8 @@ export function decodeEvent(j: unknown, at = "$"): Event {
       return decodeRoutineRemoved(o, at);
     case "routineRunChanged":
       return decodeRoutineRunChanged(o, at);
+    case "messageFilesChanged":
+      return decodeMessageFilesChanged(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -3124,6 +3158,8 @@ export function encodeEvent(v: Event): Record<string, unknown> {
       return encodeRoutineRemoved(v);
     case "routineRunChanged":
       return encodeRoutineRunChanged(v);
+    case "messageFilesChanged":
+      return encodeMessageFilesChanged(v);
     case "$unknown":
       return v.raw;
   }
@@ -3886,6 +3922,38 @@ export function encodeRoutineRunChanged(v: RoutineRunChanged): Record<string, un
     run: encodeRoutineRun(v.run),
   };
 }
+/**
+ * The files of a message changed: a bot put one more in it, or one came, or cannot be had. `files` is all of them, in
+ * place of those the client held. It can come long after the message ended. A client that does not hold the message
+ * ignores it. From version 9.
+ *
+ * The words of each are in the text already, so a client whose text ends before those of one lost a piece, and
+ * reads the channel's newest page again.
+ */
+export interface MessageFilesChanged {
+  readonly type: "messageFilesChanged";
+  readonly messageId: MessageId;
+  readonly channelId: ChannelId;
+  readonly files: readonly MessageFile[];
+}
+export function decodeMessageFilesChanged(j: unknown, at = "$"): MessageFilesChanged {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "messageFilesChanged") fail(`${at}.type`, "expected messageFilesChanged");
+  return {
+    type: "messageFilesChanged",
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    files: arr(need(o, "files", at), `${at}.files`, 8).map((x0, i0) => decodeMessageFile(x0, `${at}.files[${i0}]`)),
+  };
+}
+export function encodeMessageFilesChanged(v: MessageFilesChanged): Record<string, unknown> {
+  return {
+    type: "messageFilesChanged",
+    messageId: v.messageId,
+    channelId: v.channelId,
+    files: v.files.map((x0) => encodeMessageFile(x0)),
+  };
+}
 
 /** Who wrote a message. */
 export type Author = PersonAuthor | BotAuthor | RoutineAuthor | AuthorUnknown;
@@ -4163,6 +4231,11 @@ export interface Message {
    * [`Routine`](crate::Author::Routine), and absent otherwise.
    */
   readonly routine?: RoutineMark;
+  /**
+   * How many files stand in it, at most [`MESSAGE_FILES_MAX`](crate::bounds::MESSAGE_FILES_MAX). `readMessageFiles`
+   * says which. Absent when there are none, and from a service older than version 9.
+   */
+  readonly fileCount?: number;
 }
 export function decodeMessage(j: unknown, at = "$"): Message {
   const o = obj(j, at);
@@ -4170,6 +4243,7 @@ export function decodeMessage(j: unknown, at = "$"): Message {
   const $commandId = own(o, "commandId");
   const $failure = own(o, "failure");
   const $routine = own(o, "routine");
+  const $fileCount = own(o, "fileCount");
   return {
     messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
     channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
@@ -4182,6 +4256,7 @@ export function decodeMessage(j: unknown, at = "$"): Message {
     state: decodeMessageState(need(o, "state", at), `${at}.state`),
     ...($failure === undefined || $failure === null ? {} : { failure: decodeFailureReason($failure, `${at}.failure`) }),
     ...($routine === undefined || $routine === null ? {} : { routine: decodeRoutineMark($routine, `${at}.routine`) }),
+    ...($fileCount === undefined || $fileCount === null ? {} : { fileCount: int($fileCount, `${at}.fileCount`, 0, 4294967295) }),
   };
 }
 export function encodeMessage(v: Message): Record<string, unknown> {
@@ -4197,6 +4272,7 @@ export function encodeMessage(v: Message): Record<string, unknown> {
     state: encodeMessageState(v.state),
     ...(v.failure === undefined ? {} : { failure: encodeFailureReason(v.failure) }),
     ...(v.routine === undefined ? {} : { routine: encodeRoutineMark(v.routine) }),
+    ...(v.fileCount === undefined ? {} : { fileCount: v.fileCount }),
   };
 }
 
@@ -6392,6 +6468,131 @@ export function encodeRoutineWriting(v: RoutineWriting): string {
 }
 
 /**
+ * A file that a bot shows in its message. From version 9.
+ *
+ * Words of the message stand for it: the `length` code points of its text from `at` on, which say what it shows. A
+ * client that shows the file puts it in their place, and gives it these words as its name. One that does not, or
+ * does not know its `state`, shows the words. In a message being written, the words are always there before the file is
+ * told, and each file has its own.
+ *
+ * **What a bot shows is not trusted.** The service looked at the first bytes of a picture and at its size, and at
+ * nothing else.
+ */
+export interface MessageFile {
+  readonly fileId: FileId;
+  readonly at: number;
+  readonly length: number;
+  readonly state: FileState;
+  /**
+   * What it is. There when the state is `ready` and it is a picture. A client shows a file that is `ready` without
+   * this as one it does not know.
+   */
+  readonly picture?: Picture;
+  /** Why it cannot be had. There when the state is `missing`. */
+  readonly missing?: FileMissing;
+}
+export function decodeMessageFile(j: unknown, at = "$"): MessageFile {
+  const o = obj(j, at);
+  const $picture = own(o, "picture");
+  const $missing = own(o, "missing");
+  return {
+    fileId: (text(need(o, "fileId", at), `${at}.fileId`, 64) as FileId),
+    at: int(need(o, "at", at), `${at}.at`, 0, 4294967295),
+    length: int(need(o, "length", at), `${at}.length`, 0, 4294967295),
+    state: decodeFileState(need(o, "state", at), `${at}.state`),
+    ...($picture === undefined || $picture === null ? {} : { picture: decodePicture($picture, `${at}.picture`) }),
+    ...($missing === undefined || $missing === null ? {} : { missing: decodeFileMissing($missing, `${at}.missing`) }),
+  };
+}
+export function encodeMessageFile(v: MessageFile): Record<string, unknown> {
+  return {
+    fileId: v.fileId,
+    at: v.at,
+    length: v.length,
+    state: encodeFileState(v.state),
+    ...(v.picture === undefined ? {} : { picture: encodePicture(v.picture) }),
+    ...(v.missing === undefined ? {} : { missing: encodeFileMissing(v.missing) }),
+  };
+}
+
+/** One [file](crate::MessageFile) that stands in a message. It opens nothing by itself. */
+export type FileId = string & { readonly __brand: "FileId" };
+export const FileId = (value: string): FileId => value as FileId;
+
+/** Whether the file can be had. */
+export type FileState = "coming" | "ready" | "missing" | FileStateUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface FileStateUnknown {
+  readonly raw: string;
+}
+export function decodeFileState(j: unknown, at = "$"): FileState {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "coming":
+    case "ready":
+    case "missing":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeFileState(v: FileState): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/** A picture that can be drawn. */
+export interface Picture {
+  /** `image/jpeg`, `image/png`, `image/gif` or `image/webp`, as its bytes say. A client draws no other. */
+  readonly mediaType: string;
+  readonly sizeBytes: bigint;
+  /** In pixels, as the file has them, before the turning that it may ask for itself. */
+  readonly width: number;
+  readonly height: number;
+}
+export function decodePicture(j: unknown, at = "$"): Picture {
+  const o = obj(j, at);
+  return {
+    mediaType: text(need(o, "mediaType", at), `${at}.mediaType`, 255),
+    sizeBytes: u64(need(o, "sizeBytes", at), `${at}.sizeBytes`),
+    width: int(need(o, "width", at), `${at}.width`, 0, 4294967295),
+    height: int(need(o, "height", at), `${at}.height`, 0, 4294967295),
+  };
+}
+export function encodePicture(v: Picture): Record<string, unknown> {
+  return {
+    mediaType: v.mediaType,
+    sizeBytes: v.sizeBytes.toString(),
+    width: v.width,
+    height: v.height,
+  };
+}
+
+/** Why a file cannot be had. A client says of one it does not know only that. */
+export type FileMissing = "notFound" | "outside" | "notShown" | "tooLarge" | "noRoom" | "removed" | "unavailable" | FileMissingUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface FileMissingUnknown {
+  readonly raw: string;
+}
+export function decodeFileMissing(j: unknown, at = "$"): FileMissing {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "notFound":
+    case "outside":
+    case "notShown":
+    case "tooLarge":
+    case "noRoom":
+    case "removed":
+    case "unavailable":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeFileMissing(v: FileMissing): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/**
  * The one reply to a command, sent only to the connection that sent it. It has no `seq`: it is
  * not part of the space's history. See [`EventEnvelope`](crate::EventEnvelope) for how a reply
  * that reads the state or a page sits among the events.
@@ -6423,7 +6624,7 @@ export function encodeReplyEnvelope(v: ReplyEnvelope): Record<string, unknown> {
   };
 }
 
-export type Reply = Welcome | StateRead | MessagesRead | RequestRead | CommandAccepted | CommandRejected | EndedRequestsRead | DevicesRemoved | DeviceLinkMade | FoldersRead | BotMade | BotSettingsRead | FolderNoticesRead | RemovedBotsRead | RemovedBotNoticesRead | ChannelMade | SpaceMade | TasksRead | TaskRead | RoutinesRead | RoutineRunsRead | RoutineCreated | ReplyUnknown;
+export type Reply = Welcome | StateRead | MessagesRead | RequestRead | CommandAccepted | CommandRejected | EndedRequestsRead | DevicesRemoved | DeviceLinkMade | FoldersRead | BotMade | BotSettingsRead | FolderNoticesRead | RemovedBotsRead | RemovedBotNoticesRead | ChannelMade | SpaceMade | TasksRead | TaskRead | RoutinesRead | RoutineRunsRead | MessageFilesRead | RoutineCreated | ReplyUnknown;
 /**
  * A kind this build does not know, sent by a newer service. Keeps every field that arrived.
  * The command it answers is answered, and was not rejected.
@@ -6477,6 +6678,8 @@ export function decodeReply(j: unknown, at = "$"): Reply {
       return decodeRoutinesRead(o, at);
     case "routineRunsRead":
       return decodeRoutineRunsRead(o, at);
+    case "messageFilesRead":
+      return decodeMessageFilesRead(o, at);
     case "routineCreated":
       return decodeRoutineCreated(o, at);
     default:
@@ -6527,6 +6730,8 @@ export function encodeReply(v: Reply): Record<string, unknown> {
       return encodeRoutinesRead(v);
     case "routineRunsRead":
       return encodeRoutineRunsRead(v);
+    case "messageFilesRead":
+      return encodeMessageFilesRead(v);
     case "routineCreated":
       return encodeRoutineCreated(v);
     case "$unknown":
@@ -7382,6 +7587,39 @@ export function encodeRoutineRunsRead(v: RoutineRunsRead): Record<string, unknow
     runs: v.runs.map((x0) => encodeRoutineRun(x0)),
     hasOlder: v.hasOlder,
     ...(v.removedBots === undefined ? {} : { removedBots: v.removedBots.map((x0) => encodeBotFace(x0)) }),
+  };
+}
+/**
+ * The files of a message, in answer to `readMessageFiles`, as they are at `position`. They take the place of those
+ * the client held, as in [`MessageFilesChanged`](crate::MessageFilesChanged), and later events apply on top.
+ */
+export interface MessageFilesRead {
+  readonly type: "messageFilesRead";
+  /** As in [`MessagesRead`]: it does not set the last `seq` applied. */
+  readonly position: bigint;
+  readonly channelId: ChannelId;
+  readonly messageId: MessageId;
+  /** In the order of the text. */
+  readonly files: readonly MessageFile[];
+}
+export function decodeMessageFilesRead(j: unknown, at = "$"): MessageFilesRead {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "messageFilesRead") fail(`${at}.type`, "expected messageFilesRead");
+  return {
+    type: "messageFilesRead",
+    position: u64(need(o, "position", at), `${at}.position`),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
+    files: arr(need(o, "files", at), `${at}.files`, 8).map((x0, i0) => decodeMessageFile(x0, `${at}.files[${i0}]`)),
+  };
+}
+export function encodeMessageFilesRead(v: MessageFilesRead): Record<string, unknown> {
+  return {
+    type: "messageFilesRead",
+    position: v.position.toString(),
+    channelId: v.channelId,
+    messageId: v.messageId,
+    files: v.files.map((x0) => encodeMessageFile(x0)),
   };
 }
 /** The routine that `createRoutine` created. Its `routineChanged` came before. A resend gets this again. */
@@ -8458,4 +8696,29 @@ export function decodeEntryRefusal(j: unknown, at = "$"): EntryRefusal {
 }
 export function encodeEntryRefusal(v: EntryRefusal): string {
   return typeof v === "string" ? v : v.raw;
+}
+
+/** The body of `POST /file`. The credential travels as it does at the upgrade, never in the body. */
+export interface FileRequest {
+  /** The key it offers on every connection, so that the verdict is the one an upgrade gets. */
+  readonly key: ClientKey;
+  readonly fileId: FileId;
+}
+function decodeFileRequestValue(j: unknown, at: string): FileRequest {
+  const o = obj(j, at);
+  return {
+    key: (shaped(need(o, "key", at), `${at}.key`, 22, 128, /^[A-Za-z0-9_-]*$/) as ClientKey),
+    fileId: (text(need(o, "fileId", at), `${at}.fileId`, 64) as FileId),
+  };
+}
+/** Reads a FileRequest from a frame's text: the scan, then the types. */
+export function decodeFileRequest(text: string): FileRequest {
+  scan(text);
+  return decodeFileRequestValue(JSON.parse(text) as unknown, "$");
+}
+export function encodeFileRequest(v: FileRequest): Record<string, unknown> {
+  return {
+    key: v.key,
+    fileId: v.fileId,
+  };
 }

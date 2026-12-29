@@ -87,6 +87,12 @@ pub struct Limits {
     /// Bytes the store may hold. At it, no more text of a bot, no new request and no message of the
     /// owner's is taken, until 1/64 of it is free again.
     pub stored_bytes: u64,
+    /// Of those, the most that the bytes of files may take. One more file is not kept, and its message says so.
+    pub files_bytes: u64,
+    /// Files the engine is asked for at once.
+    pub files_at_once: usize,
+    /// Files on their way to devices at once. One more is refused with 503, and its device asks again.
+    pub downloads: usize,
     /// How long a link that authorises a device is good, by the steady clock or the wall clock, whichever
     /// says so first.
     pub link_life: Duration,
@@ -176,6 +182,9 @@ impl Default for Limits {
             message_parts: 64,
             requests_open: 8,
             stored_bytes: 4 << 30,
+            files_bytes: 1 << 30,
+            files_at_once: 2,
+            downloads: 4,
             link_life: Duration::from_secs(5 * 60),
             links_remembered: 8,
             links_remembered_for: HOUR,
@@ -235,6 +244,10 @@ pub struct Timing {
     pub close_hurried: Duration,
     /// How long an engine may take over one delivery before the service tries again.
     pub delivery: Duration,
+    /// How long an engine may take over one file before the service tries again.
+    pub file: Duration,
+    /// How long the service goes on with that, counted while it runs. The file is then `unavailable` for good.
+    pub file_comes_within: Duration,
     /// How long the computer may take over what a client waits for. It is then unreachable.
     pub computer: Duration,
     /// How long the service waits after an engine or the computer failed, twice as long each time, up to 64
@@ -287,6 +300,8 @@ impl Default for Timing {
             close_within: Duration::from_secs(60),
             close_hurried: Duration::from_secs(2),
             delivery: Duration::from_secs(30),
+            file: Duration::from_secs(30),
+            file_comes_within: Duration::from_secs(600),
             computer: Duration::from_secs(20),
             retry: Duration::from_millis(500),
             updater_heard: Duration::from_secs(1),

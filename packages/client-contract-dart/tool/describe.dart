@@ -50,6 +50,7 @@ String describeCommand(CommandEnvelope envelope) => switch (envelope.command) {
   ChangeRoutine(:final plan) => 'changeRoutine ${_schedule(plan.schedule)}',
   ReadRoutines() => 'readRoutines',
   ReadRoutineRuns() => 'readRoutineRuns',
+  ReadMessageFiles() => 'readMessageFiles',
   PauseRoutine() => 'pauseRoutine',
   ResumeRoutine() => 'resumeRoutine',
   RunRoutine() => 'runRoutine',
@@ -114,6 +115,10 @@ String describeEvent(EventEnvelope envelope) => switch (envelope.event) {
   RoutineChanged(:final routine) => 'routineChanged ${_routine(routine)}',
   RoutineRemoved() => 'routineRemoved',
   RoutineRunChanged(:final run) => 'routineRunChanged ${_run(run)}',
+  MessageFilesChanged(:final files) => [
+    'messageFilesChanged',
+    ...files.map(_file),
+  ].join(' '),
   DeviceLinkEnded(:final ending) => 'deviceLinkEnded ${_ending(ending)}',
   EventUnknown(:final raw) => _unknown(raw, 'type'),
 };
@@ -194,6 +199,10 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
     'routinesRead',
     ...routines.map(_routine),
     ...?removedBots?.map((b) => 'by ${_look(b.look)}'),
+  ].join(' '),
+  MessageFilesRead(:final files) => [
+    'messageFilesRead',
+    ...files.map(_file),
   ].join(' '),
   RoutineRunsRead(:final runs, :final removedBots) => [
     'routineRunsRead',
@@ -489,6 +498,28 @@ String _channel(Channel channel) => switch (channel.lastMessage) {
   null => 'channel -',
   final last => 'channel ${_author(last.author)}',
 };
+
+String _file(MessageFile file) => [
+  'file',
+  switch (file.state) {
+    FileStateKnown.coming => 'coming',
+    FileStateKnown.ready => 'ready',
+    FileStateKnown.missing => 'missing',
+    FileStateUnknown(:final raw) => '?$raw',
+  },
+  if (file.picture != null) 'picture',
+  if (file.missing case final missing?)
+    switch (missing) {
+      FileMissingKnown.notFound => 'notFound',
+      FileMissingKnown.outside => 'outside',
+      FileMissingKnown.notShown => 'notShown',
+      FileMissingKnown.tooLarge => 'tooLarge',
+      FileMissingKnown.noRoom => 'noRoom',
+      FileMissingKnown.removed => 'removed',
+      FileMissingKnown.unavailable => 'unavailable',
+      FileMissingUnknown(:final raw) => '?$raw',
+    },
+].join(' ');
 
 String _message(Message message) => _withFailure(
   'message ${_author(message.author)} ${switch (message.state) {

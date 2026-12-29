@@ -287,7 +287,7 @@ fn a_secret_stands_only_where_the_contract_says() {
     assert_eq!(holders(&schema, "DeviceToken"), ["PairAnswer.token"]);
     assert_eq!(
         holders(&schema, "ClientKey"),
-        ["PairRequest.key", "SessionRequest.key"]
+        ["PairRequest.key", "SessionRequest.key", "FileRequest.key"]
     );
     assert_eq!(
         holders(&schema, "ApprovalToken"),
@@ -300,7 +300,7 @@ fn a_secret_stands_only_where_the_contract_says() {
     );
     // And what holds one of a device's is itself only a reply, or a body.
     assert_eq!(holders(&schema, "DeviceLinkMade"), ["Reply"]);
-    for body in ["PairRequest", "SessionRequest", "PairAnswer"] {
+    for body in ["PairRequest", "SessionRequest", "PairAnswer", "FileRequest"] {
         assert_eq!(holders(&schema, body), [""; 0], "{body}");
     }
 }

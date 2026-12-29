@@ -17,13 +17,13 @@ use client_contract::{
     Ability, Acts, Approval, Author, AwayKind, AwayNotice, Bot, BotActivity, BotColor, BotRequest,
     BotTrouble, Channel, Cheek, Command, CommandEnvelope, CommandRejection, ComputerState,
     Decision, Device, DeviceLinkEnding, DeviceWay, EntryRefusal, EntryRefused, Event,
-    EventEnvelope, Eyes, FailureReason, FolderChoice, FolderEntry, FolderProblem, FolderState,
-    Look, Message, MessageState, Mouth, NeedsComputer, PauseReason, Publishes, Refusal, RemovedBot,
-    RemovedBotNotice, Reply, ReplyEnvelope, RequestAnswer, RequestDetail, RequestKind,
-    RequestReply, RequestSummary, Resolution, Routine, RoutinePlan, RoutineRun, RoutineSchedule,
-    RoutineState, RoutineWriting, RunCause, RunObstacle, RunProgress, Shape, Strength,
-    SuspendReason, Task, TaskFailure, TaskOrigin, TaskOutcome, TaskState, Temperament, Update,
-    UpdatePhase, UpdateProblem, UpdateResult, Weekday,
+    EventEnvelope, Eyes, FailureReason, FileMissing, FileState, FolderChoice, FolderEntry,
+    FolderProblem, FolderState, Look, Message, MessageFile, MessageState, Mouth, NeedsComputer,
+    PauseReason, Publishes, Refusal, RemovedBot, RemovedBotNotice, Reply, ReplyEnvelope,
+    RequestAnswer, RequestDetail, RequestKind, RequestReply, RequestSummary, Resolution, Routine,
+    RoutinePlan, RoutineRun, RoutineSchedule, RoutineState, RoutineWriting, RunCause, RunObstacle,
+    RunProgress, Shape, Strength, SuspendReason, Task, TaskFailure, TaskOrigin, TaskOutcome,
+    TaskState, Temperament, Update, UpdatePhase, UpdateProblem, UpdateResult, Weekday,
 };
 use serde_json::{Map, Value};
 
@@ -96,6 +96,7 @@ pub fn command(envelope: &CommandEnvelope) -> String {
         Command::ChangeRoutine(change) => format!("changeRoutine {}", schedule(&change.plan)),
         Command::ReadRoutines(_) => "readRoutines".into(),
         Command::ReadRoutineRuns(_) => "readRoutineRuns".into(),
+        Command::ReadMessageFiles(_) => "readMessageFiles".into(),
         Command::PauseRoutine(_) => "pauseRoutine".into(),
         Command::ResumeRoutine(_) => "resumeRoutine".into(),
         Command::RunRoutine(_) => "runRoutine".into(),
@@ -150,6 +151,9 @@ pub fn event(envelope: &EventEnvelope) -> String {
         Event::RoutineChanged(changed) => format!("routineChanged {}", routine(&changed.routine)),
         Event::RoutineRemoved(_) => "routineRemoved".into(),
         Event::RoutineRunChanged(changed) => format!("routineRunChanged {}", run(&changed.run)),
+        Event::MessageFilesChanged(changed) => {
+            with_files("messageFilesChanged".into(), changed.files.iter())
+        }
         Event::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -245,6 +249,7 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
             words.extend(removed.map(|bot| format!("by {}", look(&bot.look))));
             words.join(" ")
         }
+        Reply::MessageFilesRead(read) => with_files("messageFilesRead".into(), read.files.iter()),
         Reply::RoutineRunsRead(read) => {
             let mut words = vec!["routineRunsRead".to_string()];
             words.extend(read.runs.iter().map(run));
@@ -724,6 +729,37 @@ fn message(message: &Message) -> String {
         words = format!("{words} {}", late(why));
     }
     with_failure(&words, message.failure.as_ref())
+}
+
+/// The words, and each file after them: its state, whether it is a picture, and why it cannot be had.
+fn with_files<'a>(mut words: String, files: impl Iterator<Item = &'a MessageFile>) -> String {
+    for file in files {
+        let state = match &file.state {
+            FileState::Coming => "coming".into(),
+            FileState::Ready => "ready".into(),
+            FileState::Missing => "missing".into(),
+            FileState::Unknown(value) => format!("?{}", value.as_str()),
+        };
+        words.push_str(&format!(" file {state}"));
+        if file.picture.is_some() {
+            words.push_str(" picture");
+        }
+        let Some(missing) = &file.missing else {
+            continue;
+        };
+        let missing = match missing {
+            FileMissing::NotFound => "notFound".into(),
+            FileMissing::Outside => "outside".into(),
+            FileMissing::NotShown => "notShown".into(),
+            FileMissing::TooLarge => "tooLarge".into(),
+            FileMissing::NoRoom => "noRoom".into(),
+            FileMissing::Removed => "removed".into(),
+            FileMissing::Unavailable => "unavailable".into(),
+            FileMissing::Unknown(value) => format!("?{}", value.as_str()),
+        };
+        words.push_str(&format!(" {missing}"));
+    }
+    words
 }
 
 /// The words, and the reason after them when there is one: version 2 had none.

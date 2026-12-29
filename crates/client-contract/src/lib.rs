@@ -63,6 +63,7 @@ mod connection;
 mod device;
 mod entry;
 mod event;
+mod file;
 mod folder;
 mod frame;
 mod label;
@@ -83,6 +84,7 @@ pub use connection::*;
 pub use device::*;
 pub use entry::*;
 pub use event::*;
+pub use file::*;
 pub use folder::*;
 pub use frame::FrameError;
 pub use label::{is_label, is_one_line, is_plain};
@@ -97,7 +99,7 @@ pub use update::*;
 
 /// The version of this contract. It grows by one whenever the recorded fixtures change, and
 /// every older version's fixtures must still decode. See the crate's `README.md`.
-pub const CONTRACT_VERSION: u32 = 8;
+pub const CONTRACT_VERSION: u32 = 9;
 
 /// The JSON Schema of the contract, as committed in `schema.json`. TypeScript and Dart are
 /// generated from it.
@@ -110,6 +112,7 @@ pub fn schema() -> serde_json::Value {
     generator.subschema_for::<SessionRequest>();
     generator.subschema_for::<PairAnswer>();
     generator.subschema_for::<EntryRefused>();
+    generator.subschema_for::<FileRequest>();
     let mut defs = generator.take_definitions(true);
     for (name, def) in defs.iter_mut() {
         open_member(name, def);
@@ -121,7 +124,7 @@ pub fn schema() -> serde_json::Value {
         "x-contract-version": CONTRACT_VERSION,
         "x-roots": [
             "CommandEnvelope", "ServiceFrame", "EventEnvelope", "ReplyEnvelope",
-            "PairRequest", "SessionRequest", "PairAnswer", "EntryRefused",
+            "PairRequest", "SessionRequest", "PairAnswer", "EntryRefused", "FileRequest",
         ],
         "x-frame": {
             "maxBytes": bounds::FRAME_BYTES_MAX,

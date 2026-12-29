@@ -1,0 +1,18 @@
+{
+  "seq": "2",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messageAdded",
+    "messageId": "m_2",
+    "channelId": "ch_1",
+    "author": {
+      "kind": "bot",
+      "botId": "bot_1"
+    },
+    "text": "done",
+    "attachments": [],
+    "replyTo": "m_1",
+    "editedAt": "2026-12-19T10:05:00Z",
+    "reactions": {}
+  }
+}

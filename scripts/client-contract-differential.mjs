@@ -213,7 +213,8 @@ const MAY_BE_ABSENT = [
   /^(readRoutines\.(botId|before)|readRoutineRuns\.before)$/,
   /^(routineChanged\.routine|routinesRead\.routines\[\])\.(nextAt|lastRun|openRun)$/,
   /^(routineRunChanged\.run|routineRunsRead\.runs\[\]|(routineChanged\.routine|routinesRead\.routines\[\])\.(lastRun|openRun))\.progress\.(lateWhy|outcome|outcome\.saidWhy|endedAt|workedSeconds|steps|result)$/,
-  /^messageCreated\.message\.(routine|routine\.lateWhy)$/,
+  /^messageCreated\.message\.(fileCount|routine|routine\.lateWhy)$/,
+  /^(messageFilesChanged|messageFilesRead)\.files\[\]\.(picture|missing)$/,
   /^(taskChanged\.task|taskRead\.task|tasksRead\.tasks\[\])\.(resumedAt|outcome|outcome\.saidWhy|steps\[\]\.doneAt)$/,
 ];
 const golden = path.join(import.meta.dirname, "../crates/client-contract/golden");

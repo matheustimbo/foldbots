@@ -5,6 +5,7 @@ use crate::channels;
 use crate::core::News;
 use crate::devices::{self, NoLink, Removal};
 use crate::engine::{self, Body, Key, Turn};
+use crate::files;
 use crate::limits::{Limits, Timing};
 use crate::making;
 use crate::notices;
@@ -30,6 +31,8 @@ pub const UPDATES_VERSION: u32 = 6;
 pub const TASKS_VERSION: u32 = 7;
 /// The one a service speaks that keeps routines too.
 pub const ROUTINES_VERSION: u32 = 8;
+/// The version in which bots show files. A service that keeps routines speaks it.
+pub const FILES_VERSION: u32 = 9;
 /// The least characters of a command id. The contract leaves this check to the service.
 const COMMAND_ID_MIN: usize = 22;
 
@@ -147,6 +150,7 @@ pub(crate) fn answer(
             | Command::ReadTask(_)
             | Command::ReadRoutines(_)
             | Command::ReadRoutineRuns(_)
+            | Command::ReadMessageFiles(_)
     );
     let of_the_update = matches!(
         command,
@@ -391,7 +395,7 @@ fn apply(
         } else {
             Reply::Welcome(Welcome {
                 contract_version: match tx.facts.updater {
-                    _ if tx.facts.routines => ROUTINES_VERSION,
+                    _ if tx.facts.routines => FILES_VERSION,
                     _ if tx.facts.tasks => TASKS_VERSION,
                     None => SERVED_VERSION,
                     Some(_) => UPDATES_VERSION,
@@ -410,6 +414,7 @@ fn apply(
             }))
         }
         Command::ReadMessages(read) => read_messages(tx, limits, read),
+        Command::ReadMessageFiles(read) => files::read(tx, read),
         Command::ReadRequest(read) => read_request(tx, client, read),
         Command::ReadEndedRequests(read) => read_ended_requests(tx, limits, read),
         Command::PostMessage(post) => post_message(tx, limits, id, post),
@@ -625,6 +630,7 @@ fn post_message(
         state: MessageState::Complete,
         failure: None,
         routine: None,
+        file_count: None,
     };
     put(tx, message, &bots)?;
     tx.tell_full(limits.stored_bytes)?;

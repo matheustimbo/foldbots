@@ -1,0 +1,16 @@
+{
+  "commandId": "cmd_create_routine_unknown_schedule-0f3a9c2e7b5d",
+  "command": {
+    "type": "createRoutine",
+    "plan": {
+      "name": "Resumo da manhã",
+      "text": "Resuma o que mudou no projeto desde ontem e diga o que está parado.",
+      "botId": "bot_pipa",
+      "channelId": "ch_pipa",
+      "schedule": {
+        "kind": "x-unknown-schedule",
+        "every": 3
+      }
+    }
+  }
+}

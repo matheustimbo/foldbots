@@ -445,6 +445,7 @@ Map<String, Object?> replay(List<Object?> steps) {
               TaskRead() ||
               RoutinesRead() ||
               RoutineRunsRead() ||
+              MessageFilesRead() ||
               RoutineCreated():
             break; // nothing the state holds
           case EndedRequestsRead(

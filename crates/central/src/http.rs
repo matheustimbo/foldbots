@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::watch;
+use tokio::sync::{OwnedSemaphorePermit, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
 
 /// Where clients open the WebSocket.
@@ -33,6 +33,8 @@ pub(crate) enum Route<'a> {
     Pair,
     /// A device asks whether it is authorised, and renews its credential.
     Session,
+    /// A device gets a file that stands in a message.
+    Shown,
     /// A route of the service, asked with another method than these.
     NotAllowed(&'static str),
     Unknown,
@@ -44,7 +46,8 @@ pub(crate) fn route<'a>(request: &Parts, web: Option<&'a Web>) -> Route<'a> {
     match path {
         "/pair" if posts => return Route::Pair,
         "/session" if posts => return Route::Session,
-        "/session" => return Route::NotAllowed("POST"),
+        "/file" if posts => return Route::Shown,
+        "/session" | "/file" => return Route::NotAllowed("POST"),
         _ => {}
     }
     let file = web.and_then(|web| match path {
@@ -223,6 +226,24 @@ pub(crate) fn json(status: StatusCode, body: &impl Serialize) -> Response<Answer
     response
 }
 
+/// The bytes of a file that a bot showed. **No browser may take them for a page, nor for anything else it would run**:
+/// the type says nothing, no one may guess one, and one that opens the answer by itself saves it.
+pub(crate) fn shown(bytes: Vec<u8>, place: OwnedSemaphorePermit) -> Response<Answer> {
+    let mut response = Response::new(Answer {
+        _place: Some(place),
+        ..Answer::held(bytes.into())
+    });
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::CONTENT_TYPE, "application/octet-stream"),
+        (header::CONTENT_DISPOSITION, "attachment"),
+        (header::CACHE_CONTROL, "no-store"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
 /// An answer with nothing in it.
 pub(crate) fn done() -> Response<Answer> {
     let mut response = Response::new(Answer::empty());
@@ -296,6 +317,8 @@ pub(crate) struct Answer {
     ready: Bytes,
     /// What is still on the disk.
     rest: Option<Rest>,
+    /// Its place among those on their way, until the last of it is handed over.
+    _place: Option<OwnedSemaphorePermit>,
 }
 
 struct Rest {
@@ -320,7 +343,11 @@ impl Answer {
     }
 
     fn held(ready: Bytes) -> Self {
-        Self { ready, rest: None }
+        Self {
+            ready,
+            rest: None,
+            _place: None,
+        }
     }
 
     /// A file, once it is open and its first bytes are there.
@@ -338,6 +365,7 @@ impl Answer {
         Ok(Self {
             ready: ready.map_err(failed)?,
             rest: Rest::of(opened),
+            _place: None,
         })
     }
 }

@@ -1,9 +1,12 @@
 //! Hands the owner's messages and answers to the engine, and the engine's reports to the core.
 
 use crate::core::{Job, Lane, Shared};
-use crate::engine::{Body, Denial, Engine, GoOn, Key, Refused, Report, Turn, Written};
+use crate::engine::{
+    Body, Denial, Engine, GoOn, Key, RawText, Refused, Report, SHOWN_WORDS_MAX, SOURCE_MAX, Turn,
+    Written,
+};
 use client_contract::bounds::ID_MAX;
-use client_contract::{BotId, ChannelId};
+use client_contract::{BotId, ChannelId, is_blank};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
@@ -151,6 +154,10 @@ impl Reports {
             Report::Steps { title, steps, .. } if !crate::tasks::within_size(&title, &steps) => {
                 Err(Refused::Invalid)
             }
+            Report::Shows { channel, .. } if channel.0.len() > ID_MAX => Err(Refused::Unknown),
+            Report::Shows { words, source, .. } if !shows_within_size(&words, &source) => {
+                Err(Refused::Invalid)
+            }
             Report::Wrote {
                 channel,
                 message,
@@ -166,6 +173,12 @@ impl Reports {
             report => Ok(report),
         }
     }
+}
+
+/// Whether these words can stand for a file, and this for the way to it.
+fn shows_within_size(words: &RawText, source: &str) -> bool {
+    let fits = |words: &str| words.chars().count() <= SHOWN_WORDS_MAX && !is_blank(words);
+    source.len() <= SOURCE_MAX && words.text().is_some_and(fits)
 }
 
 /// What the engine gave back, and what waits behind it.
@@ -295,6 +308,7 @@ pub(crate) mod tests {
             welcomed: AtomicUsize::new(0),
             address: None,
             roll: Arc::default(),
+            files: tokio::sync::Notify::new(),
             updating: AtomicBool::new(false),
             served: RwLock::new(BTreeMap::from([(
                 bot(),

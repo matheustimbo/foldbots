@@ -13,6 +13,7 @@ use crate::devices::Asks;
 use crate::engine::Engine;
 use crate::entry::{self, Refused};
 use crate::errands;
+use crate::files;
 use crate::http::{self, Answer, Heard, Route, Stage};
 use crate::limits::{Bucket, Limits, Timing};
 use crate::origin::Address;
@@ -27,7 +28,7 @@ use crate::web::Web;
 use client_contract::bounds::FRAME_BYTES_MAX;
 use client_contract::{
     Ability, BotId, CLIENT_KEY_PREFIX, ClientId, CloseReason, Command, CommandEnvelope,
-    EntryRefusal, PairAnswer, PairRequest, SUBPROTOCOL, SessionRequest, is_blank,
+    EntryRefusal, FileRequest, PairAnswer, PairRequest, SUBPROTOCOL, SessionRequest, is_blank,
 };
 use futures_util::future::FusedFuture;
 use futures_util::stream::{SplitSink, SplitStream};
@@ -249,6 +250,7 @@ pub(crate) async fn serve_on<E: Engine>(
     for (bot, _) in reports.bots() {
         carrying.spawn(carry(shared.clone(), engine.clone(), bot));
     }
+    around.spawn(files::fetch(shared.clone(), engine.clone()));
     let (stop, stopped) = watch::channel(false);
     let (carried, mut stops) = (shared.clone(), stopped.clone());
     let (carries, carrying_ended) = oneshot::channel();
@@ -307,6 +309,7 @@ pub(crate) async fn serve_on<E: Engine>(
         connections: Arc::new(Semaphore::new(shared.limits.connections)),
         refusals: Arc::new(Semaphore::new(shared.limits.refusals)),
         entries: Semaphore::new(shared.limits.entries),
+        downloads: Arc::new(Semaphore::new(shared.limits.downloads)),
         by_client: Mutex::new(HashMap::new()),
         next_id: AtomicU64::new(0),
         shared: shared.clone(),
@@ -408,6 +411,8 @@ struct Door {
     refusals: Arc<Semaphore>,
     /// Requests of devices to be let in, or to have their credential renewed, that wait for the core.
     entries: Semaphore,
+    /// Files on their way to devices.
+    downloads: Arc<Semaphore>,
     /// Open connections of each device.
     by_client: Mutex<HashMap<ClientId, usize>>,
     next_id: AtomicU64,
@@ -466,6 +471,7 @@ impl Door {
                 }
                 Route::Pair => self.pair(&head.headers, called, body, stage).await,
                 Route::Session => self.session(&head.headers, called, body, stage).await,
+                Route::Shown => self.shown(&head.headers, called, body, stage).await,
                 Route::NotAllowed(allowed) => Ok(http::not_allowed(allowed)),
                 Route::Unknown => Err((StatusCode::NOT_FOUND, "there is nothing here")),
             },
@@ -563,6 +569,47 @@ impl Door {
             // not to go back over the new one.
             Err(EntryRefusal::NotPaired) => Ok(entry::busy()),
             Err(why) => Ok(entry::refuse(why)),
+        }
+    }
+
+    /// Gives an authorised device a file that stands in a message. The credential is judged as for `/session`, and
+    /// not renewed. Its id is in the body, so that no address leads to it.
+    async fn shown(
+        &self,
+        headers: &HeaderMap,
+        called: Called<'_>,
+        body: Incoming,
+        stage: &watch::Sender<Stage>,
+    ) -> Result<Response<Answer>, Refused> {
+        self.page(headers, called)?;
+        let text = entry::read(body, self.shared.limits.entry_body).await?;
+        stage.send_replace(Stage::Arrived);
+        let Ok(FileRequest { key, file_id }) = FileRequest::from_text(&text) else {
+            return Ok(entry::refuse(EntryRefusal::Invalid));
+        };
+        let key = digest(key.0.as_bytes());
+        let carried = entry::carried(headers, called);
+        if let Err(why) = self.shared.roll.best(&carried, &key, called) {
+            let was = |why: &EntryRefusal| *why == EntryRefusal::NotPaired;
+            let now = self.clock.steady();
+            let replaced = || (self.shared.roll).was_replaced(&carried, &key, called, now);
+            return Ok(if was(&why) && replaced() {
+                entry::busy()
+            } else {
+                entry::refuse(why)
+            });
+        }
+        let Ok(place) = self.downloads.clone().try_acquire_owned() else {
+            return Ok(entry::busy());
+        };
+        match self.ask(|answer| Job::FileBytes(file_id, answer)).await {
+            None => Ok(entry::busy()),
+            Some(None) => Err((StatusCode::NOT_FOUND, "there is no such file")),
+            // Judged again: the device may have been removed before its turn.
+            Some(Some(bytes)) => match self.shared.roll.best(&carried, &key, called) {
+                Ok(_) => Ok(http::shown(bytes, place)),
+                Err(why) => Ok(entry::refuse(why)),
+            },
         }
     }
 

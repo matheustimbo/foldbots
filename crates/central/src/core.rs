@@ -16,6 +16,7 @@ use crate::courier::Held;
 use crate::devices::{self, Asks, NewLink, NoLink, Paired, Removal};
 use crate::engine::{AppBot, Body, Delivery, Key, Refused, Report, Turn, Written};
 use crate::errands::Errand;
+use crate::files::{self, Coming};
 use crate::limits::{Bucket, Limits, Timing};
 use crate::making::{self, Came};
 use crate::origin::Address;
@@ -34,8 +35,8 @@ use crate::updates::{self, Watch};
 use client_contract::{
     Ability, BotActivity, BotId, ChannelId, ClientId, CloseReason, Command, CommandEnvelope,
     CommandId, CommandRejection, ComputerChanged, ComputerState, Device, DeviceLinkId,
-    EntryRefusal, Event, FolderProblem, FolderState, FoldersRead, List, Reply, ReplyEnvelope,
-    ServiceFrame, Text, UpdateRunId, bounds::DEVICES_MAX,
+    EntryRefusal, Event, FileId, FileMissing, FolderProblem, FolderState, FoldersRead, List,
+    Picture, Reply, ReplyEnvelope, ServiceFrame, Text, UpdateRunId, bounds::DEVICES_MAX,
 };
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -137,6 +138,16 @@ pub(crate) enum Job {
     ),
     /// The bot's next delivery that does not wait behind what is held. No answer when the store cannot be read.
     NextDelivery(BotId, Held, oneshot::Sender<Option<Delivery>>),
+    /// The next file the engine is to get, but for these. No answer when the store cannot be read.
+    NextFile(Vec<i64>, oneshot::Sender<Option<Coming>>),
+    /// What came of one, by its number. The answer says that it is written.
+    FileCame(
+        i64,
+        Box<Result<(Picture, Vec<u8>), FileMissing>>,
+        oneshot::Sender<()>,
+    ),
+    /// A device wants the bytes of a file. No answer when the store cannot be read.
+    FileBytes(FileId, oneshot::Sender<Option<Vec<u8>>>),
     /// The engine has this delivery for good.
     Delivered(u64, oneshot::Sender<bool>),
     Tick,
@@ -196,6 +207,8 @@ pub(crate) struct Shared {
     pub roll: Arc<Roll>,
     /// The bots the engine hears of. One the owner makes joins them, and one the owner removes leaves.
     pub served: RwLock<BTreeMap<BotId, Arc<Served>>>,
+    /// Told when a bot showed a file.
+    pub files: Notify,
     /// Something is under way at the updater, which is to be heard again soon.
     pub updating: AtomicBool,
 }
@@ -397,6 +410,7 @@ impl Core {
             address,
             roll: facts.roll.clone(),
             served: RwLock::new(served),
+            files: Notify::new(),
             updating: AtomicBool::new(false),
         });
         let mut core = Self {
@@ -502,6 +516,22 @@ impl Core {
             }
             Job::NextDelivery(bot, held, answer) => match next_delivery(&self.store, &bot, &held) {
                 Ok(next) => drop(answer.send(next)),
+                Err(e) => log(&e),
+            },
+            Job::NextFile(but, answer) => match files::next(&self.store.sql, &but) {
+                Ok(next) => drop(answer.send(next)),
+                Err(e) => log(&e),
+            },
+            Job::FileCame(ord, came, answer) => {
+                let written = self.run_tx(|tx, limits| {
+                    files::came(tx, limits, ord, *came)?;
+                    tx.tell_full(limits.stored_bytes)?;
+                    Ok(((), true))
+                });
+                self.answer(written, answer);
+            }
+            Job::FileBytes(file, answer) => match files::bytes(&self.store.sql, &file) {
+                Ok(bytes) => drop(answer.send(bytes)),
                 Err(e) => log(&e),
             },
             Job::Delivered(id, answer) => {
@@ -837,6 +867,7 @@ impl Core {
             None => Ok(false),
         };
         let channel = channels::is_due(&self.store.sql);
+        let file = files::is_due(&self.store.sql, age, &self.shared.timing);
         let near = self.facts.near || self.facts.abilities.is_empty();
         let task = match self.facts.tasks {
             true => tasks::is_due(&self.store.sql, age, near),
@@ -853,6 +884,7 @@ impl Core {
             && matches!(device, Ok(false))
             && matches!(notice, Ok(false))
             && matches!(channel, Ok(false))
+            && matches!(file, Ok(false))
             && matches!(task, Ok(false))
             && matches!(routine, Ok(false))
             && matches!(due, Ok(false))
@@ -862,10 +894,12 @@ impl Core {
         }
         let connected: Vec<Authorised> =
             self.conns.values().map(|c| c.seat.device.clone()).collect();
+        let shared = self.shared.clone();
         let done = self.run_tx(|tx, limits| {
             reports::fail_silent(tx, Some(silent))?;
             commands::forget(tx, old)?;
             devices::tick(tx, &connected, limits)?;
+            files::sweep(tx, limits, &shared.timing)?;
             channels::sweep(tx)?;
             if tx.facts.tasks {
                 tasks::go_on(tx)?;
@@ -1091,6 +1125,9 @@ impl Core {
             for conn in self.conns.values() {
                 conn.out.push(frame.clone());
             }
+        }
+        if done.fetch {
+            self.shared.files.notify_one();
         }
         for bot in done.wake {
             if let Some(served) = self.shared.served(&bot) {

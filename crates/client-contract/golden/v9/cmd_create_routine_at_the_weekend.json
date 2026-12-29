@@ -1,0 +1,22 @@
+{
+  "commandId": "cmd_create_routine_at_the_weekend-0f3a9c2e7b5d",
+  "command": {
+    "type": "createRoutine",
+    "plan": {
+      "name": "Resumo da manhã",
+      "text": "Resuma o que mudou no projeto desde ontem e diga o que está parado.",
+      "botId": "bot_pipa",
+      "channelId": "ch_pipa",
+      "schedule": {
+        "kind": "weekly",
+        "days": [
+          "saturday",
+          "sunday"
+        ],
+        "hour": 18,
+        "minute": 30,
+        "zone": "Europe/Lisbon"
+      }
+    }
+  }
+}

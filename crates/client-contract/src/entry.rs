@@ -13,6 +13,7 @@
 
 use crate::bounded::Text;
 use crate::bounds::DEVICE_NAME_MAX;
+use crate::file::FileRequest;
 use crate::frame::{FrameError, body_from_text};
 use crate::open::open_enum;
 use crate::scalar::{ClientId, ClientKey, DeviceLinkCode, DeviceToken};
@@ -103,7 +104,7 @@ open_enum!(
 );
 
 macro_rules! bodies {
-    ($($name:ident),*) => {$(
+    ($($name:ident),* $(,)?) => {$(
         impl $name {
             /// Reads the body from its text: the scan in `frame.rs`, then the types. The error
             /// never holds a value of the body, which may be a credential in the wrong place.
@@ -114,4 +115,10 @@ macro_rules! bodies {
     )*};
 }
 
-bodies!(PairRequest, SessionRequest, PairAnswer, EntryRefused);
+bodies!(
+    PairRequest,
+    SessionRequest,
+    PairAnswer,
+    EntryRefused,
+    FileRequest
+);

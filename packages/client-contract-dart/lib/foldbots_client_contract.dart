@@ -4,7 +4,7 @@
 import 'dart:convert';
 
 /// The version of the contract this code was generated from.
-const contractVersion = 8;
+const contractVersion = 9;
 
 /// The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it.
 const frameMaxBytes = 2097152;
@@ -488,6 +488,7 @@ sealed class Command {
       'cancelTask' => CancelTask.fromJson(o, at),
       'readRoutines' => ReadRoutines.fromJson(o, at),
       'readRoutineRuns' => ReadRoutineRuns.fromJson(o, at),
+      'readMessageFiles' => ReadMessageFiles.fromJson(o, at),
       'createRoutine' => CreateRoutine.fromJson(o, at),
       'changeRoutine' => ChangeRoutine.fromJson(o, at),
       'pauseRoutine' => PauseRoutine.fromJson(o, at),
@@ -1857,6 +1858,37 @@ final class ReadRoutineRuns extends Command {
   };
 }
 
+/// Read the files that stand in one message. The service answers with `messageFilesRead`, or `notFound` for a message
+/// it does not hold in this channel. From version 9.
+///
+/// A client sends it for a message whose `fileCount` says that it has some, so a service that does not know this
+/// command is never asked. It takes no ability.
+final class ReadMessageFiles extends Command {
+  const ReadMessageFiles({required this.channelId, required this.messageId});
+  final ChannelId channelId;
+  final MessageId messageId;
+  factory ReadMessageFiles.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'readMessageFiles') {
+      _fail('$at.type', 'expected readMessageFiles');
+    }
+    return ReadMessageFiles(
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      messageId: MessageId(
+        _text(_need(o, 'messageId', at), '$at.messageId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'readMessageFiles',
+    'channelId': channelId.value,
+    'messageId': messageId.value,
+  };
+}
+
 /// Create a routine, `active` from the start. The service sends `routineChanged`, and answers with
 /// [`RoutineCreated`](crate::RoutineCreated), whole again to a resend.
 ///
@@ -3222,6 +3254,7 @@ sealed class Event {
       'routineChanged' => RoutineChanged.fromJson(o, at),
       'routineRemoved' => RoutineRemoved.fromJson(o, at),
       'routineRunChanged' => RoutineRunChanged.fromJson(o, at),
+      'messageFilesChanged' => MessageFilesChanged.fromJson(o, at),
       _ => EventUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -4093,6 +4126,52 @@ final class RoutineRunChanged extends Event {
   };
 }
 
+/// The files of a message changed: a bot put one more in it, or one came, or cannot be had. `files` is all of them, in
+/// place of those the client held. It can come long after the message ended. A client that does not hold the message
+/// ignores it. From version 9.
+///
+/// The words of each are in the text already, so a client whose text ends before those of one lost a piece, and
+/// reads the channel's newest page again.
+final class MessageFilesChanged extends Event {
+  const MessageFilesChanged({
+    required this.messageId,
+    required this.channelId,
+    required this.files,
+  });
+  final MessageId messageId;
+  final ChannelId channelId;
+  final List<MessageFile> files;
+  factory MessageFilesChanged.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'messageFilesChanged') {
+      _fail('$at.type', 'expected messageFilesChanged');
+    }
+    return MessageFilesChanged(
+      messageId: MessageId(
+        _text(_need(o, 'messageId', at), '$at.messageId', 64),
+      ),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      files: [
+        for (final (i0, x0) in _list(
+          _need(o, 'files', at),
+          '$at.files',
+          8,
+        ).indexed)
+          MessageFile.fromJson(x0, '$at.files[$i0]'),
+      ],
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'messageFilesChanged',
+    'messageId': messageId.value,
+    'channelId': channelId.value,
+    'files': [for (final x0 in files) x0.toJson()],
+  };
+}
+
 /// Who wrote a message.
 sealed class Author {
   const Author();
@@ -4341,6 +4420,7 @@ final class Message {
     required this.state,
     this.failure,
     this.routine,
+    this.fileCount,
   });
   final MessageId messageId;
   final ChannelId channelId;
@@ -4368,6 +4448,10 @@ final class Message {
   /// What to show of the routine that wrote it. There when the author is a
   /// [`Routine`](crate::Author::Routine), and absent otherwise.
   final RoutineMark? routine;
+
+  /// How many files stand in it, at most [`MESSAGE_FILES_MAX`](crate::bounds::MESSAGE_FILES_MAX). `readMessageFiles`
+  /// says which. Absent when there are none, and from a service older than version 9.
+  final int? fileCount;
   factory Message.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return Message(
@@ -4407,6 +4491,10 @@ final class Message {
         null => null,
         final v => RoutineMark.fromJson(v, '$at.routine'),
       },
+      fileCount: switch (o['fileCount']) {
+        null => null,
+        final v => _int(v, '$at.fileCount', 0, 4294967295),
+      },
     );
   }
   Map<String, Object?> toJson() => {
@@ -4421,6 +4509,7 @@ final class Message {
     'state': state.toJson(),
     if (failure case final v?) 'failure': v.toJson(),
     if (routine case final v?) 'routine': v.toJson(),
+    if (fileCount case final v?) 'fileCount': v,
   };
 }
 
@@ -7117,6 +7206,184 @@ final class RoutineWritingUnknown implements RoutineWriting {
   String toJson() => raw;
 }
 
+/// A file that a bot shows in its message. From version 9.
+///
+/// Words of the message stand for it: the `length` code points of its text from `at` on, which say what it shows. A
+/// client that shows the file puts it in their place, and gives it these words as its name. One that does not, or
+/// does not know its `state`, shows the words. In a message being written, the words are always there before the file is
+/// told, and each file has its own.
+///
+/// **What a bot shows is not trusted.** The service looked at the first bytes of a picture and at its size, and at
+/// nothing else.
+final class MessageFile {
+  const MessageFile({
+    required this.fileId,
+    required this.at,
+    required this.length,
+    required this.state,
+    this.picture,
+    this.missing,
+  });
+  final FileId fileId;
+  final int at;
+  final int length;
+  final FileState state;
+
+  /// What it is. There when the state is `ready` and it is a picture. A client shows a file that is `ready` without
+  /// this as one it does not know.
+  final Picture? picture;
+
+  /// Why it cannot be had. There when the state is `missing`.
+  final FileMissing? missing;
+  factory MessageFile.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return MessageFile(
+      fileId: FileId(_text(_need(o, 'fileId', at), '$at.fileId', 64)),
+      at: _int(_need(o, 'at', at), '$at.at', 0, 4294967295),
+      length: _int(_need(o, 'length', at), '$at.length', 0, 4294967295),
+      state: FileState.fromJson(_need(o, 'state', at), '$at.state'),
+      picture: switch (o['picture']) {
+        null => null,
+        final v => Picture.fromJson(v, '$at.picture'),
+      },
+      missing: switch (o['missing']) {
+        null => null,
+        final v => FileMissing.fromJson(v, '$at.missing'),
+      },
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'fileId': fileId.value,
+    'at': at,
+    'length': length,
+    'state': state.toJson(),
+    if (picture case final v?) 'picture': v.toJson(),
+    if (missing case final v?) 'missing': v.toJson(),
+  };
+}
+
+/// One [file](crate::MessageFile) that stands in a message. It opens nothing by itself.
+extension type const FileId(String value) {}
+
+/// Whether the file can be had.
+sealed class FileState {
+  static FileState fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in FileStateKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return FileStateUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum FileStateKnown implements FileState {
+  /// The service is getting it.
+  coming('coming'),
+
+  /// `POST /file` gives it.
+  ready('ready'),
+
+  /// It cannot be had, for good.
+  missing('missing');
+
+  const FileStateKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class FileStateUnknown implements FileState {
+  const FileStateUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// A picture that can be drawn.
+final class Picture {
+  const Picture({
+    required this.mediaType,
+    required this.sizeBytes,
+    required this.width,
+    required this.height,
+  });
+
+  /// `image/jpeg`, `image/png`, `image/gif` or `image/webp`, as its bytes say. A client draws no other.
+  final String mediaType;
+  final BigInt sizeBytes;
+
+  /// In pixels, as the file has them, before the turning that it may ask for itself.
+  final int width;
+  final int height;
+  factory Picture.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return Picture(
+      mediaType: _text(_need(o, 'mediaType', at), '$at.mediaType', 255),
+      sizeBytes: _u64(_need(o, 'sizeBytes', at), '$at.sizeBytes'),
+      width: _int(_need(o, 'width', at), '$at.width', 0, 4294967295),
+      height: _int(_need(o, 'height', at), '$at.height', 0, 4294967295),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'mediaType': mediaType,
+    'sizeBytes': sizeBytes.toString(),
+    'width': width,
+    'height': height,
+  };
+}
+
+/// Why a file cannot be had. A client says of one it does not know only that.
+sealed class FileMissing {
+  static FileMissing fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in FileMissingKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return FileMissingUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum FileMissingKnown implements FileMissing {
+  /// There is no such file on the computer, or it cannot be read.
+  notFound('notFound'),
+
+  /// The bot named a place that it may show nothing of: one outside its folder, or by a link.
+  outside('outside'),
+
+  /// It is of no kind that can be shown, or it is broken.
+  notShown('notShown'),
+
+  /// It has too many bytes, or too many pixels.
+  tooLarge('tooLarge'),
+
+  /// The service keeps as many files as it can.
+  noRoom('noRoom'),
+
+  /// It was there, and was deleted with the bot.
+  removed('removed'),
+
+  /// The computer could not be asked for it in time.
+  unavailable('unavailable');
+
+  const FileMissingKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class FileMissingUnknown implements FileMissing {
+  const FileMissingUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
 /// The one reply to a command, sent only to the connection that sent it. It has no `seq`: it is
 /// not part of the space's history. See [`EventEnvelope`](crate::EventEnvelope) for how a reply
 /// that reads the state or a page sits among the events.
@@ -7183,6 +7450,7 @@ sealed class Reply {
       'taskRead' => TaskRead.fromJson(o, at),
       'routinesRead' => RoutinesRead.fromJson(o, at),
       'routineRunsRead' => RoutineRunsRead.fromJson(o, at),
+      'messageFilesRead' => MessageFilesRead.fromJson(o, at),
       'routineCreated' => RoutineCreated.fromJson(o, at),
       _ => ReplyUnknown(_unknown(o, at, 16, 40000)),
     };
@@ -8331,6 +8599,56 @@ final class RoutineRunsRead extends Reply {
     'hasOlder': hasOlder,
     if (removedBots case final v?)
       'removedBots': [for (final x0 in v) x0.toJson()],
+  };
+}
+
+/// The files of a message, in answer to `readMessageFiles`, as they are at `position`. They take the place of those
+/// the client held, as in [`MessageFilesChanged`](crate::MessageFilesChanged), and later events apply on top.
+final class MessageFilesRead extends Reply {
+  const MessageFilesRead({
+    required this.position,
+    required this.channelId,
+    required this.messageId,
+    required this.files,
+  });
+
+  /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+  final BigInt position;
+  final ChannelId channelId;
+  final MessageId messageId;
+
+  /// In the order of the text.
+  final List<MessageFile> files;
+  factory MessageFilesRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'messageFilesRead') {
+      _fail('$at.type', 'expected messageFilesRead');
+    }
+    return MessageFilesRead(
+      position: _u64(_need(o, 'position', at), '$at.position'),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      messageId: MessageId(
+        _text(_need(o, 'messageId', at), '$at.messageId', 64),
+      ),
+      files: [
+        for (final (i0, x0) in _list(
+          _need(o, 'files', at),
+          '$at.files',
+          8,
+        ).indexed)
+          MessageFile.fromJson(x0, '$at.files[$i0]'),
+      ],
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'messageFilesRead',
+    'position': position.toString(),
+    'channelId': channelId.value,
+    'messageId': messageId.value,
+    'files': [for (final x0 in files) x0.toJson()],
   };
 }
 
@@ -9829,4 +10147,29 @@ final class EntryRefusalUnknown implements EntryRefusal {
   final String raw;
   @override
   String toJson() => raw;
+}
+
+/// The body of `POST /file`. The credential travels as it does at the upgrade, never in the body.
+final class FileRequest {
+  const FileRequest({required this.key, required this.fileId});
+
+  /// The key it offers on every connection, so that the verdict is the one an upgrade gets.
+  final ClientKey key;
+  final FileId fileId;
+
+  /// Reads a FileRequest from a frame's text: the scan, then the types.
+  factory FileRequest.fromText(String text) {
+    _scan(text);
+    return FileRequest._fromJson(jsonDecode(text), r'$');
+  }
+  factory FileRequest._fromJson(Object? j, String at) {
+    final o = _obj(j, at);
+    return FileRequest(
+      key: ClientKey(
+        _shaped(_need(o, 'key', at), '$at.key', 22, 128, ClientKey.shape),
+      ),
+      fileId: FileId(_text(_need(o, 'fileId', at), '$at.fileId', 64)),
+    );
+  }
+  Map<String, Object?> toJson() => {'key': key.value, 'fileId': fileId.value};
 }

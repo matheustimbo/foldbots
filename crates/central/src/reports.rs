@@ -4,11 +4,12 @@ use crate::admit::{Admitted, admit};
 use crate::changing::is_paused;
 use crate::commands::end_request;
 use crate::engine::{Asked, Denial, Ended, Key, RawText, Refused, Report, Written};
+use crate::files;
 use crate::limits::{Limits, Timing};
 use crate::removed;
 use crate::space::{Tx, digest, json, named, new_id, parse, signed, summary};
 use crate::tasks;
-use client_contract::bounds::{MESSAGE_TEXT_MAX, OPEN_REQUESTS_MAX};
+use client_contract::bounds::{MESSAGE_FILES_MAX, MESSAGE_TEXT_MAX, OPEN_REQUESTS_MAX};
 use client_contract::*;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -32,7 +33,17 @@ pub(crate) fn take(
             message,
             offset,
             text,
-        } => wrote(tx, limits, bot, channel, message, *offset, text),
+        } => wrote(tx, limits, bot, (channel, message), *offset, (text, None)),
+        Report::Shows {
+            channel,
+            message,
+            offset,
+            words,
+            source,
+        } => {
+            let file = (words, Some(source.as_str()));
+            wrote(tx, limits, bot, (channel, message), *offset, file)
+        }
         Report::Finished { message } => end_writing(tx, bot, message, None),
         Report::Failed { message } => end_writing(tx, bot, message, Some(FailureReason::Stopped)),
         Report::Asked(asked) => ask(tx, limits, bot, asked),
@@ -135,10 +146,10 @@ fn wrote(
     tx: &mut Tx<'_>,
     limits: &Limits,
     bot: &BotId,
-    channel: &ChannelId,
-    key: &Key,
+    (channel, key): (&ChannelId, &Key),
     offset: u64,
-    raw: &RawText,
+    // With what the engine finds the file by that these words stand for.
+    (raw, file): (&RawText, Option<&str>),
 ) -> Sql<Result<(), Refused>> {
     let mut held = writing(tx, bot, key)?;
     let (mut length, home) = match &held {
@@ -172,6 +183,8 @@ fn wrote(
         .nth(usize::try_from(known).unwrap_or(usize::MAX))
         .map_or(text.len(), |(at, _)| at);
     let mut rest = &text[start..];
+    // Words of which the service holds some already came with their file.
+    let file = file.filter(|_| start == 0);
     if !rest.is_empty() && tx.full {
         if held.is_some() {
             end_writing(tx, bot, key, Some(FailureReason::SpaceFull))?.ok();
@@ -179,7 +192,14 @@ fn wrote(
         return Ok(Err(Refused::Full));
     }
     while !rest.is_empty() {
-        let full = length == MESSAGE_TEXT_MAX;
+        // A file and its words are in one message, which holds a few of them.
+        let full = match (&held, file) {
+            (Some(w), Some(_)) => {
+                length + rest.chars().count() > MESSAGE_TEXT_MAX
+                    || files::count(tx, w.ord)? >= MESSAGE_FILES_MAX
+            }
+            _ => length == MESSAGE_TEXT_MAX,
+        };
         if held.is_none() {
             let open: i64 = tx.sql.query_row(
                 "SELECT count(*) FROM writings WHERE bot_id = ?1 AND touched IS NOT NULL",
@@ -250,6 +270,9 @@ fn wrote(
                 length = count;
             }
         }
+        if let Some((source, held)) = file.zip(held.as_ref()) {
+            files::put(tx, held.ord, (length - count, count), source)?;
+        }
     }
     if held.is_some() {
         tx.sql.execute(
@@ -304,6 +327,7 @@ fn start_message(
         state: MessageState::Writing,
         failure: None,
         routine: None,
+        file_count: None,
     };
     tx.sql.execute(
         "INSERT INTO messages (message_id, channel_id, bot_id, sent_at, text, length, state)

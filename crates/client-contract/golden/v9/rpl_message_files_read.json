@@ -1,0 +1,30 @@
+{
+  "commandId": "cmd_read_message_files-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "messageFilesRead",
+    "position": "211",
+    "channelId": "ch_bento",
+    "messageId": "m_9",
+    "files": [
+      {
+        "fileId": "file_1",
+        "at": 8,
+        "length": 18,
+        "state": "ready",
+        "picture": {
+          "mediaType": "image/png",
+          "sizeBytes": "48213",
+          "width": 1280,
+          "height": 720
+        }
+      },
+      {
+        "fileId": "file_2",
+        "at": 27,
+        "length": 19,
+        "state": "coming"
+      }
+    ]
+  }
+}

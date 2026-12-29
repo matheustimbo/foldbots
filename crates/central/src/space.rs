@@ -6,6 +6,7 @@
 use crate::clock::{Moment, Now};
 use crate::core::News;
 use crate::errands::Errand;
+use crate::files;
 use crate::links::Links;
 use crate::making;
 use crate::notices;
@@ -100,6 +101,8 @@ pub(crate) struct Tx<'a> {
     pub news: Vec<News>,
     /// What is known of the updater, when this unit of work changed it: see [`Tx::watch`].
     watch: Option<Watch>,
+    /// A bot showed a file, which is to be fetched.
+    pub fetch: bool,
 }
 
 /// What a commit lets out.
@@ -113,6 +116,7 @@ pub(crate) struct Done {
     pub errands: Vec<Errand>,
     pub news: Vec<News>,
     pub watch: Option<Watch>,
+    pub fetch: bool,
 }
 
 /// The part of the space's bound that must be free again before a full space has room: 1/64 of
@@ -150,6 +154,7 @@ impl<'a> Tx<'a> {
             errands: Vec::new(),
             news: Vec::new(),
             watch: None,
+            fetch: false,
         })
     }
 
@@ -164,6 +169,7 @@ impl<'a> Tx<'a> {
             errands: self.errands,
             news: self.news,
             watch: self.watch,
+            fetch: self.fetch,
         })
     }
 
@@ -409,7 +415,9 @@ impl<'a> Tx<'a> {
                 person_id: self.facts.owner.clone(),
             }),
         };
+        let files = files::count(self, r.get("ord")?)?;
         Ok(Message {
+            file_count: (files > 0).then_some(files as u32),
             message_id: MessageId(r.get("message_id")?),
             channel_id: ChannelId(r.get("channel_id")?),
             author,

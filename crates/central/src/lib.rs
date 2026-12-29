@@ -1,5 +1,5 @@
 //! The central service: it owns the durable state of the owner's spaces, and serves the client contract
-//! (`crates/client-contract`, version 5, 6 [with an updater](#updates), 7 [with tasks](#tasks), or 8
+//! (`crates/client-contract`, version 5, 6 [with an updater](#updates), 7 [with tasks](#tasks), or 9
 //! [with routines](#routines), and from 2 up) to the owner's devices over a WebSocket. It can serve the files of the web app too, over HTTP on the same port. The system
 //! that runs the bots stays behind a port ([`engine`]), so this crate names none, and so do the computer they
 //! work on ([`computer`]) and what brings a newer version ([`updater`]). Of the computer it has one real end,
@@ -484,7 +484,7 @@
 //! # Routines
 //!
 //! **Off unless [`Options::routines`] is set, and [`Options::tasks`] with it.** Then the state lists the ability
-//! `routines`, `welcome` says version 8, and what follows holds. A store that has routines keeps them while they are
+//! `routines`, `welcome` says version 9, and what follows holds. A store that has routines keeps them while they are
 //! off, and the times that pass meanwhile are found as missed ones.
 //!
 //! **A run** is a message with the routine as its author and a [task](#tasks) with the routine as its origin, there from
@@ -552,6 +552,39 @@
 //!
 //! The history keeps the last 100 runs of each routine. The days of its last 100 runs by the schedule are known apart from
 //! it, so a clock that goes over more days than that has no day run twice. Nothing removes a routine but the owner.
+//!
+//! # The files a bot shows
+//!
+//! An engine reports a file with [`Shows`](engine::Report::Shows): words that say what it shows, and a `source` that
+//! only the engine reads. The words are a piece of the message like any other. So a client of an older version, and one
+//! that cannot draw the file, shows them. No version and no ability stands before this: the message says `fileCount`,
+//! and `readMessageFiles` brings the rest.
+//!
+//! **How it comes.** The file is written as `coming` in the transaction that writes its words. The service then asks
+//! the engine for the bytes ([`Engine::fetch`](engine::Engine::fetch)), two files at once (`files_at_once`), and
+//! tries again with longer and longer waits while the engine cannot answer. After 10 minutes of its running
+//! (`file_comes_within`) the file is `missing` for good, as `unavailable`. The bytes and `ready` are written in one
+//! transaction. So a kill leaves no file that is `ready` without its bytes, and no bytes that no message names.
+//!
+//! **What is taken.** Only what the bytes say counts, and not a name or a type somebody gave: JPEG, PNG, GIF or WebP, 10 MiB,
+//! 16,384 pixels a side and 40 million in all ([`picture`]). An SVG is none of these. The service reads the size that a
+//! picture says it has, and decodes none.
+//!
+//! **Whether the bot may show it is the engine's to judge**, because the service does not know what a path means on the
+//! computer. It sends what the engine gives it to every device of the owner's.
+//!
+//! **Where it is.** In the store, in a table of its own, so one copy of the store has all of it. All files together
+//! take 1 GiB at most (`files_bytes`) of the 4 GiB of the space. One more is `noRoom`, and the oldest do not make way
+//! for it: what the owner saw stays.
+//!
+//! **When it goes.** With its bot, as `removed`: the conversation stays to be read, and says so of each file. With its
+//! channel, together with the messages. The bytes are deleted 16 files at a time, and nobody can ask for them from the
+//! moment of the removal on.
+//!
+//! **Who gets it.** A device of the owner's, by its own credential in the headers and the file's id in the body, so no
+//! address leads to a file and no log of addresses names one. The answer says `application/octet-stream` and
+//! `attachment`, and forbids guessing: a file that is also a page, or a script, is never run by a browser that asks this
+//! service for it.
 //!
 //! # The order of a start
 //!
@@ -696,7 +729,7 @@
 //! | How a client connects | WebSocket at `/service`, one contract frame in each text message, with the subprotocols the contract gives. An upgrade at `/`, where every client of this repository connected before, opens the same. Before, an upgrade at any path opened; another path now gets HTTP 404 |
 //! | Who a client is | A device the owner let in. The service stores the SHA-256 of its key and of its credential. On the loopback neither opens anything alone: 401. By the outside name the credential does. A device let in again with the same key keeps its `clientId` |
 //! | Which origins connect | With `web`, that of the service's own page by the name it was called, compared whole. Without it, none. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and brings its credential in `Authorization` |
-//! | Versions served | From 2 up. Every client is told the service speaks 5, 6 with an `update` section, 7 with [tasks](#tasks), or 8 with [routines](#routines), also when no computer or no updater can be asked: what is closed is said by `abilities`, which changes with them, and not by the version. What takes an ability that the state does not list is `notOffered`. A second `hello` is welcomed again. An older client is sent the same frames: what it does not know, it ignores |
+//! | Versions served | From 2 up. Every client is told the service speaks 5, 6 with an `update` section, 7 with [tasks](#tasks), or 9 with [routines](#routines), also when no computer or no updater can be asked: what is closed is said by `abilities`, which changes with them, and not by the version. What takes an ability that the state does not list is `notOffered`. A second `hello` is welcomed again. An older client is sent the same frames: what it does not know, it ignores |
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
@@ -707,6 +740,7 @@
 //! | A `ping` | `commandAccepted`, from the core, so the answer says that commands are served. It counts in the connection's limits like any command, changes nothing, and is not remembered |
 //! | What is blank | What the contract's `is_blank` says, for a post, a name, and the owner's own words |
 //! | A post | Blank text is `invalid`. An attachment is `notFound`: nothing can be uploaded yet. It goes to the bots that `to` names, or to every bot of the channel without one. A bot named twice, or not of the channel, is `invalid`. In a channel whose bots were all removed it is `notFound`. Past what may wait for a bot it is `waitingFull` when that bot is paused, and `busy` when it is not |
+//! | A file a bot shows | Its words and the file are in one message: the ninth file, or one whose words do not fit, begins the next. How it comes and goes is in [The files a bot shows](#the-files-a-bot-shows) |
 //! | A message a bot writes | Counts as unread, and shows on the home screen, once it ends, complete or failed. A text longer than a message holds goes on in the next one, up to 64; a longer one fails as `tooLong`. One with no new piece for 10 minutes fails as `silent` |
 //! | Why a message failed | `stopped` when the engine says so, `unreadable` for a piece that is not text or is over 256 KiB, `tooLong`, `spaceFull`, `silent`, and `serviceRestarted`. One that failed under version 2 of the service has no reason |
 //! | A request's place | After the channel's newest message when the bot asked, one being written included. It is kept with the request, and never changes |
@@ -736,9 +770,10 @@
 //! | The same, of a file that is no longer the one the service read at its start, or that cannot be opened now | 503, never cached, and which of the two |
 //! | `POST /pair` | Lets a device in, with `web` or without. The statuses are the contract's (`EntryRefusal`) |
 //! | `POST /session` | 204 for an authorised device, 401 with the reason for another |
-//! | Either, from an origin that may not connect | 403 |
-//! | Either, with a body past 1 KiB (`entry_body`) | 413 |
-//! | Either, with a right code or credential, while 16 such wait for the store (`entries`), or when the store fails | 503. It says nothing of the device |
+//! | `POST /file` | [A file a bot shows](#the-files-a-bot-shows): 200 with the bytes. 401 as `/session`, 404 when it is not there, did not come or went, and 503 while 4 are on their way (`downloads`) |
+//! | One of these three, from an origin that may not connect | 403 |
+//! | One of them, with a body past 1 KiB (`entry_body`) | 413 |
+//! | `/pair` or `/session`, with a right code or credential, while 16 such wait for the store (`entries`), or when the store fails | 503. It says nothing of the device |
 //! | Another method on one of these | 405, with those it has |
 //! | Anything else | 404 |
 //! | A `Host` that is no name of the service, or two | 403, whatever it asks for |
@@ -1000,7 +1035,9 @@
 //! written. For one bot: 200 reports a second and 16 queued, 4 messages being written, 8 requests
 //! open. For the computer: 32 reads of folders it did not answer (`folder_reads`), of all clients, 8 of
 //! them for one device (`folder_reads_per_device`), also once the connection that asked is gone; and 50 wishes
-//! it is yet to take back, past which a new bot is `computerUnreachable` at once.
+//! it is yet to take back, past which a new bot is `computerUnreachable` at once. For files: 2 asked of the engine
+//! at once, 30 seconds for each try (`file`), 4 on their way to devices, and 1 GiB kept. With 10 MiB for each, that is 60
+//! MiB of memory at most.
 //!
 //! Before it has a seat, a connection has one of 256 places (`handshakes`): while it asks for nothing,
 //! while its request arrives, and while a file or a refusal goes to it. One that asks for nothing is
@@ -1193,6 +1230,7 @@ mod devices;
 pub mod engine;
 mod entry;
 mod errands;
+mod files;
 mod http;
 pub mod lab;
 mod limits;
@@ -1205,6 +1243,7 @@ mod origin;
 mod outbox;
 mod own;
 mod pace;
+pub mod picture;
 mod places;
 mod private;
 mod program;
@@ -1229,7 +1268,7 @@ pub use crate::core::Step;
 pub use bots::{BadBots, Bots, DeclaredBot};
 pub use clock::Clock;
 pub use commands::{
-    OLDEST_VERSION, ROUTINES_VERSION, SERVED_VERSION, TASKS_VERSION, UPDATES_VERSION,
+    FILES_VERSION, OLDEST_VERSION, ROUTINES_VERSION, SERVED_VERSION, TASKS_VERSION, UPDATES_VERSION,
 };
 pub use config::{Config, ConfigError, EngineSection, UpdateSection};
 pub use courier::Reports;

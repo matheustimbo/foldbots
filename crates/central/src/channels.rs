@@ -5,6 +5,7 @@ use crate::changing::end_requests;
 use crate::commands::{accepted, rejected};
 use crate::core::News;
 use crate::engine::{Body, Said, Seat, Shared};
+use crate::files;
 use crate::making;
 use crate::names;
 use crate::reports;
@@ -345,6 +346,9 @@ pub(crate) fn sweep(tx: &Tx<'_>) -> Sql<()> {
     let gone = "SELECT channel_id FROM channels WHERE gone ORDER BY ord LIMIT 1";
     let gone: Option<String> = tx.sql.query_row(gone, [], |r| r.get(0)).optional()?;
     let Some(gone) = gone else { return Ok(()) };
+    if files::sweep_channel(tx, &gone)? {
+        return Ok(());
+    }
     for of_messages in ["writings", "tasks"] {
         let piece = format!(
             "DELETE FROM {of_messages} WHERE message_ord IN

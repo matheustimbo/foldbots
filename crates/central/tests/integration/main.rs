@@ -11,6 +11,7 @@ mod crash;
 mod devices;
 mod door;
 mod engine_side;
+mod files;
 mod hostile;
 mod http;
 mod kept_out;

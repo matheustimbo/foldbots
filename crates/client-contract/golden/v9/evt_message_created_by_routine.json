@@ -1,0 +1,23 @@
+{
+  "seq": "191",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messageCreated",
+    "message": {
+      "messageId": "m_28",
+      "channelId": "ch_pipa",
+      "author": {
+        "kind": "routine",
+        "routineId": "routine_1"
+      },
+      "sentAt": "2026-12-28T11:00:00Z",
+      "text": "Resuma o que mudou no projeto desde ontem e diga o que está parado.",
+      "attachments": [],
+      "state": "complete",
+      "routine": {
+        "name": "Resumo da manhã",
+        "dueAt": "2026-12-28T11:00:00Z"
+      }
+    }
+  }
+}
