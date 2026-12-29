@@ -3,6 +3,7 @@
 #
 #   git pull && apps/app/tool/mac_trial.sh
 #   apps/app/tool/mac_trial.sh --beside     leaves the app there alone, and puts this one at "FoldBots new.app" beside it
+#   apps/app/tool/mac_trial.sh --swap       builds nothing, and puts the one beside in the place of the app
 #
 # It is a profile build: a trial, which keeps its login apart from the one of a release (docs/flutter-app.md). The owner's
 # own team signs it when this Mac names one (tool/apple.sh), and then the next version is the same program to the login
@@ -20,10 +21,12 @@ app="$folder/FoldBots.app"
 beside="$folder/FoldBots new.app"
 products="$PWD/build/macos/Build/Products/Profile"
 built="$products/FoldBots.app"
+swap=
 case "$#:${1-}" in
   0:) to="$app" ;;
   1:--beside) to="$beside" ;;
-  *) stop "it takes nothing, or --beside" ;;
+  1:--swap) to="$app" swap=yes ;;
+  *) stop "it takes nothing, --beside or --swap" ;;
 esac
 read_apple_team
 
@@ -37,7 +40,9 @@ runs() {
   [ -n "$("$lsof" -t -- "$program" 2>/dev/null || true)" ]
 }
 refuse_running() {
-  ! runs "$to" || stop "FoldBots is running. Quit it (Command-Q) and run this again. The app that is there was not changed."
+  if runs "$to" || { [ -n "$swap" ] && runs "$beside"; }; then
+    not_now "FoldBots is running. Quit it (Command-Q) and run this again. The app that is there was not changed."
+  fi
 }
 is_trial() {
   [ ! -L "$1" ] && [ "$(plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null || true)" = dev.foldbots.app ] &&
@@ -70,23 +75,28 @@ clean_up
 
 refuse_other
 refuse_running
-if grep -rqE 'CODE_SIGN_IDENTITY[^=]*= *"?[^"[:space:]-]' macos --include=project.pbxproj --include='*.xcconfig'; then
-  stop "the project in macos/ names a certificate to sign with (CODE_SIGN_IDENTITY). Take it out and run this again."
-fi
-
-source tool/flutter.sh
-# Xcode does not always seal the app again when only a part inside it changed, so nothing of an earlier build stays.
-rm -rf "$products"
-# The team is this one or none, whatever the project says, and with none nothing of this Mac's certificates is looked for.
-export FLUTTER_XCODE_DEVELOPMENT_TEAM="$apple_team" FLUTTER_XCODE_CODE_SIGN_IDENTITY=-
-[ -z "$apple_team" ] || FLUTTER_XCODE_CODE_SIGN_IDENTITY="Apple Development"
-echo "== building, which takes a minute or more"
-quietly "the build failed, and nothing was replaced" nice -n 10 flutter build macos --profile
-
-# What is checked is the copy that is installed, which no other build writes to.
 mkdir "$aside"
-new="$aside/new.app"
-quietly "the build could not be copied" ditto "$built" "$new"
+if [ -n "$swap" ]; then
+  new="$beside"
+  is_trial "$new" || stop "$new is not there, or is not a trial of FoldBots that this Mac's settings made. Nothing was replaced"
+else
+  if grep -rqE 'CODE_SIGN_IDENTITY[^=]*= *"?[^"[:space:]-]' macos --include=project.pbxproj --include='*.xcconfig'; then
+    stop "the project in macos/ names a certificate to sign with (CODE_SIGN_IDENTITY). Take it out and run this again."
+  fi
+
+  source tool/flutter.sh
+  # Xcode does not always seal the app again when only a part inside it changed, so nothing of an earlier build stays.
+  rm -rf "$products"
+  # The team is this one or none, whatever the project says, and with none nothing of this Mac's certificates is looked for.
+  export FLUTTER_XCODE_DEVELOPMENT_TEAM="$apple_team" FLUTTER_XCODE_CODE_SIGN_IDENTITY=-
+  [ -z "$apple_team" ] || FLUTTER_XCODE_CODE_SIGN_IDENTITY="Apple Development"
+  echo "== building, which takes a minute or more"
+  quietly "the build failed, and nothing was replaced" nice -n 10 flutter build macos --profile
+
+  # What is checked is the copy that is installed, which no other build writes to.
+  new="$aside/new.app"
+  quietly "the build could not be copied" ditto "$built" "$new"
+fi
 [ -z "$(find "$new" -name '*.provisionprofile' -print -quit)" ] || stop "the build has a provisioning profile. It was not installed"
 check_signed "$apple_team" "$new"
 # The build takes a minute or more, in which another app may have come there.
@@ -105,7 +115,10 @@ mv "$new" "$to"
 
 changes=
 [ -z "$(git status --porcelain 2>/dev/null)" ] || changes=", with changes that are not committed"
-echo "ok $to is $(git log -1 --format='%h %s')$changes"
+what="$(git log -1 --format='%h %s')$changes"
+# Which commit the one beside was built from, this checkout does not know.
+[ -z "$swap" ] || what="the one that was beside it"
+echo "ok $to is $what"
 if [ "$to" = "$app" ] && is_trial "$beside" 2>/dev/null && ! runs "$beside"; then
   rm -rf "$beside"
 fi

@@ -1,4 +1,5 @@
 # Builds the iOS app and the Mac app of a pull request that touches them, so that a broken build is seen before the merge.
+# The scripts that build and update the app on the owner's own Mac have their cases run on one, for the same reason.
 # No secret, also for a fork. It is apart from ci.yml because scripts/ci-tested.sh takes no run there that left a job out.
 name: Apple apps
 
@@ -24,6 +25,7 @@ jobs:
     outputs:
       ios: ${{ steps.areas.outputs.ios }}
       mac: ${{ steps.areas.outputs.mac }}
+      trial: ${{ steps.areas.outputs.trial }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,3 +54,20 @@ jobs:
     with:
       app: mac
       commit: ${{ github.sha }}
+
+  trial:
+    name: The scripts of the owner's Mac
+    needs: plan
+    if: needs.plan.outputs.trial == 'true'
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # With the tools that every Mac has, and not those of this image: the scripts run in Bash 3.2 there.
+      - run: |
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          bash -c '[ "${BASH_VERSINFO[0]}" = 3 ]'
+          apps/app/tool/mac_follow_check.sh
+          apps/app/tool/mac_trial_check.sh

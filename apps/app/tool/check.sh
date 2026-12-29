@@ -40,4 +40,5 @@ at_once "analyze" flutter analyze --no-pub
 at_once "the theme's tokens are what design/ says" dart run tool/tokens.dart --check
 at_once "tests" tests "$@"
 at_once "tests in Chrome" in_chrome
+at_once "the Mac app that updates itself" tool/mac_follow_check.sh
 all_ended
