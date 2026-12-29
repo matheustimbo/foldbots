@@ -63,6 +63,11 @@ cat >"$lab/bin/ditto" <<'DITTO'
 /usr/bin/ditto "$@" || exit
 case "${*: -1}" in */new.app) [ ! -e "$LAB/copy-differs" ] || touch "${*: -1}/Contents/Resources/half" ;; esac
 DITTO
+# Of all that runs, what is of this lab: the other parts run the same scripts at the same time.
+cat >"$lab/bin/ps" <<'PS'
+#!/usr/bin/env bash
+case "$1" in -ax*) /bin/ps "$@" | grep -F "$LAB" ;; *) exec /bin/ps "$@" ;; esac
+PS
 # One that finds nothing: who asks for the first in PATH is told that no app runs.
 printf '#!/bin/sh\nexit 1\n' >"$lab/bin/lsof"
 chmod +x "$lab/bin/"*
@@ -336,10 +341,7 @@ moves_cases() {
     [ ! -e "$gone" ] || fail "killed between the moves: the case did not come about"
     rm "$lab/signal"; touch "$lab/build-fails"
     trial
-    says ".foldbots-trial.lock" "killed between the moves"
-    [ ! -e "$gone" ] || fail "killed between the moves: it went on over the lock"
-    rmdir "$home/Applications/.foldbots-trial.lock"
-    trial
+    says "put back $gone" "killed between the moves"
     [ "$(cat "$app/Contents/Resources/version")" = old ] || fail "killed between the moves: the app is not back"
     [ "$(cat "$home/Applications/FoldBots new.app/Contents/Resources/version")" = old-beside ] || fail "killed between the moves: the one beside is not back"
     [ "$(find "$home/Applications" -maxdepth 1 -name '.*' | wc -l)" -eq 0 ] || fail "killed between the moves: something was left"
@@ -435,10 +437,8 @@ swap_cases() {
     trial --swap 2>/dev/null
     [ "$status" != 0 ] || fail "swap ended by $signal"
     rm "$lab/signal"
-    # The computer starts again after the kill.
     if [ "$signal" = KILL ]; then
       [ ! -e "$app" ] || fail "swap ended by $signal: the case did not come about"
-      touch -t 200001010000 "$home/Applications/.foldbots-trial.lock"
       touch "$lab/build-fails"
       trial
       says "put back" "swap ended by $signal"
@@ -450,24 +450,44 @@ swap_cases() {
   echo "ok --swap is undone after a signal, and after a kill"
 
   held="$home/Applications/.foldbots-trial.lock"
-  fresh; mkdir -p "$held"; touch -t 200001010000 "$held"
-  trial
-  [ "$status" = 0 ] || fail "a lock of before the start"
-  has new "a lock of before the start"
-  # The one who takes it over is killed as well, and the computer did not start again since.
-  bundle "$app" old; mkdir "$held"; touch -t 200001010000 "$held"; echo KILL >"$lab/signal"
-  trial 2>/dev/null
-  rm "$lab/signal" "$lab/asked"
-  trial
-  [ "$status" = 75 ] && [ ! -e "$lab/asked" ] || fail "a lock taken over in this start"
-  says "$held" "a lock taken over in this start"
-  # And then it does.
-  mv "$held"/* "$held/after-1"
-  touch -t 200001010000 "$held"
-  trial
-  [ "$status" = 0 ] || fail "a lock taken over in a start of before"
-  has new "a lock taken over in a start of before"
-  echo "ok takes over a lock of before the computer started, and no other"
+  # Of a process that is not there, of one that is another program, and a folder, which an older version made.
+  for whose in 999999 1 folder; do
+    fresh; bundle "$app" old; mkdir -p "$home/Applications"
+    if [ "$whose" = folder ]; then mkdir "$held"; else ln -s "$whose" "$held"; fi
+    # One that was killed while it took over a lock.
+    [ "$whose" != 1 ] || { ln -s 999998 "$held.taking"; trial; [ "$status" = 75 ] || fail "a lock of $whose, half taken over"; }
+    trial
+    [ "$status" = 0 ] || fail "a lock of $whose"
+    has new "a lock of $whose"
+  done
+  echo "ok takes over a lock that nobody has"
+
+  # Another run, of either script and any checkout. An older version says nothing in its lock.
+  printf '#!/bin/bash\nsleep 60; true\n' >"$lab/iphone_trial.sh"
+  /bin/bash "$lab/iphone_trial.sh" & running=$!
+  for whose in "$running" folder; do
+    fresh; bundle "$app" old
+    if [ "$whose" = folder ]; then mkdir "$held"; else ln -s "$whose" "$held"; fi
+    trial
+    [ "$status" = 75 ] && [ ! -e "$lab/asked" ] || fail "a lock that somebody has"
+    says "another run" "a lock that somebody has"
+    [ -L "$held" ] || [ -d "$held" ] || fail "a lock that somebody has: it was taken away"
+  done
+  pkill -P "$running" || true; wait "$running" 2>/dev/null || true; running=
+  echo "ok leaves a lock that another run has"
+
+  for _ in 1 2 3; do
+    fresh; bundle "$app" old; ln -s 999999 "$held"; touch "$lab/slow"
+    tries=()
+    for one in 1 2 3 4; do
+      (HOME="$home" LAB="$lab" PATH="$lab/bin:$PATH" FOLDBOTS_FLUTTER="$lab/sdk" "$repo/apps/app/tool/mac_trial.sh" >"$lab/said-$one" 2>&1) & tries+=("$!")
+    done
+    went=0
+    for one in "${tries[@]}"; do ! wait "$one" || went=$((went + 1)); done
+    [ "$went" = 1 ] && [ "$(wc -l <"$lab/asked")" -eq 1 ] || fail "four that find a lock of nobody: $went went on"
+    has new "four that find a lock of nobody"
+  done
+  echo "ok of those that find a lock of nobody at once, one has it"
 }
 
 iphone_cases() {

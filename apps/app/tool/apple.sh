@@ -51,30 +51,49 @@ quietly() {
 }
 
 # One run at a time, of either script and from any checkout: they share the build's folder and the owner's applications.
-# It is given back however the script ends, but for a kill -9. clean_up is the script's own.
+# The lock is a link that leads to the number of its process, so it is made and marked in one step. It is given back however
+# the script ends, but for a kill -9 or a power cut. clean_up is the script's own.
 lock="$HOME/Applications/.foldbots-trial.lock"
 has_lock=
 clean_up() { :; }
 at_exit() {
   [ -n "$has_lock" ] || return 0
   clean_up
-  rm -rf "$lock"
+  rm -f "$lock"
 }
-# A lock that is older than the last start of this computer is of nobody: a laptop loses power. Of two that find it so, the
-# one that makes the folder in it has it, and that also makes it a lock of now. The folder has the start in its name, for
-# the one who took it over may lose power too.
+# In a folder of that name, which is the lock of an older version, `ln` would make its link and say that all is well.
+make_lock() { [ ! -d "$lock" ] && ln -s "$$" "$lock" 2>/dev/null; }
+# nobody_has <lock>: its process is not there, or is another program that got the number. The folder says no number, so there
+# no other run of a script may be going at all.
+nobody_has() {
+  local owner
+  if [ -L "$1" ]; then
+    owner="$(readlink "$1")"
+    [ "$owner" = $$ ] || ! ps -p "$owner" -o command= 2>/dev/null | grep -q '_trial\.sh'
+  else
+    ! ps -axo pid=,ppid=,command= | awk -v me=$$ '$1 != me && $2 != me && /_trial\.sh/ && !/awk/ { found = 1 } END { exit !found }'
+  fi
+}
+# Of those that find such a lock at once, the one that makes the second lock looks again and takes the first away. So nobody
+# takes away one that was just made. Then all may have it, as if there had been none.
 take_over() {
-  local started
-  started="$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9][0-9]*\),.*/\1/p')"
-  [ -n "$started" ] && [ "$(stat -f %m "$lock" 2>/dev/null || echo "$started")" -lt "$started" ] &&
-    mkdir "$lock/after-$started" 2>/dev/null
+  local taken=
+  if ! ln -s "$$" "$lock.taking" 2>/dev/null; then
+    ! nobody_has "$lock.taking" || rm -f "$lock.taking"
+    return 1
+  fi
+  if nobody_has "$lock"; then
+    rm -rf "$lock"
+    ! make_lock || taken=yes
+  fi
+  rm -f "$lock.taking"
+  [ -n "$taken" ]
 }
 take_lock() {
   mkdir -p "$HOME/Applications" "$(dirname "$log")"
   trap at_exit EXIT
   trap 'exit 1' INT TERM HUP
-  mkdir "$lock" 2>/dev/null || take_over ||
-    not_now "another run is going. If there is none, one was killed: rm -r '$lock' and run this again, which puts back an app that it had moved away"
+  make_lock || take_over || not_now "another run is going, and has $lock. Try again when it has ended"
   has_lock=yes
   rm -f "$log"
   (umask 077 && : >"$log")
