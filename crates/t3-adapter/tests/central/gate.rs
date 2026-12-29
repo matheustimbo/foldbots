@@ -2,6 +2,7 @@
 //! gives nothing else. The list itself is tested in `src/gate/list/tests.rs`.
 
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use broker::Provision;
@@ -414,13 +415,16 @@ async fn nothing_of_the_owners_own_is_told() {
         .answer("server.getSettings", json!({}))
         .await
         .expect("read");
-    let shown = |bot: &str| {
+    let shown = |bot: &str, program: Option<PathBuf>| {
         json!({
             "driver": "claudeAgent", "enabled": true, "displayName": shown_as(bot),
-            "config": { "binaryPath": service::bot::program(&lab.at("run"), bot) }
+            "config": { "binaryPath": program }
         })
     };
-    let both = json!({ instance("lia"): shown("lia"), instance("teo"): shown("teo") });
+    // Someone changed the first, so it is told as one with no program of the bot's.
+    let teo = service::bot::program(&lab.at("run"), "teo");
+    let both =
+        json!({ instance("lia"): shown("lia", None), instance("teo"): shown("teo", Some(teo)) });
     assert_eq!(settings, json!({ "providerInstances": both }));
     let projects = raw
         .answer("foldbots.projects", json!({}))

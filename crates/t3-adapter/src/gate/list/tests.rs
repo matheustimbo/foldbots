@@ -107,10 +107,13 @@ fn what_is_on_the_list_goes_on_as_it_was_asked() {
         (PROJECT, project()),
     ];
     for (tag, payload) in commands.chain(calls) {
+        let named = ["modelSelection", "defaultModelSelection"];
+        let mut named = named.iter().map(|of| &payload[of]["instanceId"]);
         let on = Passed::Once {
             tag,
             payload: payload.clone(),
             first: First::Nothing,
+            names: named.find_map(|of| of.as_str().map(str::to_owned)),
         };
         assert_eq!(judged(tag, payload), Ok(on));
     }
@@ -198,6 +201,9 @@ fn what_t3_code_must_say_first_is_asked() {
             tag: COMMAND,
             payload: payload.clone(),
             first,
+            names: payload["modelSelection"]["instanceId"]
+                .as_str()
+                .map(str::to_owned),
         };
         assert_eq!(judged(COMMAND, payload), Ok(on));
     }

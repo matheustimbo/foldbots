@@ -28,8 +28,9 @@
 //!   caller is told so and nothing of why.
 //! - **A bot's thread can be on an instance of the owner's own**, when someone picks one there. What asks
 //!   there then has the owner's power, so nothing of it is answered, no mode is set and nothing goes on
-//!   ([`list::is_a_bots`]). It still stops. The same holds for a bot's instance that starts another program than the
-//!   node's, since someone changed it ([`Call::as_registered`]).
+//!   ([`list::is_a_bots`]). It still stops. The same holds for a bot's instance that is not as the
+//!   node made it, since someone changed it ([`Call::as_registered`]), on whatever thread: every command that names an
+//!   instance is asked that too.
 //! - **What is looked at is still so when the command gets there**, as far as the gate's callers go: one that
 //!   looks at a thread first waits until T3 Code answered the one before it there ([`Behind::turn_in`]). One
 //!   without an answer within [`TURN_MAX`] is made void before the next looks ([`Call::settle`]), so it does
@@ -49,6 +50,9 @@
 //!   one in other hands lets a bot act without asking, and says yes. The bot's jail holds all the same.
 //! - **What is in a thread when the owner puts it on an instance of their own.** The words that were left there and
 //!   the mode, `full-access` too, go along: the owner's instance starts with both.
+//! - **What a bot's instance is once the command went.** Whoever is at T3 Code can change its program or what that runs
+//!   with after the gate's look. T3 Code starts a turn with what the instance is when the turn begins, and a turn that
+//!   waits behind another begins only after that one.
 //! - **Two nodes at one T3 Code apart.** What marks a thread as a bot's is how its id begins, `foldbots-`, and that
 //!   is the same for every node. The gate of one reads and stops the threads of the other's bots, and moves
 //!   one to a bot of its own when it is asked to.
@@ -64,7 +68,7 @@
 mod list;
 mod room;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -83,9 +87,9 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::client::{Connection, projects};
-use crate::engine::{name_instance, program_of};
+use crate::engine::{as_made, name_instance};
 use crate::error::Result;
-use crate::ids::ThreadId;
+use crate::ids::{ProviderInstanceId, ThreadId};
 use crate::model::{EnvironmentDescriptor, ListedProject};
 use crate::requests::refused_before;
 use crate::rpc::{GetSettings, GetThreadWork, Rpc};
@@ -95,7 +99,7 @@ use crate::turn::ThreadWork;
 use crate::{Endpoint, T3Client, T3Error};
 use broker::Slot;
 use list::{First, Passed, Refused};
-use room::{Room, Taken, weight};
+use room::{Room, Taken, length, weight};
 
 /// The folder of the gate's socket in the node's own, and the socket's name there.
 const FOLDER: &str = ".gate";
@@ -461,14 +465,10 @@ impl Call {
         let no = |tag: &str| failure(json!([{ "_tag": "Fail", "error": { "_tag": tag } }]));
         let exit = match told {
             Ok(Answer { value, read }) => {
-                let text = ends(&self.id, &success(value)).to_string();
+                let end = ends(&self.id, &success(value));
                 // What was read is let go only once there is room for it here.
-                let taken = self.behind.room.tells(text.len()).await;
-                drop(read);
-                let frame = Frame {
-                    text,
-                    _taken: Some(taken),
-                };
+                let frame = self.behind.has_room_for(&end).await;
+                drop((end, read));
                 let _ = self.tell.send(Told::End(self.id, frame)).await;
                 return;
             }
@@ -496,8 +496,10 @@ impl Call {
         let short = |value| Answer { value, read: None };
         match passed {
             Passed::Environment => {
-                let _apart = room.apart().await;
-                let now = self.client.environment().await?;
+                let client = self.client.clone();
+                let asked = async move { client.environment().await };
+                let (now, _apart) = self.kept(room.apart().await, asked).await?;
+                let now = now?;
                 Ok(short(json!({
                     "environmentId": now.environment_id,
                     "serverVersion": now.server_version,
@@ -505,20 +507,24 @@ impl Call {
                 })))
             }
             Passed::Instances => {
-                let _read = room.reads().await;
-                let held = self.client.call(GetSettings {}).await?.provider_instances;
+                let held = self.instances().await?;
                 let own = held
                     .iter()
-                    .filter(|(id, _)| bots.get(id.as_str()).is_some());
-                let shown = |instance: &Value| {
+                    .filter_map(|(id, held)| Some((id, held, bots.get(id.as_str())?)));
+                // One that is not as the node made it is shown with no program, which the connector takes for not
+                // the bot's own.
+                let shown = |instance: &Value, bot: &Registered| {
+                    let program = as_made(instance, &bot.program).then_some(&bot.program);
                     json!({
                         "driver": instance["driver"],
                         "enabled": instance["enabled"],
                         "displayName": instance["displayName"],
-                        "config": { "binaryPath": instance["config"]["binaryPath"] },
+                        "config": { "binaryPath": program },
                     })
                 };
-                let own: HashMap<_, _> = own.map(|(id, i)| (id.as_str(), shown(i))).collect();
+                let own: HashMap<_, _> = own
+                    .map(|(id, held, bot)| (id.as_str(), shown(held, &bot)))
+                    .collect();
                 Ok(short(json!({ "providerInstances": own })))
             }
             Passed::Projects => {
@@ -527,22 +533,34 @@ impl Call {
                 Ok(short(json!({ "projects": all })))
             }
             Passed::Name { instance, name } => {
-                let _read = room.reads().await;
-                name_instance(&self.client, bots, &instance, &name).await?;
+                let (client, bots) = (self.client.clone(), bots.clone());
+                let named = async move { name_instance(&client, &bots, &instance, &name).await };
+                self.kept(room.reads().await, named).await?.0?;
                 Ok(short(Value::Null))
             }
             Passed::Once {
                 tag,
                 payload,
                 first,
+                names,
             } => {
                 let mut turn = None;
                 if let Some(thread) = first.thread() {
-                    let mut in_doubt = self.behind.turn_in(thread).await;
-                    self.settle(thread, &mut in_doubt).await?;
-                    turn = Some(in_doubt);
+                    turn = Some(self.behind.turn_in(thread).await);
                 }
-                self.holds(first).await?;
+                // Before the look, so that nothing is waited for between that and the command.
+                let mut going = match tag {
+                    list::READ => Vec::new(),
+                    _ if list::only_stops(&payload) => {
+                        let thread = payload["threadId"].as_str().unwrap_or_default();
+                        room.stops(thread).await
+                    }
+                    _ => room.commands().await,
+                };
+                if let (Some(thread), Some(in_doubt)) = (first.thread(), &mut turn) {
+                    going = self.settle(thread, in_doubt, going).await?;
+                }
+                self.holds(first, names).await?;
                 let read = match tag {
                     list::READ => Some(room.reads().await),
                     _ => None,
@@ -557,7 +575,7 @@ impl Call {
                 // what it was asked all the same, and the next to look must see it done.
                 tokio::spawn(async move {
                     // What it was asked with and the connection it goes by are there as long as this is.
-                    let _until_it_is_over = (taken, place);
+                    let _until_it_is_over = (taken, place, going);
                     let mut asked = pin!(transport.unary(tag, payload, Slot::untracked()));
                     let answer = match timeout(TURN_MAX, &mut asked).await {
                         Ok(answer) => {
@@ -576,12 +594,11 @@ impl Call {
                             }
                         }
                     };
-                    let _ = tell.send(answer);
+                    // With what was read goes its place.
+                    let _ = tell.send(answer.map(|value| Answer { value, read }));
                 });
                 let answer = told.await.unwrap_or(Err(CallError::Disconnected));
-                answer
-                    .map(|value| Answer { value, read })
-                    .map_err(Not::Done)
+                answer.map_err(Not::Done)
             }
             Passed::Follow { .. } => unreachable!("a stream is followed"),
         }
@@ -591,30 +608,52 @@ impl Call {
     /// done yet. T3 Code does one command under an id, and keeps for ever what it answered. So the id goes once
     /// more, on a command that can do nothing: to take back a turn that is none. Either T3 Code did the first
     /// and says so, or it refuses this one and with it the first, whenever that comes.
-    async fn settle(&self, thread: &str, in_doubt: &mut InDoubt) -> std::result::Result<(), Not> {
+    ///
+    /// `going` is the place of the command that this is done for, which comes back.
+    async fn settle(
+        &self,
+        thread: &str,
+        in_doubt: &mut InDoubt,
+        mut going: Vec<Taken>,
+    ) -> std::result::Result<Vec<Taken>, Not> {
         let Some(id) = in_doubt.as_deref() else {
-            return Ok(());
+            return Ok(going);
         };
-        let transport = &self.client.connection.transport;
         // The first refusal may be of T3 Code's own trouble and leave no trace. The second tells.
         for _ in 0..2 {
             let void = list::void(id, thread);
-            let asked = transport.unary(list::COMMAND, void, Slot::untracked());
-            match timeout(TURN_MAX, asked).await {
-                Ok(Err(CallError::Failure(cause))) if !refused_before(&cause[0]["error"]) => {}
-                Ok(Ok(_) | Err(CallError::Failure(_))) => {
+            let transport = self.client.connection.transport.clone();
+            let asked = async move {
+                transport
+                    .unary(list::COMMAND, void, Slot::untracked())
+                    .await
+            };
+            let Ok(told) = timeout(TURN_MAX, self.kept(going, asked)).await else {
+                break;
+            };
+            let (told, back) = told?;
+            going = back;
+            match told {
+                Err(CallError::Failure(cause)) if !refused_before(&cause[0]["error"]) => {}
+                Ok(_) | Err(CallError::Failure(_)) => {
                     *in_doubt = None;
-                    return Ok(());
+                    return Ok(going);
                 }
-                Ok(Err(gone)) => return Err(Not::Done(gone)),
-                Err(_) => break,
+                Err(gone) => return Err(Not::Done(gone)),
             }
         }
         Err(Not::Answered)
     }
 
     /// Sees that what must be so before the command goes is so.
-    async fn holds(&self, first: First) -> std::result::Result<(), Not> {
+    async fn holds(&self, first: First, names: Option<String>) -> std::result::Result<(), Not> {
+        let mut bots = Bots::default();
+        if names.is_some() || matches!(first, First::IsABots { .. }) {
+            bots = self.as_registered().await?;
+        }
+        if names.is_some_and(|named| bots.get(&named).is_none()) {
+            return Err(Not::Passed(Refused::Changed));
+        }
         let (is_so, else_) = match first {
             First::Nothing => return Ok(()),
             First::ProjectIsOf { project, folder } => {
@@ -636,10 +675,11 @@ impl Call {
             First::IsABots { thread, of } => {
                 let fields = ["runs", "providerSessions", "runtimeRequests"];
                 let read = json!({ "threadId": thread, "fields": fields });
-                let _read = self.behind.room.reads().await;
-                let bots = self.as_registered().await?;
-                let transport = &self.client.connection.transport;
-                let now = transport.unary(list::READ, read, Slot::untracked()).await;
+                let transport = self.client.connection.transport.clone();
+                let asked =
+                    async move { transport.unary(list::READ, read, Slot::untracked()).await };
+                let reads = self.behind.room.reads().await;
+                let (now, _read) = self.kept(reads, asked).await?;
                 let is_so = match now {
                     Ok(now) => list::is_a_bots(&now, &of, &bots),
                     Err(CallError::Failure(_)) => false,
@@ -654,30 +694,63 @@ impl Call {
         }
     }
 
-    /// The bots whose instance still starts the program that the node registered. Someone at T3 Code can have
-    /// put another there, which no jail confines.
-    async fn as_registered(&self) -> Result<Bots> {
-        let held = self.client.call(GetSettings {}).await?.provider_instances;
+    /// The bots whose instance is still as the node made it. Someone at T3 Code can have put another program there,
+    /// or changed what the program runs with, and no jail confines that.
+    async fn as_registered(&self) -> std::result::Result<Bots, Not> {
         let bots = Bots::default();
-        for (id, instance) in &held {
+        for (id, instance) in &self.instances().await? {
             let known = self.behind.bots.get(id.as_str());
-            if let Some(bot) = known.filter(|bot| program_of(instance) == Some(bot.program.clone()))
-            {
+            if let Some(bot) = known.filter(|bot| as_made(instance, &bot.program)) {
                 bots.put(id.as_str(), bot);
             }
         }
         Ok(bots)
     }
 
-    async fn work(&self, thread: String) -> Result<ThreadWork> {
-        let _read = self.behind.room.reads().await;
-        let asked = GetThreadWork::new(ThreadId::new(thread));
-        self.client.call(asked).await
+    async fn instances(&self) -> std::result::Result<BTreeMap<ProviderInstanceId, Value>, Not> {
+        let client = self.client.clone();
+        let asked = async move { client.call(GetSettings {}).await };
+        let reads = self.behind.room.reads().await;
+        Ok(self.kept(reads, asked).await?.0?.provider_instances)
     }
 
-    async fn projects(&self) -> Result<Vec<ListedProject>> {
-        let _apart = self.behind.room.apart().await;
-        projects(&self.behind.endpoint, &self.behind.session).await
+    async fn work(&self, thread: String) -> std::result::Result<ThreadWork, Not> {
+        let client = self.client.clone();
+        let asked = async move { client.call(GetThreadWork::new(ThreadId::new(thread))).await };
+        let reads = self.behind.room.reads().await;
+        Ok(self.kept(reads, asked).await?.0?)
+    }
+
+    async fn projects(&self) -> std::result::Result<Vec<ListedProject>, Not> {
+        let behind = self.behind.clone();
+        let asked = async move { projects(&behind.endpoint, &behind.session).await };
+        let apart = self.behind.room.apart().await;
+        Ok(self.kept(apart, asked).await?.0?)
+    }
+
+    /// Asks T3 Code by itself, with the room it takes, which comes back with the answer. A caller that leaves or takes
+    /// it back does not make T3 Code stop, so the room stays taken until T3 Code is done, or had [`TURN_MAX`].
+    async fn kept<T: Send + 'static, R: Send + 'static>(
+        &self,
+        room: R,
+        asked: impl Future<Output = T> + Send + 'static,
+    ) -> std::result::Result<(T, R), Not> {
+        let place = self.place.clone();
+        let (mut tell, told) = oneshot::channel();
+        tokio::spawn(async move {
+            let mut asked = pin!(asked);
+            let answer = match timeout(TURN_MAX, &mut asked).await {
+                Ok(answer) => answer,
+                Err(_) => tokio::select! {
+                    answer = &mut asked => answer,
+                    () = tell.closed() => return,
+                },
+            };
+            drop(place);
+            let _ = tell.send((answer, room));
+        });
+        let gone = |_| Not::Done(CallError::Disconnected);
+        told.await.map_err(gone)
     }
 
     /// Hands on each part of the stream once the one before it was taken. What comes meanwhile is asked for
@@ -690,24 +763,31 @@ impl Call {
         mut acked: mpsc::Receiver<()>,
     ) -> std::result::Result<(), Not> {
         let room = &self.behind.room;
-        let Some(_follows) = room.follows() else {
+        let thread = payload["threadId"].as_str().unwrap_or_default();
+        let Some(follows) = room.follows(thread) else {
             return Err(Not::Passed(Refused::Room));
         };
         // The first part is the whole thread.
-        let mut read = Some(room.reads().await);
-        let mut stream = self.client.connection.transport.stream(tag, payload, None);
-        let (mut held, mut taken, mut end) = (Vec::new(), true, None);
+        let read = room.reads().await;
+        let transport = self.client.connection.transport.clone();
+        let opening = async move {
+            let mut stream = transport.stream(tag, payload, None);
+            let first = stream.next_chunk().await;
+            (stream, first)
+        };
+        let ((mut stream, first), (_follows, read)) = self.kept((follows, read), opening).await?;
+        let mut held = match first {
+            Some(first) => first.map_err(Not::Done)?,
+            None => return Ok(()),
+        };
+        let (mut read, mut taken, mut end) = (Some(read), true, None);
         let mut room_of_held = Vec::new();
         loop {
             if taken && !held.is_empty() {
                 let values = std::mem::take(&mut held);
                 let part = json!({ "_tag": "Chunk", "requestId": self.id, "values": values });
-                let text = part.to_string();
+                let frame = self.behind.has_room_for(&part).await;
                 drop(part);
-                let frame = Frame {
-                    _taken: Some(room.tells(text.len()).await),
-                    text,
-                };
                 room_of_held.clear();
                 drop(read.take());
                 if self.tell.send(Told::Part(frame)).await.is_err() {
@@ -734,9 +814,6 @@ impl Call {
                     Some(()) => taken = true,
                     None => return Err(Not::Done(CallError::Disconnected)),
                 },
-            }
-            if end.is_some() {
-                drop(read.take());
             }
         }
     }
@@ -780,6 +857,15 @@ impl Behind {
         let taken = self.room.hears(weight);
         let taken = taken.map_err(|()| Not::Passed(Refused::Room))?;
         Ok(Heeded { passed, taken })
+    }
+
+    /// Makes this a frame once there is room for it.
+    async fn has_room_for(&self, value: &Value) -> Frame {
+        let taken = self.room.tells(length(value)).await;
+        Frame {
+            text: value.to_string(),
+            _taken: Some(taken),
+        }
     }
 
     /// Waits for the commands before it in this thread. Those that only stop do not come here: they wait for

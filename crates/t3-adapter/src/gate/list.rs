@@ -56,6 +56,8 @@ pub(super) enum Passed {
         tag: &'static str,
         payload: Value,
         first: First,
+        /// The instance that it names, which is to be as the node made it.
+        names: Option<String>,
     },
     /// The same, for a stream.
     Follow {
@@ -168,6 +170,8 @@ pub(super) enum Refused {
     Shape(&'static str),
     /// It names an instance that is no bot's of this node.
     Instance,
+    /// It names an instance of a bot's that is not as the node made it.
+    Changed,
     /// It names a folder, a project or a session that is not the bot's.
     Place,
     /// The thread, or what asks or waits there, is on an instance that is no bot's of this node.
@@ -188,6 +192,9 @@ impl std::fmt::Display for Refused {
             Self::Call => f.write_str("a call that is not on the list"),
             Self::Shape(call) => write!(f, "`{call}` with something that is not on the list"),
             Self::Instance => f.write_str("a provider instance that is no bot's of this node"),
+            Self::Changed => f.write_str(
+                "a command for a bot whose provider instance someone changed in the engine. A start of this node puts it right, or says why not",
+            ),
             Self::Place => f.write_str("a folder, a project or a session that is not the bot's"),
             Self::Elsewhere => f.write_str(
                 "a command for a thread that is on another provider instance than a bot's",
@@ -245,7 +252,7 @@ pub(super) fn judge(tag: &str, payload: Value, bots: &Bots) -> Result<Passed, Re
             let fields: Vec<_> = asked.fields.iter().map(String::as_str).collect();
             match fields[..] {
                 [] | ["runs", "providerSessions"] | ["runs", "messages"] => {
-                    once(READ, &asked, First::Nothing)
+                    once(READ, &asked, First::Nothing, None)
                 }
                 _ => Err(Refused::Shape(READ)),
             }
@@ -274,12 +281,12 @@ pub(super) fn judge(tag: &str, payload: Value, bots: &Bots) -> Result<Passed, Re
             if *workspace_root != folder {
                 return Err(Refused::Place);
             }
-            once(PROJECT, &asked, First::Nothing)
+            once(PROJECT, &asked, First::Nothing, Some(&of.instance_id))
         }
         COMMAND => {
             let asked: Command = read(COMMAND, payload)?;
             let first = asked.judge(bots)?;
-            once(COMMAND, &asked, first)
+            once(COMMAND, &asked, first, asked.names())
         }
         _ => Err(Refused::Call),
     }
@@ -394,7 +401,41 @@ enum Command {
     },
 }
 
+/// Whether this command only ends something. Those have room of their own, and wait for no other.
+pub(super) fn only_stops(payload: &Value) -> bool {
+    let stops = ["run.interrupt", "queued-run.cancel", "thread.stop"];
+    stops.iter().any(|stop| payload["type"] == *stop)
+}
+
 impl Command {
+    /// The instance it names. All that can hold a selection are here by name, so that a new one is not forgotten.
+    fn names(&self) -> Option<&String> {
+        match self {
+            Self::CreateThread {
+                model_selection: of,
+                ..
+            }
+            | Self::Send {
+                model_selection: of,
+                ..
+            }
+            | Self::SetInstance {
+                model_selection: of,
+                ..
+            } => Some(&of.instance_id),
+            Self::SetMode { .. }
+            | Self::Set { .. }
+            | Self::Stop { .. }
+            | Self::GoOn { .. }
+            | Self::EndTurn { .. }
+            | Self::TakeBack { .. }
+            | Self::EndSession { .. }
+            | Self::PutAway { .. }
+            | Self::Answer { .. }
+            | Self::PutAside { .. } => None,
+        }
+    }
+
     /// What its fields cannot tell by themselves.
     fn judge(&self, bots: &Bots) -> Result<First, Refused> {
         let folder = |of: &Selection| bots.folder(&of.instance_id).ok_or(Refused::Instance);
@@ -642,11 +683,17 @@ fn written(asked: &impl Serialize) -> Value {
     serde_json::to_value(asked).expect("what was read from JSON is JSON")
 }
 
-fn once(tag: &'static str, asked: &impl Serialize, first: First) -> Result<Passed, Refused> {
+fn once(
+    tag: &'static str,
+    asked: &impl Serialize,
+    first: First,
+    names: Option<&String>,
+) -> Result<Passed, Refused> {
     Ok(Passed::Once {
         tag,
         payload: written(asked),
         first,
+        names: names.cloned(),
     })
 }
 

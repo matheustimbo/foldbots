@@ -810,9 +810,16 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   nothing go on. Each session in `providerSessions` has its `providerInstanceId`, and a request that is
   `live` names its session. A stop, an interrupt and a turn taken back pass.
   (`on_the_owners_own_instance_the_gate_only_stops`)
-  A bot's instance that starts another program than the node registered counts as no bot's. The gate reads the
-  settings for it before each such command, and someone can still change them between that and the command.
-  (`nothing_begins_on_a_bots_instance_that_starts_another_program`, with the stand-in alone)
+  A bot's instance that is not as the node made it counts as no bot's: neither the one the thread is on, nor one that
+  a command names. All of it is compared but its name, its colour and whether it is on, and a field that is empty
+  counts as none. The program is not enough: on 0.1.17 T3 Code keeps an instance as it was
+  given, its `environment` reaches the program, and `homePath` becomes its `CLAUDE_CONFIG_DIR`. What `launchArgs` does
+  was not seen, and it is compared too. The gate reads the settings for it before each such command. Someone can
+  still change them after that look, and T3 Code starts a turn with what the instance is when the turn begins. For a
+  turn that waits behind another, that is as late as the other ends.
+  (`nothing_begins_on_a_bots_instance_that_starts_another_program`,
+  `nothing_names_a_bots_instance_that_starts_another_program`,
+  `an_instance_with_more_than_the_node_gave_it_is_no_bots`, with the stand-in alone)
 - **What a message lets go.** A user's `message.dispatch` lets all go on that the thread holds, each turn on
   the instance it was queued with. So the gate lets none pass while a turn there runs or waits for an
   instance that is no bot's. The connector takes such a turn back, and the message goes after.

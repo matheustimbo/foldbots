@@ -65,6 +65,10 @@ pub struct State {
     pub no_settings: bool,
     /// How many times a thread was read.
     pub reads: usize,
+    /// The calls of this name and the commands of this type are taken and get no answer.
+    pub mute: Vec<&'static str>,
+    /// How many of those came.
+    pub muted: usize,
     /// How many parts of streams were taken.
     pub acks: usize,
     /// The list of projects fails.
@@ -604,6 +608,13 @@ impl Shared {
     fn call(&self, frame: &Value) -> Option<Result<Value, Value>> {
         let payload = &frame["payload"];
         let mut state = self.state();
+        if [&frame["tag"], &payload["type"]]
+            .iter()
+            .any(|name| state.mute.iter().any(|mute| **name == *mute))
+        {
+            state.muted += 1;
+            return None;
+        }
         match frame["tag"].as_str().expect("a tag") {
             "server.getSettings" | "server.updateSettings" if state.no_settings => {
                 Some(Err(json!({ "_tag": "ServerSettingsError" })))
@@ -1098,6 +1109,13 @@ async fn speak(shared: Arc<Shared>, mut ws: Socket) {
                 let id = frame["id"].as_str().expect("an id").to_owned();
                 if frame["tag"] == "orchestration.subscribeThread" {
                     let thread = frame["payload"]["threadId"].as_str().expect("a thread");
+                    // As the real one does, seen on 0.1.17.
+                    if !shared.state().threads.contains_key(thread) {
+                        let none = json!([{ "_tag": "Fail", "error": { "_tag": "NoThread" } }]);
+                        let exit = json!({ "_tag": "Failure", "cause": none });
+                        send(&mut ws, json!({ "_tag": "Exit", "requestId": id, "exit": exit })).await;
+                        continue;
+                    }
                     late.push((id, thread.to_owned()));
                     show(&shared, &mut ws, &mut late, &mut follows).await;
                     continue;

@@ -17,6 +17,7 @@ Plan for 20 minutes. The first `setup` is the longest wait: it downloads the too
 - **Nothing stops a bot that wants to give the token away.** Put nothing private in its folder, and do not send it to read pages or files from people you do not trust. If you think the token got out, go to [section 9](#9-if-you-think-the-token-got-out).
 - **A device you let in can put a bot in almost any folder of your home.** See [what the app shows, and what a stolen phone means](#what-the-app-shows-and-what-a-stolen-phone-means).
 - **What the bot asks comes to you as a card**, and the bot waits for your answer. What cannot be shown to you whole is refused by itself: you see no card, and the bot is told why.
+- **The program that your devices talk to, `foldbots-central`, has no wall.** It runs as you, beside your T3 Code. It checks each request. But were there a mistake in it that let someone run a program of theirs in its place, that program could do on this computer what you can, also read the key with which FoldBots speaks to T3 Code. So let in only devices of your own.
 - **It uses your plan.** What the bot does counts in your Claude usage.
 - If you look into the bot's folder, use `ls` and `cat`. Do not run your own `git` there: the bot can write files that a customised git would run.
 

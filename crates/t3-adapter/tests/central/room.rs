@@ -12,6 +12,7 @@ use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::gate::{Raw, message, refused, thread};
+use super::t3::Thread;
 use super::{Lab, file, instance};
 use crate::owner::soon;
 
@@ -319,6 +320,207 @@ async fn nothing_begins_on_a_bots_instance_that_starts_another_program() {
     lab.t3.state().instances[&instance("lia")] = own;
     let sent = raw.commands("message.dispatch", message("oi")).await;
     sent.expect("its own again");
+}
+
+/// A bot's instance counts only as the node made it: what else it holds can change what runs there. How it looks
+/// cannot.
+#[tokio::test]
+async fn an_instance_with_more_than_the_node_gave_it_is_no_bots() {
+    let (lab, mut raw) = at_work().await;
+    let own = lab.t3.state().instances[&instance("lia")].clone();
+    let mut sends = 0;
+    for (field, value, passes) in [
+        (
+            "/environment",
+            json!([{ "name": "LD_PRELOAD", "value": "/x" }]),
+            false,
+        ),
+        ("/driver", json!("codex"), false),
+        ("/config/homePath", json!("/x"), false),
+        ("/config/launchArgs", json!("--x"), false),
+        ("/somethingNew", json!(1), false),
+        ("/environment", json!([]), true),
+        ("/config/homePath", json!(""), true),
+        ("/accentColor", json!("#112233"), true),
+        ("/displayName", json!("Lia"), true),
+    ] {
+        let mut changed = own.clone();
+        let (at, name) = field.rsplit_once('/').expect("a path");
+        changed.pointer_mut(at).expect("it is there")[name] = value;
+        lab.t3.state().instances[&instance("lia")] = changed;
+        let shown = raw.answer("server.getSettings", json!({})).await;
+        let shown = &shown.expect("read")["providerInstances"][instance("lia")];
+        // The connector goes by this, and says that the instance is not the bot's own.
+        assert_eq!(shown["config"]["binaryPath"].is_string(), passes, "{field}");
+        sends += 1;
+        let mut words = message("oi");
+        words["messageId"] = json!(format!("foldbots-m{sends}"));
+        let sent = raw.commands("message.dispatch", words).await;
+        assert_eq!(sent.is_ok(), passes, "{field}: {sent:?}");
+    }
+}
+
+/// What a command names need not be what the thread is on.
+#[tokio::test]
+async fn nothing_names_a_bots_instance_that_starts_another_program() {
+    let (lab, mut raw) = at_work().await;
+    lab.t3.state().instances[&instance("teo")]["config"]["binaryPath"] =
+        json!("/usr/local/bin/claude");
+    lab.t3.state().projects.push(
+        json!({ "id": "of-teo", "title": "x", "workspaceRoot": lab.at("teo-project"), "deletedAt": null }),
+    );
+    let of = json!({ "instanceId": instance("teo"), "model": "lab-model" });
+    let mut to_teo = message("oi");
+    to_teo["modelSelection"] = of.clone();
+    let mut made = thread("of-teo", "teo");
+    made["threadId"] = json!("foldbots-t2");
+    for (kind, over) in [
+        ("message.dispatch", to_teo),
+        (
+            "thread.model-selection.set",
+            json!({ "modelSelection": of }),
+        ),
+        ("thread.create", made),
+    ] {
+        let before = lab.t3.done(kind).len();
+        assert_eq!(raw.commands(kind, over).await, refused(), "{kind}");
+        assert_eq!(lab.t3.done(kind).len(), before, "{kind}");
+    }
+    let project = json!({
+        "type": "project.create", "commandId": "foldbots-p1", "projectId": "foldbots-p",
+        "title": "x", "workspaceRoot": lab.at("teo-project"),
+        "createWorkspaceRootIfMissing": false, "defaultModelSelection": of
+    });
+    assert_eq!(raw.answer("projects.mutate", project).await, refused());
+}
+
+/// Asks this and takes it back at once, many times.
+async fn asks_and_takes_back(raw: &mut Raw, tag: &str, payload: impl Fn(usize) -> Value) {
+    for n in 0..300 {
+        let id = raw.asks(tag, payload(n)).await;
+        // It goes on its way first.
+        if n % 20 == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        raw.says(json!({ "_tag": "Interrupt", "requestId": id }))
+            .await;
+        raw.hears().await.expect("its end");
+    }
+}
+
+/// What a caller takes back T3 Code still works at, so it counts until T3 Code is done or has had its time.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_taken_back_keeps_its_room() {
+    let title = |n: usize| {
+        json!({
+            "type": "thread.metadata.update", "threadId": "foldbots-t",
+            "commandId": format!("foldbots-n{n}"), "title": "x"
+        })
+    };
+    let archive = |n: usize| {
+        json!({
+            "type": "thread.archive", "threadId": format!("foldbots-t{n}"),
+            "commandId": format!("foldbots-n{n}")
+        })
+    };
+    let read = |_| json!({ "threadId": "foldbots-t", "fields": [] });
+    let settings = |_| json!({});
+    let stop = |n: usize| {
+        json!({
+            "type": "thread.stop", "threadId": "foldbots-t", "commandId": format!("foldbots-n{n}")
+        })
+    };
+    type Asked<'a> = &'a dyn Fn(usize) -> Value;
+    let cases: [(&'static str, &str, Asked, usize); 5] = [
+        (READ, READ, &read, 8),
+        // The look before a command reads too.
+        (READ, COMMAND, &archive, 8),
+        ("server.getSettings", "server.getSettings", &settings, 8),
+        ("thread.metadata.update", COMMAND, &title, 64),
+        // Of one thread. The stops of the others go on.
+        ("thread.stop", COMMAND, &stop, 8),
+    ];
+    for (mute, tag, payload, most) in cases {
+        let (lab, mut raw) = at_work().await;
+        lab.t3.state().mute = vec![mute];
+        asks_and_takes_back(&mut raw, tag, payload).await;
+        let came = lab.t3.state().muted;
+        assert!((1..=most).contains(&came), "{came} of {mute} by {tag}");
+        let mut end = self::stop();
+        if mute == "thread.stop" {
+            // It is refused by T3 Code, for there is no such thread. That it answers is what counts.
+            end["threadId"] = json!("foldbots-other");
+            let told = raw.answer(COMMAND, end).await;
+            assert_eq!(told, Err(json!("OrchestrationV2DispatchCommandError")));
+        } else {
+            raw.answer(COMMAND, end).await.expect("it stops");
+        }
+    }
+}
+
+/// So many follow one thread, and so many all of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_have_a_bound_for_a_thread_and_for_all() {
+    let (lab, mut raw) = at_work().await;
+    let follow = "orchestration.subscribeThread";
+    for _ in 0..4 {
+        raw.asks(follow, json!({ "threadId": "foldbots-t" })).await;
+        assert_eq!(raw.hears().await.expect("the thread")["_tag"], "Chunk");
+    }
+    let fifth = raw
+        .answer(follow, json!({ "threadId": "foldbots-t" }))
+        .await;
+    assert_eq!(fifth, Err(no_answer()));
+    // One that ends makes room.
+    raw.says(json!({ "_tag": "Interrupt", "requestId": "2" }))
+        .await;
+    raw.hears().await.expect("its end");
+    soon(async {
+        loop {
+            raw.asks(follow, json!({ "threadId": "foldbots-t" })).await;
+            if raw.hears().await.expect("an answer")["_tag"] == "Chunk" {
+                break;
+            }
+        }
+    })
+    .await;
+
+    for n in 0..600 {
+        let id = match n {
+            0..500 => format!("foldbots-a{n}"),
+            _ => format!("foldbots-b{}", n - 500),
+        };
+        let mut made = Thread::default();
+        made.about = lab.t3.state().threads["foldbots-t"].about.clone();
+        made.about["id"] = json!(id);
+        lab.t3.state().threads.insert(id, made);
+    }
+    let mut other = Raw::open(&lab).await;
+    for n in 0..500 {
+        let of = json!({ "threadId": format!("foldbots-a{n}") });
+        raw.asks(follow, of).await;
+        if n < 100 {
+            let of = json!({ "threadId": format!("foldbots-b{n}") });
+            other.asks(follow, of).await;
+        }
+    }
+    // 604 were asked for.
+    let mut refused = 0;
+    let mut opened = 4;
+    while refused + opened < 604 {
+        let told = tokio::select! {
+            told = raw.hears() => told,
+            told = other.hears() => told,
+        };
+        let exit = told.expect("an answer");
+        if exit["_tag"] == "Chunk" {
+            opened += 1;
+            continue;
+        }
+        assert_eq!(exit["exit"]["cause"][0]["error"]["_tag"], no_answer());
+        refused += 1;
+    }
+    assert_eq!((opened, refused), (512, 92));
 }
 
 /// A caller that asks, takes it back and takes no end of it: with so many ends for it, its connection goes.

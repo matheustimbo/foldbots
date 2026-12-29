@@ -379,6 +379,33 @@ pub(crate) fn program_of(instance: &Value) -> Option<PathBuf> {
     instance["config"]["binaryPath"].as_str().map(PathBuf::from)
 }
 
+/// Whether an instance is as the node made it, but for how it looks. Its environment, its folder of settings and its
+/// arguments can change what runs there as much as its program can, and so may what T3 Code gets later. A field that
+/// is there and says nothing changes nothing.
+pub(crate) fn as_made(instance: &Value, program: &Path) -> bool {
+    let looks = ["enabled", "displayName", "accentColor"];
+    let empty = |value: &Value| match value {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(all) => all.is_empty(),
+        Value::Object(all) => all.is_empty(),
+        _ => false,
+    };
+    let known = |(name, value): (&String, &Value)| match name.as_str() {
+        "driver" => true,
+        "config" => value.as_object().is_some_and(|config| {
+            let mut all = config.iter();
+            all.all(|(name, value)| name == "binaryPath" || empty(value))
+        }),
+        name => looks.contains(&name) || empty(value),
+    };
+    program_of(instance).as_deref() == Some(program)
+        && instance["driver"] == BOT_DRIVER
+        && instance
+            .as_object()
+            .is_some_and(|all| all.iter().all(known))
+}
+
 /// Whether an instance starts the program the node made, which is what makes it the node's.
 fn starts(instance: &Value, start: &ProviderStart) -> bool {
     program_of(instance).as_ref() == Some(&start.program)
@@ -409,7 +436,7 @@ pub(crate) async fn name_instance(
     let held = client.call(GetSettings {}).await?.provider_instances;
     let ours = held
         .get(&id)
-        .filter(|held| program_of(held).as_ref() == Some(&bot.program))
+        .filter(|held| as_made(held, &bot.program))
         .and_then(|held| ProviderInstance::deserialize(held).ok());
     let Some(mut instance) = ours else {
         return Ok(());
