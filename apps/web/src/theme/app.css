@@ -1738,18 +1738,6 @@ button:disabled {
   opacity: 1;
 }
 
-.empty-side-keys {
-  display: none;
-  margin-top: 14px;
-  color: var(--fb-color-faint);
-}
-
-@media (hover: hover) {
-  .empty-side-keys {
-    display: block;
-  }
-}
-
 /* ---- Conversation */
 
 .conversation {

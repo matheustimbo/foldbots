@@ -770,7 +770,6 @@ export const ptBR = {
     chooseWaiting: (n: number) => plural(n, "Abra a conversa para ver o pedido.", "Escolha um deles para abrir a conversa."),
     choose: "Escolha alguém na lista para conversar.",
     working: (names: string, n: number) => `${names} ${plural(n, "está", "estão")} trabalhando.`,
-    keys: "No teclado, as setas andam na lista e Enter abre.",
     open: (name: string) => `Abrir a conversa com ${name}`,
   },
   away: {

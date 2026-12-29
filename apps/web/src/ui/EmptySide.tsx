@@ -36,7 +36,6 @@ export function EmptySide({ state, size, onOpen }: { state: ClientState; /** Of 
       <h2 className="fb-text-empty-side wraps">{n === 0 ? t.home.noneWaiting : t.empty.waiting(names(standing.map((row) => row.bot)), n)}</h2>
       <p className="fb-text-hint wraps">{n === 0 ? t.empty.choose : t.empty.chooseWaiting(n)}</p>
       {atWork.length > 0 && <p className="fb-text-hint wraps">{t.empty.working(names(atWork), atWork.length)}</p>}
-      <p className="empty-side-keys fb-text-aside">{t.empty.keys}</p>
     </section>
   );
 }

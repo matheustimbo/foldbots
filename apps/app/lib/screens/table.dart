@@ -166,6 +166,13 @@ Widget noBotYet({bool beside = false}) =>
 
 /// What the drawer has, and the menus over the list.
 Widget placesMenu({required void Function(ChannelId channelId) open}) => _menu(() => menus.Places(open: open));
+
+/// The same, always there, beside the list.
+Widget placesRail({required FocusNode focusNode, required void Function(ChannelId channelId) open}) => Deferred(
+  _menus,
+  () => menus.Places.rail(focusNode: focusNode, open: open),
+  meanwhile: const SizedBox.expand(),
+);
 Widget plusMenu(Makes makes) => _menu(() => menus.PlusMenu(makes));
 Widget actionsMenu(Makes makes) => _menu(() => menus.ActionsMenu(makes));
 Widget rowMenu(HomeListState list, Bot bot, ChannelId channelId) => _menu(() => menus.RowMenu(list, bot, channelId));

@@ -141,7 +141,7 @@ class _UpdateScreenState extends State<UpdateScreen> {
                 PartName(
                   nativeWords.updateServer,
                   // With large letters it goes on under itself.
-                  aside: Flexible(
+                  aside: Expanded(
                     child: Text(
                       version,
                       style: TextStyles.hint.copyWith(color: context.talk.support),

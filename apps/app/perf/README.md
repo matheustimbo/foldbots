@@ -89,6 +89,12 @@ what the wire gained, which the client takes from the first event on.
 With the pages of the routines, the same day: the app 918,459. The limit of the app is 921,000. The pages and their sentences
 load late; what is in the first load is the client's hold of the routines, 3,300 bytes, and the ways to the pages.
 
+With the bar of the places in a wide window, on 29/12/2026: 2,578,449 with WebAssembly, of which the app 923,536, and 2,966,419
+with the JavaScript fallback. The app was at 919,147 before it. The limits rose by 3,500 and 4,500, to 924,500 and 2,579,500.
+The bar's rows and the side with nothing open load late; the room that the bar takes, and whether it has names, decide the
+first layout. Measured by leaving each out: the way that the width moves is 1,400 bytes (`TweenAnimationBuilder`), and what the late
+bar shares with the first part 1,800. Tried, and not kept: the cards of the empty side without their folded corner, no byte less.
+
 With the pictures that a bot shows, version 9 of the contract, on 29/12/2026: 2,580,698 with WebAssembly, of which the app
 925,761, and 2,976,938 with the JavaScript fallback. Before them it was 2,573,581, 918,727 and 2,962,873. The limits rose by
 7,000, to 2,582,000 and 928,000: what the pictures brought. The one of the JavaScript fallback stayed. What came into the

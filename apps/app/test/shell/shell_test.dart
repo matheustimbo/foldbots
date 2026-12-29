@@ -7,11 +7,15 @@ import 'package:app/screens/panel/panel_screen.dart';
 import 'package:app/screens/settings/settings_screen.dart';
 import 'package:app/screens/talk/talk_screen.dart';
 import 'package:app/shell/empty_side.dart';
+import 'package:app/shell/layout.dart';
 import 'package:app/shell/menus.dart';
 import 'package:app/shell/places.dart';
 import 'package:app/ui/carry.dart';
 import 'package:app/ui/moved.dart';
+import 'package:app/words/native_pt_br.dart';
 import 'package:app/words/words.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +29,7 @@ void main() {
 
   FakeClient client() => FakeClient(space([bot('Bento'), bot('Pipa'), bot('Coral')]));
   Rect at(WidgetTester tester, Type type) => tester.getRect(find.byType(type));
+  Finder inList(String name) => find.descendant(of: find.byType(HomeScreen), matching: find.text(name));
   Future<void> press(WidgetTester tester, String label) async {
     await tester.tap(find.bySemanticsLabel(label));
     await tester.pumpAndSettle();
@@ -43,11 +48,21 @@ void main() {
       expect(at(tester, EmptySide), const Rect.fromLTRB(360, 0, 720, 800));
     });
 
-    testWidgets('from 840 the list is a third of it, no less than 305 and no more than 390', (tester) async {
-      for (final (width, list) in [(840.0, 305.0), (1000.0, 320.0), (1300.0, 390.0)]) {
+    testWidgets('from 744 the places are a bar at the side, and no drawer', (tester) async {
+      for (final (width, hasBar) in [(743.0, false), (744.0, true), (1300.0, true)]) {
         await showApp(tester, client: client(), size: Size(width, 800));
+        expect(find.byType(Places), hasBar ? findsOneWidget : findsNothing, reason: '$width');
+        expect(find.byType(PlacesButton), hasBar ? findsNothing : findsOneWidget, reason: '$width');
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('from 840 the list is a third of the rest, no less than 305 and no more than 390', (tester) async {
+      for (final (width, list) in [(840.0, 305.0), (1068.0, 320.0), (1300.0, 390.0)]) {
+        await showApp(tester, client: client(), size: Size(width, 800));
+        expect(at(tester, HomeScreen).left, Rail.narrow, reason: '$width');
         expect(at(tester, HomeScreen).width, moreOrLessEquals(list), reason: '$width');
-        expect(at(tester, EmptySide), Rect.fromLTRB(list, 0, width, 800), reason: '$width');
+        expect(at(tester, EmptySide), Rect.fromLTRB(Rail.narrow + list, 0, width, 800), reason: '$width');
         await tester.pumpWidget(const SizedBox());
       }
     });
@@ -55,10 +70,10 @@ void main() {
     testWidgets('from 1200 a third column stands beside an open conversation, and only then', (tester) async {
       await showApp(tester, client: client(), size: three);
       expect(find.byType(PanelScreen), findsNothing);
-      await tester.tap(find.text('Pipa'));
+      await tester.tap(inList('Pipa'));
       await tester.pumpAndSettle();
       expect(at(tester, PanelScreen), const Rect.fromLTRB(1000, 0, 1300, 900));
-      expect(at(tester, TalkScreen), const Rect.fromLTRB(390, 0, 1000, 900));
+      expect(at(tester, TalkScreen), const Rect.fromLTRB(458, 0, 1000, 900));
     });
 
     testWidgets('the buttons and the search float over the list, near the thumb and the top', (tester) async {
@@ -109,9 +124,9 @@ void main() {
 
   testWidgets('beside the list, a conversation takes the place of the one before', (tester) async {
     final history = await showApp(tester, client: client(), size: side);
-    await tester.tap(find.text('Pipa'));
+    await tester.tap(inList('Pipa'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Coral'));
+    await tester.tap(inList('Coral'));
     await tester.pumpAndSettle();
     expect(history.length, 1);
     // From the conversation, Escape goes to its row first.
@@ -122,6 +137,68 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.byType(EmptySide), findsOneWidget);
+  });
+
+  group('the bar of the places', () {
+    testWidgets('opens to show the names, beside the rest and not over it, and the device keeps that', (tester) async {
+      final device = TestDevice();
+      await showApp(tester, client: client(), size: three, device: device);
+      final (list, side) = (at(tester, HomeScreen), at(tester, EmptySide));
+      expect(find.text(t.places.tasks), findsNothing);
+      await press(tester, nativeWords.placeNames);
+      expect(find.text(t.places.tasks), findsOneWidget);
+      expect(at(tester, HomeScreen).left, Rail.wide);
+      expect(at(tester, EmptySide), Rect.fromLTRB(at(tester, HomeScreen).right, 0, side.right, side.bottom));
+      await tester.pumpWidget(const SizedBox());
+      await showApp(tester, client: client(), size: three, device: device);
+      expect(at(tester, HomeScreen).left, Rail.wide);
+      await press(tester, nativeWords.placeNames);
+      expect(at(tester, HomeScreen), list);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('leads to the settings and back, and stays', (tester) async {
+      await showApp(tester, client: client(), size: side);
+      await press(tester, t.places.settings);
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      expect(find.byType(Places), findsOneWidget);
+      await press(tester, t.places.bots);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(tester.router.value, FixedRoute.home);
+    });
+
+    testWidgets('names the icon that is under the pointer', (tester) async {
+      await showApp(tester, client: client(), size: side);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(tester.getCenter(find.bySemanticsLabel(t.places.settings)));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.text(t.places.settings)).left, greaterThan(Rail.narrow - 10));
+      await mouse.moveTo(const Offset(700, 700));
+      await tester.pumpAndSettle();
+      expect(find.text(t.places.settings), findsNothing);
+      await mouse.removePointer();
+    });
+
+    testWidgets('has room for its names at 200% text', (tester) async {
+      await showApp(tester, client: client(), size: three, textScale: 2);
+      await press(tester, nativeWords.placeNames);
+      expect(tester.takeException(), isNull);
+      expect(tester.renderObject<RenderParagraph>(find.text(t.places.library)).didExceedMaxLines, isFalse);
+    });
+  });
+
+  testWidgets('with nobody waiting, the side has bots to talk to, and says nothing of the keyboard', (tester) async {
+    await showApp(tester, client: client(), size: three);
+    final side = find.byType(EmptySide);
+    Finder there(String text) => find.descendant(of: side, matching: find.text(text));
+    expect(there(t.home.noneWaiting), findsOneWidget);
+    for (final name in ['Bento', 'Pipa', 'Coral']) {
+      expect(there(name), findsOneWidget);
+    }
+    await tester.tap(there('Pipa'));
+    await tester.pumpAndSettle();
+    expect(tester.router.value, const TalkRoute(ChannelId('talk-Pipa')));
   });
 
   group('the places', () {

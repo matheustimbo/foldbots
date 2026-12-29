@@ -1506,7 +1506,6 @@ class EmptyWords {
       _plural(n, 'Abra a conversa para ver o pedido.', 'Escolha um deles para abrir a conversa.');
   String get choose => 'Escolha alguém na lista para conversar.';
   String working(String names, int n) => '$names ${_plural(n, 'está', 'estão')} trabalhando.';
-  String get keys => 'No teclado, as setas andam na lista e Enter abre.';
   String open(String name) => 'Abrir a conversa com $name';
 }
 

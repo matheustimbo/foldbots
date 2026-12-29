@@ -5,6 +5,7 @@
 //
 // TEXT=200% makes the text twice as large, and HEIGHT=<pixels> the window taller.
 // SIZES=320x568,1060x780 takes those windows in place of the four, and THEMES=dark only that theme.
+// RAIL=wide shows the names in the bar of the places.
 import 'dart:io';
 
 import 'chrome.dart';
@@ -21,6 +22,7 @@ Future<void> main(List<String> args) async {
           for (final size in asked.split(','))
             if (size.split('x').map(int.parse).toList() case [final width, final height]) size: (width, height),
         };
+  final rail = Platform.environment['RAIL'] ?? 'narrow';
   final themes = (Platform.environment['THEMES'] ?? 'dark,blue,light').split(',');
   final [build, out, ...hashes] = args;
   final site = await Site.serve(build);
@@ -38,6 +40,7 @@ Future<void> main(List<String> args) async {
               await tab.send('Page.addScriptToEvaluateOnNewDocument', {
                 'source':
                     "localStorage.setItem('foldbots.theme', '$theme');"
+                    "localStorage.setItem('foldbots.rail', '$rail');"
                     // Flutter takes the size of the text from the page.
                     "addEventListener('DOMContentLoaded', () => document.documentElement.style.fontSize = '$text')",
               });
