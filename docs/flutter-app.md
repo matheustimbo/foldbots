@@ -120,8 +120,8 @@ Your Apple team signs both when `~/.config/foldbots/apple-team` has its id, in o
 the project, and the scripts never guess one, say it, or install what another team signed. With no such file the Mac app is
 signed ad hoc, and there is no iPhone app.
 
-One run goes at a time. After one that was killed the next says which lock to take away, and then puts back an app that was
-being replaced. A lock of before the Mac started is taken over without a word. What a build or the iPhone says may name your certificate and your devices, so it goes to
+One run goes at a time. A lock whose process is gone is taken over, and an app that was being replaced is put back.
+What a build or the iPhone says may name your certificate and your devices, so it goes to
 `~/Library/Logs/FoldBots/`, which only you read, and the scripts say only that it failed.
 
 The login keychain gives an item to the program that made it, and tells programs apart by their signature. One that a
@@ -144,18 +144,24 @@ with nothing to do. It lives beside the app of TestFlight in `/Applications`: an
 | `foldbots-mac back` | Puts the app of before back. It stays until a commit newer than the ones already built |
 | `foldbots-mac off` | Stops it. The app and its login stay, and it says how to delete the rest |
 
-They work over ssh too: launchd does the work, in the session of the screen, where the certificate can sign.
+They work over ssh too: launchd does the work, in the session of the screen, where the certificate can sign. There the
+command has to be written whole: `ssh <mac> '~/.local/bin/foldbots-mac status'`.
 
 - **When.** It looks every 5 minutes. It takes the newest commit that passed and jumps over those before it. A commit that
   does not change the Mac app (`scripts/ci-areas.sh`) builds nothing. The first build takes some minutes, more when it has to install Flutter.
 - **While the app is open** it is never ended nor replaced. The new one waits beside it, at `FoldBots new.app`, and takes its
   place when you quit.
 - **When a build fails** the app that works stays, and macOS shows one notification for that commit. It is tried three
-  times, an hour apart, and then waits for a newer commit or for `now`. No network is no failure. Under 10 GB free, nothing is built.
+  times, an hour apart, and then waits for a newer commit or for `now`. A build that takes more than 45
+  minutes is ended, and has failed. Under 10 GB free, nothing is built.
+- **With no network** it looks again later, and does not count that as a failure. Nor does it count a Flutter that could not be
+  installed, which it tries each hour. A build that loses the network in the middle has failed. What keeps an update back for
+  six hours, other than the open app, is told once.
 - **By hand.** An app that `tool/mac_trial.sh` put there stays until the next new commit.
 
 All that it keeps is in `~/.foldbots-mac`: a clone of its own, one app of before, its state and its log. It uses no token
 and none of your git settings, and builds nothing but commits of `main` of this repository. After `off`, delete that folder when you want.
+The script brings itself up to date too, but not the file of its LaunchAgent: after a change of that, run `on` again.
 
 ### Not ported yet
 
