@@ -15,7 +15,12 @@ Apple Account of yours that is not in the team (step 6 says why).
 
 **The account has other apps? Take away and replace nothing there.** Everything below is new and of FoldBots alone.
 
-1. On the computer: `scripts/testflight-setup.sh begin`. It makes a file to give to Apple, and says where it is.
+0. In App Store Connect, **Users and Access** > [**Integrations**](https://appstoreconnect.apple.com/access/integrations/api).
+   If the page shows **Request Access**, the Account Holder has to press it and accept the terms. Apple looks at each request,
+   and that can take days: do it first. Without it step 6 gives no key. If the page shows keys, or a button to generate one,
+   there is nothing to do.
+1. On the computer: `scripts/testflight-setup.sh begin`. It puts a file to give to Apple, `FoldBots.certSigningRequest`, in
+   your Downloads. The key that belongs to it stays on the computer, so step 7 has to run there too.
 2. In [Identifiers](https://developer.apple.com/account/resources/identifiers/list): **+** > **App IDs** > **App**. Description
    `FoldBots`, Bundle ID **Explicit**, `dev.foldbots.app`. Turn on no capability. **Register**. If it is in the list
    already, go on. If Apple says that it is not available, another account has it: see [below](#the-name-devfoldbotsapp-is-taken).
@@ -26,11 +31,11 @@ Apple Account of yours that is not in the team (step 6 says why).
 5. In [App Store Connect](https://appstoreconnect.apple.com/apps): **+** > **New App**. iOS, name `FoldBots`, Portuguese (Brazil),
    bundle ID `dev.foldbots.app`, SKU `foldbots`, **Limited Access** with nobody marked. If the name is taken, any other does:
    the devices show FoldBots all the same. Then, in the app, **TestFlight** > **+** beside Internal Testing > a name,
-   **Enable automatic distribution** on > **Create** > **+** beside Testers, and add yourself.
+   **Enable automatic distribution** on > **Create**. In the group: **Invite Testers** > mark yourself > **Add**.
 6. In [Users and Access](https://appstoreconnect.apple.com/access/users): **+**, with the e-mail of your second Apple Account. Role
    **Developer** and no other. Under Apps, **FoldBots** alone. Leave out access to certificates, and leave **Generate
    Individual API Keys** on. Open the invitation in a private window and accept it as that account. There: your name, at the
-   top right > **Edit Profile** > **Individual API Key** > **Generate** > **Download**. Apple gives it one time.
+   top right > **Edit Profile** > **Individual API Key** > **Generate Key** > **Download**. Apple gives it one time.
 7. Put the three files alone in a new folder: `….cer`, `….mobileprovision` and `ApiKey_….p8`. Then
    `scripts/testflight-setup.sh finish <that folder>`. It checks that they belong together, makes the place in GitHub that
    only `main` may use, and puts them there. It shows no secret. Then send the first build with the command that it prints.
@@ -42,7 +47,7 @@ Apple Account of yours that is not in the team (step 6 says why).
 
 GitHub > **Actions** > **TestFlight** > **Run workflow**, on `main`. It takes `main` as it is, also when its checks did not
 pass. With **Send it to TestFlight** off, it builds and signs and stops there, which tries the certificate and the profile
-but not the key. Or `gh workflow run testflight.yml --ref main -f send=false`.
+but not the key. Such a try never stops a build that is to be sent. Or `gh workflow run testflight.yml --ref main -f send=false`.
 
 To stop the sending for a while: `gh variable set TESTFLIGHT --body off`. To go on: `--body on`.
 
@@ -64,7 +69,8 @@ Look at GitHub > **Actions** > **TestFlight**, the newest run.
 | All green, and nothing on the device | Apple works on a build for some minutes, at times an hour. In App Store Connect > the app > **TestFlight** it says **Processing**. If it says **Missing Compliance** or **Invalid Binary**, Apple also wrote to you by e-mail |
 | It is there, and not on the device | The group of step 5 has no automatic distribution, or the device has another Apple Account |
 
-"Re-run jobs" is safe: it takes a new number, and never puts an old app over a newer one. The logs are public, so they show
+After you cured the reason, **Re-run failed jobs** in that run works for 7 days, which is how long GitHub keeps the built app.
+Later, use **Run workflow**. Both are safe: each takes a new number, and neither puts an old app over a newer one. The logs are public, so they show
 Apple's errors without the ids and names. To read them whole you need a Mac with the certificate, not GitHub.
 
 ### Each year

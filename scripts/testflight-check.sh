@@ -102,8 +102,33 @@ due "the same by hand" due=false "$app" BY_HAND=true
 due "the newest again" due=false "$newest"
 rm "$lab/gh/jobs-5"
 due "a run whose jobs GitHub does not give" error "$newest"
+ran 6 workflow_dispatch "$newest" success
+due "the newest by hand, now that GitHub answers" due=true "$newest" BY_HAND=true
 stray="$(cd "$lab/clone" && git checkout -q -b stray && echo x >stray && git add -A && git commit -qm x && git rev-parse HEAD && git checkout -q main)"
 due "a commit that is not of main" error "$stray" BY_HAND=true
+
+# The step of the workflow that comes before any script of the commit, as it is written there.
+python3 -I - "$lab/proof.sh" <<'PY' || failed=1
+import pathlib, re, sys, textwrap
+flow = pathlib.Path(".github/workflows/testflight.yml").read_text()
+steps = re.findall(r"      - name: The commit is of main\n(?:        .*\n)*?        run: \|\n((?:          .*\n)+)", flow)
+if len(steps) != 2 or steps[0] != steps[1]:
+    sys.exit("FAIL testflight.yml has to prove that the commit is of main in both jobs, and in the same way")
+pathlib.Path(sys.argv[1]).write_text(textwrap.dedent(steps[0]))
+PY
+# proves <commit>: what the step says of a checkout of that commit.
+proves() { (cd "$lab/clone" && git checkout -q --detach "$1" && COMMIT="$1" bash -eo pipefail "$lab/proof.sh" >/dev/null 2>&1 && echo yes || echo no); }
+if [ -f "$lab/proof.sh" ]; then # without it the case above failed already
+  same "whether the newest of main is of main" yes "$(proves "$newest")"
+  same "whether an older one is of main" yes "$(proves "$first")"
+  same "whether a stray one is of main" no "$(proves "$stray")"
+  # A tag may have the name of the branch, and its pushes say so in the same field.
+  (cd "$lab/clone" && git tag main "$stray" && git push -q origin refs/tags/main)
+  same "whether a stray one is of main, with a tag of that name" no "$(proves "$stray")"
+  due "a stray commit under a tag called main" error "$stray" BY_HAND=true
+  same "whether anything is taken while such a tag is there" no "$(proves "$newest")"
+  (cd "$lab/clone" && git push -q origin :refs/tags/main && git tag -d main >/dev/null && git checkout -q main)
+fi
 
 ### What Apple gives, made up here
 
@@ -196,7 +221,7 @@ last="${*: -1}"
 echo "codesign $1 $(basename "$last")" >>"$MAC_LAB/did"
 case "$1" in
   --force)
-    while [ "$#" -gt 1 ]; do [ "$1" != --entitlements ] || cp "$2" "$last/signed"; shift; done
+    while [ "$#" -gt 1 ]; do [ "$1" != --entitlements ] || cat "$2" >"$last/signed"; shift; done
     [ "${MAC_LOSES-}" != entitlements ] || printf '<plist version="1.0"><dict/></plist>' >"$last/signed" ;;
   -d) cat "$last/signed" ;;
 esac
@@ -234,8 +259,9 @@ info = plistlib.load(open(sys.argv[1], "rb"))
 # What Xcode fills in.
 info.update(CFBundleIdentifier="dev.foldbots.app", CFBundleShortVersionString="0.1.0", CFBundleVersion="1", UIDeviceFamily=[1, 2], DTSDKName="iphoneos26.5")
 plistlib.dump(info, open(sys.argv[2], "wb"), fmt=plistlib.FMT_BINARY)
-plistlib.dump({"ApplicationProperties": {"CFBundleVersion": "1"}}, open(sys.argv[3], "wb"))
+plistlib.dump({"ApplicationProperties": {"ApplicationPath": "Applications/Runner.app", "CFBundleIdentifier": "dev.foldbots.app", "CFBundleVersion": "1"}}, open(sys.argv[3], "wb"))
 PY
+  chmod -R u=rwX,go=rX "$lab/archive"
 }
 runner=(env MAC_LAB="$mac" PATH="$mac/bin:$PATH" HOME="$mac/home" RUNNER_TEMP="$mac/temp" GITHUB_ACTIONS= GITHUB_STEP_SUMMARY=)
 mkdir -p "$mac/home" "$mac/temp"
@@ -256,6 +282,8 @@ said="$("${runner[@]}" "${signing[@]}" "$here/testflight-send.sh" sign "$lab/arc
 grep -q '^ok signed: 0.1.0 (20[0-9]*\.[0-9]*)$' <<<"$said" || fail "signing said: $said"
 if grep -qE "$team|$owner" <<<"$said"; then fail "signing names the account"; fi
 nothing_secret "signing"
+same "what of the package only its owner may read" "" "$(zipinfo "$mac/temp/foldbots-testflight/out/FoldBots.ipa" | grep -E '^[-dl]' | grep -vE '^(-rw-r--r--|-rwxr-xr-x|drwxr-xr-x)' || true)"
+same "who may enter the folder of the signing" 700 "$(stat -c %a "$mac/temp/foldbots-testflight")"
 [ "$(grep '^codesign --force' "$mac/did" | tr '\n' ' ')" = "codesign --force App.framework codesign --force Flutter.framework codesign --force Runner.app " ] || fail "the parts were not signed inside out"
 key=(ASC_KEY_ID=KEY1234567 ASC_KEY_P8=made-up ASC_ISSUER_ID=)
 "${runner[@]}" "${key[@]}" "$here/testflight-send.sh" send >/dev/null || fail "sending failed"
@@ -314,13 +342,23 @@ for broken in 'del i["ITSAppUsesNonExemptEncryption"]|ITSAppUsesNonExemptEncrypt
   refuses "an app with ${broken%|*}" "${broken#*|}" "${check[@]}"
 done
 archive
+python3 -I "$here/testflight-app.py" "$lab/archive" 0.1.0 >/dev/null || fail "a good archive was refused"
+python3 -I -c 'import plistlib, sys; plistlib.dump({}, open(sys.argv[1], "wb"))' "$lab/archive/Info.plist"
+refuses "an archive that cannot be exported" ApplicationProperties python3 -I "$here/testflight-app.py" "$lab/archive" 0.1.0
+refuses "signing an archive that cannot be exported" ApplicationProperties "${runner[@]}" "${signing[@]}" "$here/testflight-send.sh" sign "$lab/archive" 0.1.0
+clean
+archive
+cp "$app/Info.plist" "$lab/outside.plist"
+ln -sf "$lab/outside.plist" "$app/Info.plist"
+refuses "an archive whose Info.plist leads elsewhere" "is a link" python3 -I "$here/testflight-app.py" "$lab/archive" 0.1.0
+archive
 rm "$app/Frameworks/Flutter.framework/PrivacyInfo.xcprivacy"
 refuses "an app without Flutter's manifest" "privacy manifest of Flutter" "${check[@]}"
 
 ### The owner's script
 
 home="$lab/home"
-mkdir "$home"
+mkdir -p "$home/Downloads"
 cat >"$lab/gh/gh-setup" <<'STAND'
 #!/usr/bin/env bash
 # Keeps what it is given in files, and every argument.
@@ -344,6 +382,8 @@ chmod +x "$lab/setup/gh"
 owner_runs=(env HOME="$home" GH_LAB="$lab/setup" PATH="$lab/setup:$PATH" FOLDBOTS_REPOSITORY=x/y "$here/testflight-setup.sh")
 "${owner_runs[@]}" begin >/dev/null || fail "begin failed"
 request="$home/.config/foldbots/testflight/FoldBots.certSigningRequest"
+cmp -s "$request" "$home/Downloads/FoldBots.certSigningRequest" || fail "the request is not where a person finds it"
+same "what of ours is in Downloads" FoldBots.certSigningRequest "$(ls "$home/Downloads")"
 same "who reads the key" 600 "$(stat -c %a "$home/.config/foldbots/testflight/key.pem")"
 sum="$(sha256sum "$request")"
 "${owner_runs[@]}" begin >/dev/null
@@ -417,8 +457,16 @@ flow = flows["testflight.yml"]
 before, send = flow.split("\n  send:\n")
 if "secrets." in before or "environment:" in before or "pull_request" in flow or "secrets: inherit" in flow:
     wrong.append("testflight.yml gives a secret to more than the job send")
-if set(re.findall(r"run: (?!tar )(\S+)", send)) != {"scripts/testflight-due.sh", "scripts/testflight-send.sh"}:
+# Its one text of its own is the proof, whose cases are above.
+if sorted(re.findall(r"run: (?!tar )(\S+)", send)) != ["scripts/testflight-due.sh"] + ["scripts/testflight-send.sh"] * 3 + ["|"]:
     wrong.append("the job send runs something else than its scripts")
+for job in before, send:
+    if not 0 <= job.find("- name: The commit is of main") < job.index("run: scripts/"):
+        wrong.append("a script of the commit runs before it is proven to be of main")
+if "if: always() && steps.main.outcome == 'success'" not in send:
+    wrong.append("the cleaning runs a script of a commit that may not be of main")
+if len(re.findall(r"group: \$\{\{ github.event_name == 'workflow_dispatch' && !inputs.send && 'testflight-try-\w+' \|\| 'testflight-\w+' \}\}", flow)) != 2:
+    wrong.append("a try by hand that sends nothing shares a queue with what is sent")
 if "- name: Send to TestFlight\n" not in send or "run-name: TestFlight ${{" not in flow:
     wrong.append("scripts/testflight-due.sh finds a run by its name and by its step, and one of them has another name now")
 sys.exit("\n".join("FAIL " + one for one in wrong) or 0)

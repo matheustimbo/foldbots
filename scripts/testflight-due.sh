@@ -31,7 +31,7 @@ ios_changed() {
   scripts/ci-areas.sh <<<"$paths" | grep -qx ios=true
 }
 
-git fetch --quiet --no-tags origin main
+git fetch --quiet --no-tags origin refs/heads/main # and not a tag of that name
 main="$(git rev-parse FETCH_HEAD)"
 git merge-base --is-ancestor "$commit" "$main" || stop "$commit is not in main"
 

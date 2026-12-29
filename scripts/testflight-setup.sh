@@ -2,7 +2,7 @@
 # Sets up TestFlight for this repository, on a computer of the owner's with gh signed in. docs/testflight.md has the steps
 # around it, on Apple's pages.
 #
-#   scripts/testflight-setup.sh begin             makes the request for the certificate, to give to Apple
+#   scripts/testflight-setup.sh begin             makes the request for the certificate, in Downloads, to give to Apple
 #   scripts/testflight-setup.sh finish <folder>   takes what Apple gave, checks it, and hands it to GitHub
 #
 # The folder has three files and no other of their kinds: the certificate (.cer), the profile (.mobileprovision) and the
@@ -22,15 +22,19 @@ request="FoldBots.certSigningRequest"
 stop() { printf 'FAIL %s\n' "$@" >&2; exit 1; }
 
 begin() {
+  local shown="$kept/$request"
   mkdir -p "$kept"
   # A second time gives the same request: the certificate of the first may be on its way.
   if [ ! -f "$kept/key.pem" ] || [ ! -f "$kept/$request" ]; then
     openssl req -new -newkey rsa:2048 -nodes -sha256 -subj "/CN=FoldBots TestFlight" \
       -keyout "$kept/key.pem" -out "$kept/$request" >/dev/null 2>&1 || stop "openssl did not make the request"
   fi
+  # Where a person finds it in the window of a browser. The folder of the key is hidden.
+  [ ! -d "$HOME/Downloads" ] || shown="$HOME/Downloads/$request"
+  [ "$shown" = "$kept/$request" ] || cp "$kept/$request" "$shown"
   echo "ok give this file to Apple, under Certificates > + > Apple Distribution:"
-  echo "   $kept/$request"
-  echo "   It has no secret. The key beside it has: leave it there."
+  echo "   $shown"
+  echo "   It has no secret. The key that belongs to it stays on this computer, in $kept."
 }
 
 # one <folder> <pattern...>: the only file of a kind, or nothing.

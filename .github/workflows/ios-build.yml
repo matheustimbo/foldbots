@@ -58,5 +58,6 @@ jobs:
         with:
           name: ios-archive
           path: ${{ runner.temp }}/Runner.xcarchive.tar.gz
-          retention-days: 1
+          retention-days: 7 # as long as docs/testflight.md says that a job may be started again
+          overwrite: true # by a second try of the same run
           if-no-files-found: error

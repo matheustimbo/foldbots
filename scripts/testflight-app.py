@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Checks a built iOS app before it goes anywhere. Usage: testflight-app.py <Runner.app> <version> [<build number>]
+"""Checks a built iOS app before it goes anywhere.
+Usage: testflight-app.py <Runner.app or Runner.xcarchive> <version> [<build number>]
 
 The version is the pubspec's. It reads what Apple reads, and refuses what would leave a build waiting for a click in
 App Store Connect, or refused there an hour later. docs/testflight.md gives the reasons."""
@@ -8,8 +9,17 @@ import plistlib
 import sys
 
 app, version = pathlib.Path(sys.argv[1]), sys.argv[2]
-info = plistlib.loads((app / "Info.plist").read_bytes())
 wrong = []
+if (app / "Products").is_dir():
+    archive, app = app, app / "Products/Applications/Runner.app"
+    for path in (archive / "Info.plist", app / "Info.plist"):
+        if path.is_symlink():
+            sys.exit(f"FAIL {path.name} of the archive is a link")
+    # Without it Xcode exports nothing. It leaves it out when it does not take the archive for one of an app.
+    about = plistlib.loads((archive / "Info.plist").read_bytes()).get("ApplicationProperties", {})
+    if about.get("ApplicationPath") != "Applications/Runner.app":
+        wrong.append("the archive has no ApplicationProperties of the app, and cannot be exported")
+info = plistlib.loads((app / "Info.plist").read_bytes())
 
 
 def has(key, want):

@@ -10,4 +10,4 @@ xcodebuild -version
 flutter pub get --enforce-lockfile
 flutter build ipa --release --no-pub --no-codesign
 version="$(sed -n 's/^version: *\([0-9.]*\).*/\1/p' pubspec.yaml)"
-python3 -I ../../scripts/testflight-app.py build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app "$version"
+python3 -I ../../scripts/testflight-app.py build/ios/archive/Runner.xcarchive "$version"

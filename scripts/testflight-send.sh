@@ -56,6 +56,7 @@ sign() {
   need IOS_CERTIFICATE_P12 IOS_CERTIFICATE_PASSWORD IOS_PROFILE
   app="$archive/Products/Applications/Runner.app"
   [ -d "$app" ] || stop "there is no app in the archive"
+  python3 -I "$here/testflight-app.py" "$archive" "$version" >/dev/null
   [ ! -e "$work" ] || stop "$work is there already: scripts/testflight-send.sh clean"
   mkdir -p "$work/out" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
   trap forget_signing EXIT
@@ -93,6 +94,8 @@ for path, inner in ((sys.argv[1], None), (sys.argv[2], "ApplicationProperties"))
     path.write_bytes(plistlib.dumps(whole))
 PY
 
+  # What is made from here on goes into the package, where everybody may read it. The folder around it stays closed.
+  umask 022
   # Inside out. The archive has no signature, and exporting one keeps the entitlements that it finds: none.
   install -m 644 "$work/profile" "$app/embedded.mobileprovision"
   for part in "$app"/Frameworks/*; do
@@ -101,9 +104,10 @@ PY
   done
   quietly "the app was not signed" \
     codesign --force --sign "$identity" --keychain "$keychain" --timestamp=none --entitlements "$work/entitlements.plist" "$app"
-  cp "$work/profile" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/foldbots-testflight.mobileprovision"
+  install -m 600 "$work/profile" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/foldbots-testflight.mobileprovision"
   quietly "Xcode did not make the package" \
     xcodebuild -exportArchive -archivePath "$archive" -exportPath "$work/exported" -exportOptionsPlist "$work/options.plist"
+  umask 077
 
   # What goes to Apple is what counts, so it is opened again.
   set -- "$work"/exported/*.ipa
