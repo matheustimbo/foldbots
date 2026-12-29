@@ -137,7 +137,7 @@ fn read_line(line: &str, is_over: bool, out: &mut Out) {
                     Mark::Is { alt, to, long } => {
                         out.words(&line[from..at]);
                         let in_link = at > 0 && bytes[at - 1] == b'[';
-                        tell(alt, to, in_link, out);
+                        tell(&line[at..at + long], alt, to, in_link, out);
                         at += long;
                         from = at;
                     }
@@ -226,10 +226,15 @@ fn inside(text: &str, mut at: usize, opens: u8, close: u8) -> Option<Option<usiz
 }
 
 /// Tells what one mark is. `in_link`: it stands at the start of a link's words, as a badge does.
-fn tell(alt: &str, to: &str, in_link: bool, out: &mut Out) {
+fn tell(mark: &str, alt: &str, to: &str, in_link: bool, out: &mut Out) {
     let to = address(to);
     let named = to.rsplit(['/', '\\']).find(|name| !is_blank(name));
     let scheme = scheme(&to);
+    // A context reference is part of the conversation. Keep it verbatim so that
+    // central::hear can neutralise it when quoting this message to another bot.
+    if scheme.as_deref() == Some("t3-context") {
+        return out.words(mark);
+    }
     let web = matches!(scheme.as_deref(), Some("http" | "https"));
     let words = [clean(&unescaped(alt)), clean(named.unwrap_or_default())];
     let words = words.into_iter().find(|words| !is_blank(words));
@@ -389,6 +394,14 @@ mod tests {
                 [picture("x", path)],
                 "{to}"
             );
+        }
+    }
+
+    #[test]
+    fn a_context_reference_stays_in_the_text_for_the_next_bot() {
+        let text = "Soup. ![x](t3-context://v1/file/abc)";
+        for whole in [false, true] {
+            assert_eq!(read(text, whole), [words(text)]);
         }
     }
 
