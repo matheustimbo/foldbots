@@ -553,9 +553,9 @@ Claude Code (`talk` in `tests/contract.rs`).
 - `foldbots-server` holds no session. All it says goes through the gate of `foldbots-node` (`src/gate.rs`), which
   speaks to T3 Code with the node's own and passes what is on a closed list. What that holds against, and what it does
   not, is at the top of that file.
-- The node's session has `orchestration:read`, `orchestration:operate` and `providers:manage`. A change to one
-  instance (`providerInstanceMutation`) needs no `settings:write`, and without it T3 Code refuses every other change to the
-  settings. (`registering_a_bot_writes_its_instance_and_keeps_the_owners`)
+- The node's session has `orchestration:read`, `orchestration:operate` and `providers:manage`. A change to
+  provider instances, the owner's own too, needs no `settings:write`. Without that T3 Code refuses a change to any other
+  setting. (`registering_a_bot_writes_its_instance_and_keeps_the_owners`)
 - With `providers:manage` a message of just `/logout` signs the provider out (read
   in the source). The gate refuses that one.
 - `GET /api/projects` lists every project with its folder as `workspaceRoot`. T3 Code takes one

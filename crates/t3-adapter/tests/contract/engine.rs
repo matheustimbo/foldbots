@@ -311,6 +311,15 @@ const OWNERS: &str = r#"{"driver":"claudeAgent","enabled":true,"config":{"zeta":
 /// decoder into `serde_json::Value` would write it back as a float.
 const OWNERS_HELD: &str = r#""claudeAgent_owner":{"driver":"claudeAgent","enabled":true,"config":{"zeta":null,"homePath":7,"count":98765432109876540000,"binaryPath":-1,"customModels":["lab-model-b",null,"lab-model-a"],"alpha":{"z":1,"a":null}}}"#;
 
+/// A change to a setting that this project never makes.
+#[derive(serde::Serialize)]
+struct OtherSetting(serde_json::Value);
+
+impl t3_adapter::rpc::Rpc for OtherSetting {
+    const TAG: &'static str = "server.updateSettings";
+    type Response = serde_json::Value;
+}
+
 /// The rights of the node's session.
 const REGISTER: &[Scope] = &[
     Scope::OrchestrationRead,
@@ -443,15 +452,10 @@ async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
         );
 
         let client = lab.client(REGISTER).await;
-        // Its rights are for one instance at a time, and for no other setting.
-        let all = UpdateSettings {
-            patch: SettingsPatch {
-                provider_instances: Some(BTreeMap::new()),
-            },
-            ..UpdateSettings::default()
-        };
-        assert!(client.call(all).await.is_err(), "it changed the settings");
-        assert!(holds_the_owners(&lab).await);
+        // Its rights are for the instances, and for no other setting.
+        let other = serde_json::json!({ "patch": { "threadGroupsEnabled": true } });
+        let changed = client.call(OtherSetting(other)).await;
+        assert!(changed.is_err(), "it changed a setting");
         let engine = engine(client);
         let green = BotId::new("green");
         let start = ProviderStart {

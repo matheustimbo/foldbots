@@ -176,7 +176,13 @@ impl Talk {
         private(&at("outside/home"));
         write(&at("outside/claude"), &recorder(), 0o755);
         lab.allow_stand_in_instance(OUTSIDE);
-        let admin = lab.client(&of_node).await;
+        // The owner, who may change every setting.
+        let owners = [
+            Scope::OrchestrationRead,
+            Scope::SettingsWrite,
+            Scope::ProvidersManage,
+        ];
+        let admin = lab.client(&owners).await;
         for change in [
             json!({ "patch": {}, "providerInstanceMutation": {
                 "operation": "upsert", "instanceId": OUTSIDE,
