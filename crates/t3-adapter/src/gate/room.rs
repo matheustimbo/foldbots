@@ -11,15 +11,21 @@
 //! | Those of them that only stop, apart from the others | [`STOPS`], 64, and [`STOPS_OF_ONE`], 8, for one thread | the same | one for a turn |
 //! | Calls to T3 Code outside its WebSocket, each on a connection of its own | [`APART`], 4 | the same | one at a start, and one for each new thread |
 //! | Pictures that a bot shows, read from the disk and on their way to the caller's room | [`FILES`], 2 | the same | two, while the owner's devices show new ones |
+//! | Reads of the disk for those, until the disk is done with each | [`DISK`], 8, and [`DISK_OF_ONE`], 2, for one bot | the call is told that there is no answer, and the connector tries again | the same two |
 //! | Streams | [`STREAMS`], 384, and [`STREAMS_OF_ONE`], 4, for one thread | as for messages | one for each channel of a bot, and one more for a moment |
 //!
 //! **What is taken back keeps its place** until T3 Code answered, or until it had [`super::TURN_MAX`] for it: it works on
 //! at what it was asked.
 //!
-//! So what a caller can make the node hold is some 130 MiB, some 16 more of short calls, some 50 for two pictures, 8 answers of T3 Code's as
-//! long as the longest thread, and **for each stream up to two changes that nothing here counts**: the one that
-//! waits for room to be told, and the one that T3 Code sends ahead. One thread has 4 streams, so to make much of that
-//! takes a long change in each of many threads.
+//! **A disk may never answer**, as one over the network. Nobody waits for it longer than [`DISK_TIME`], and it keeps
+//! no place of [`FILES`] after that. So a bot whose disk hangs loses its own pictures alone. Four such bots at once
+//! would keep those of all out, until a disk answers or the node starts again.
+//!
+//! So what a caller can make the node hold is some 130 MiB, some 16 more of short calls, some 50 for two pictures,
+//! some 60 for those that a slow disk still reads and nobody waits for, 8 answers of T3 Code's as long as the longest
+//! thread, and **for each stream up to two changes that nothing here counts**: the one that waits for room to be told,
+//! and the one that T3 Code sends ahead. One thread has 4 streams, so to make much of that takes a long change in each
+//! of many threads.
 //!
 //! **A stop passes all of it.** It is short, and what is [`SHORT`] needs no room. It asks T3 Code for nothing first, has
 //! places that no other command takes, and the gate hears a caller also while that one takes no answer. Were T3 Code to
@@ -30,6 +36,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -43,6 +50,11 @@ const APART: usize = 4;
 const STREAMS: usize = 384;
 const STREAMS_OF_ONE: usize = 4;
 const FILES: usize = 2;
+/// More than [`FILES`] of them: one that never comes back keeps nobody out.
+const DISK: usize = 8;
+const DISK_OF_ONE: usize = 2;
+/// How long one is waited for. A disk that works takes a part of a second for the largest picture.
+const DISK_TIME: Duration = Duration::from_secs(10);
 const COMMANDS: usize = 64;
 const STOPS: usize = 64;
 const STOPS_OF_ONE: usize = 8;
@@ -62,9 +74,13 @@ pub(super) struct Room {
     streams: Arc<Semaphore>,
     streams_of: Each,
     files: Arc<Semaphore>,
+    /// Of all bots, and of one: each is taken until the disk is done with it.
+    disk: Arc<Semaphore>,
+    disk_of: Each,
     commands: Arc<Semaphore>,
     stops: Arc<Semaphore>,
     stops_of: Each,
+    disk_time: Duration,
 }
 
 /// So much room for each thread. One that has none taken is forgotten.
@@ -100,9 +116,12 @@ impl Default for Room {
             streams: of(STREAMS),
             streams_of: Each::new(STREAMS_OF_ONE),
             files: of(FILES),
+            disk: of(DISK),
+            disk_of: Each::new(DISK_OF_ONE),
             commands: of(COMMANDS),
             stops: of(STOPS),
             stops_of: Each::new(STOPS_OF_ONE),
+            disk_time: DISK_TIME,
         }
     }
 }
@@ -157,6 +176,24 @@ impl Room {
         wait(&self.files, 1).await
     }
 
+    /// Reads a picture from the disk of this bot, by itself: a disk that does not answer must not hold what else the
+    /// node does. `None` when it does not answer in time, or when too many are read still. Then `place` is free for
+    /// others, and what is asked of the disk keeps another until it comes back.
+    pub async fn read_disk<T: Send + 'static>(
+        &self,
+        bot: &str,
+        place: Taken,
+        read: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<(T, Taken)> {
+        let kept = [now(&self.disk_of.of(bot), 1)?, now(&self.disk, 1)?];
+        let reading = tokio::task::spawn_blocking(move || {
+            let _kept = kept;
+            read()
+        });
+        let read = tokio::time::timeout(self.disk_time, reading).await;
+        Some((read.ok()?.ok()?, place))
+    }
+
     /// Waits to ask T3 Code on another connection than the caller's.
     pub async fn apart(&self) -> Taken {
         wait(&self.apart, 1).await
@@ -207,4 +244,66 @@ pub(super) fn length(value: &Value) -> usize {
     // Neither a value nor the counting can fail.
     let _ = serde_json::to_writer(&mut counts, value);
     counts.0
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// A room, and the disks of bots that do not answer until what comes with it is dropped.
+    fn room() -> Room {
+        Room {
+            disk_time: Duration::from_millis(50),
+            ..Room::default()
+        }
+    }
+
+    async fn reads(
+        room: &Room,
+        bot: &str,
+        read: impl FnOnce() + Send + 'static,
+    ) -> Option<((), Taken)> {
+        let asked = async {
+            let place = room.files().await;
+            room.read_disk(bot, place, read).await
+        };
+        tokio::time::timeout(Duration::from_secs(5), asked)
+            .await
+            .expect("no read waits for one that never comes back")
+    }
+
+    #[tokio::test]
+    async fn a_disk_that_does_not_answer_keeps_no_other_bot_out() {
+        let room = room();
+        let (stuck, hangs) = mpsc::channel::<()>();
+        let hangs = Arc::new(Mutex::new(hangs));
+        let hang = || {
+            let hangs = hangs.clone();
+            // Until the other end is dropped.
+            move || _ = hangs.lock().unwrap_or_else(PoisonError::into_inner).recv()
+        };
+        for _ in 0..FILES {
+            assert!(reads(&room, "a", hang()).await.is_none());
+        }
+        assert!(reads(&room, "b", || ()).await.is_some());
+
+        // The bot has none left: what it asks for next does not even begin, until one of them came back.
+        assert!(reads(&room, "a", || ()).await.is_none());
+        // Nor may many bots together hold more than there is.
+        for bot in ["c", "d", "e"] {
+            for _ in 0..DISK_OF_ONE {
+                assert!(reads(&room, bot, hang()).await.is_none());
+            }
+        }
+        assert_eq!(room.disk.available_permits(), 0);
+        assert!(reads(&room, "f", || ()).await.is_none());
+
+        drop(stuck);
+        let all = room.disk.acquire_many(units(DISK));
+        let all = tokio::time::timeout(Duration::from_secs(5), all).await;
+        drop(all.expect("each gives its place back"));
+        assert!(reads(&room, "a", || ()).await.is_some());
+    }
 }

@@ -329,7 +329,7 @@ The test must show that:
 | `CopyBox` | A text to take elsewhere |
 | `Dots` | Something goes on. In a button they take the colour of its words |
 | `MessageText` | The text of a message. A bot's is read as Markdown |
-| `ShownPicture` | A picture that a bot shows: on its way, there, or why it cannot be. A press opens it large |
+| `ShownPicture` | A picture that a bot shows: on its way, there, or why it cannot be. A press opens it large, and only there one that moves does. It is not Flutter's `Image`, whose cache would keep the bytes |
 | `SelectableWords` | Around a conversation: its text can be selected and copied |
 | `RingScope`, `showsRing(focusNode)` | The focus ring, for who goes by the keyboard. The app has the scope, and `Press` asks already |
 | `ScrollBox` | What may be wider than its place |

@@ -3,7 +3,7 @@
 //! again before it gives one of them. Both by [`read`], so that nothing is asked for which the bot did not show.
 //!
 //! - **A mark is on one line**, and stands neither in a block of code nor between backticks. One after a backslash is
-//!   none.
+//!   none. What is a block, and where it ends, is read as Markdown has it: see [`blocks`].
 //! - **What stands for a picture** are its words, or the name of its file when it has none. The path is never told.
 //! - **A path** may hold spaces, stand between `<` and `>`, and be a `file:` address. A title after it is left out.
 //! - **An address of the web is not fetched**, by nobody here and by no device: that would tell whoever is there that the
@@ -11,6 +11,11 @@
 //! - **A text that still grows is read up to where more of it could change the reading.** So what was told once stays:
 //!   see [`read`].
 
+mod blocks;
+
+use std::collections::HashMap;
+
+use blocks::{Blocks, Line};
 use central::engine::SHOWN_WORDS_MAX;
 use client_contract::is_blank;
 
@@ -45,24 +50,42 @@ impl Piece {
 /// so the words and the pictures of the start of a text begin those of all of it.
 pub(crate) fn read(text: &str, whole: bool) -> Vec<Piece> {
     let mut out = Out::default();
-    let mut fence: Option<Fence> = None;
+    let mut blocks = Blocks::default();
+    // Where the paragraph begins that is read when it is over.
+    let mut paragraph = None;
+    let mut ends = 0;
     for line in text.split_inclusive('\n') {
+        let begins = ends;
+        ends += line.len();
         let is_over = whole || line.ends_with('\n');
-        let bare = line.trim_start_matches([' ', '\t', '>']);
-        if let Some(open) = &fence {
-            out.words(line);
-            if is_over && open.is_closed_by(bare) {
-                fence = None;
+        let is = blocks.read(line, is_over);
+        if is == Line::GoesOn {
+            continue;
+        }
+        if let Some(from) = paragraph.take() {
+            let before = &text[from..begins];
+            let all = read_words(before, is != Line::Unclear, &mut out);
+            if !all {
+                return out.pieces;
             }
-        } else if bare.starts_with("```") || bare.starts_with("~~~") {
-            out.words(line);
-            // Whether it opens a block is known at its end.
-            fence = Fence::opened_by(bare).filter(|_| is_over);
-        } else {
-            read_line(line, is_over, &mut out);
+        }
+        match is {
+            Line::Begins | Line::GoesOn => paragraph = Some(begins),
+            Line::Alone => _ = read_words(line, is_over, &mut out),
+            Line::Code | Line::Apart => out.words(line),
+            Line::Unclear => out.words(before_marks(line)),
         }
     }
+    if let Some(from) = paragraph {
+        read_words(&text[from..], whole, &mut out);
+    }
     out.pieces
+}
+
+/// The start of a line that is the same whatever the line is.
+fn before_marks(line: &str) -> &str {
+    let start = line.split("![").next().unwrap_or_default();
+    start.strip_suffix('!').unwrap_or(start)
 }
 
 /// Whether the bot shows a picture of this path in its text.
@@ -86,29 +109,11 @@ impl Out {
     }
 }
 
-struct Fence {
-    mark: char,
-    long: usize,
-}
-
-impl Fence {
-    fn opened_by(line: &str) -> Option<Self> {
-        let mark = line.chars().next()?;
-        let rest = line.trim_start_matches(mark);
-        let long = line.len() - rest.len();
-        // Backticks after the first ones make it words between backticks.
-        (mark == '~' || !rest.contains('`')).then_some(Self { mark, long })
-    }
-
-    fn is_closed_by(&self, line: &str) -> bool {
-        let line = line.trim_end();
-        line.len() >= self.long && line.chars().all(|c| c == self.mark)
-    }
-}
-
-/// Reads one line that is no part of a block of code. When it is not over, it stops where more of it may matter.
-fn read_line(line: &str, is_over: bool, out: &mut Out) {
-    let bytes = line.as_bytes();
+/// Reads a paragraph, or another line of words. When it is not over, it stops where more of it may matter. Whether
+/// all of it is told.
+fn read_words(text: &str, is_over: bool, out: &mut Out) -> bool {
+    let bytes = text.as_bytes();
+    let backticks = Backticks::of(bytes);
     // From where on is not told yet.
     let mut from = 0;
     let mut at = 0;
@@ -119,7 +124,7 @@ fn read_line(line: &str, is_over: bool, out: &mut Out) {
             b'\\' => at += 2,
             b'`' => {
                 let long = run(&bytes[at..]);
-                match closes(bytes, at + long, long) {
+                match backticks.closes(at + long, long) {
                     // Another backtick would make the last ones longer, and no end of these.
                     Some(end) if is_over || end < bytes.len() => at = end,
                     _ => {
@@ -133,11 +138,11 @@ fn read_line(line: &str, is_over: bool, out: &mut Out) {
                 if unsure {
                     break;
                 }
-                match mark(&line[at..]) {
+                match mark(&text[at..]) {
                     Mark::Is { alt, to, long } => {
-                        out.words(&line[from..at]);
+                        out.words(&text[from..at]);
                         let in_link = at > 0 && bytes[at - 1] == b'[';
-                        tell(&line[at..at + long], alt, to, in_link, out);
+                        tell(&text[at..at + long], alt, to, in_link, out);
                         at += long;
                         from = at;
                     }
@@ -149,7 +154,8 @@ fn read_line(line: &str, is_over: bool, out: &mut Out) {
             _ => at += 1,
         }
     }
-    out.words(&line[from..at.min(line.len())]);
+    out.words(&text[from..at.min(text.len())]);
+    at >= text.len()
 }
 
 /// How many backticks these begin with.
@@ -157,16 +163,29 @@ fn run(bytes: &[u8]) -> usize {
     bytes.iter().take_while(|b| **b == b'`').count()
 }
 
-/// The end of the next backticks from `at` on that are `long`.
-fn closes(bytes: &[u8], mut at: usize, long: usize) -> Option<usize> {
-    while at < bytes.len() {
-        match run(&bytes[at..]) {
-            0 => at += 1,
-            this if this == long => return Some(at + this),
-            this => at += this,
+/// Where backticks stand in a text, by how many are together. So each is looked for once, however many there are.
+struct Backticks(HashMap<usize, Vec<usize>>);
+
+impl Backticks {
+    fn of(bytes: &[u8]) -> Self {
+        let mut all: HashMap<_, Vec<_>> = HashMap::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            let long = run(&bytes[at..]);
+            if long > 0 {
+                all.entry(long).or_default().push(at);
+            }
+            at += long.max(1);
         }
+        Self(all)
     }
-    None
+
+    /// The end of the next ones from `at` on that are `long`.
+    fn closes(&self, at: usize, long: usize) -> Option<usize> {
+        let all = self.0.get(&long)?;
+        let next = all.partition_point(|begins| *begins < at);
+        Some(all.get(next)? + long)
+    }
 }
 
 enum Mark<'a> {
@@ -256,7 +275,9 @@ fn tell(mark: &str, alt: &str, to: &str, in_link: bool, out: &mut Out) {
         Some("file") => file_path(&to),
         Some(_) => None,
     };
-    let is_path = |path: &String| (1..=PATH_MAX).contains(&path.len()) && !path.contains('\0');
+    // A control character takes six times its room in what the central service keeps, which has a bound.
+    let is_path =
+        |path: &String| (1..=PATH_MAX).contains(&path.len()) && !path.contains(char::is_control);
     out.pieces.push(Piece::Picture {
         words,
         path: path.filter(is_path),
@@ -280,13 +301,21 @@ fn address(to: &str) -> String {
     unescaped(title.unwrap_or(to))
 }
 
-/// The scheme of an address, in small letters. A path has none.
+/// The scheme of an address, in small letters. A path has none, and may have a colon in it: so only what leads
+/// somewhere without `//` after it is known by its name.
 fn scheme(to: &str) -> Option<String> {
-    let (scheme, _) = to.split_once(':')?;
+    let (scheme, rest) = to.split_once(':')?;
+    let scheme = scheme.to_ascii_lowercase();
     let known = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.');
-    let is_one =
-        scheme.len() > 1 && scheme.as_bytes()[0].is_ascii_alphabetic() && scheme.bytes().all(known);
-    is_one.then(|| scheme.to_ascii_lowercase())
+    let is_one = match scheme.as_str() {
+        "data" | "file" | "http" | "https" | "t3-context" => true,
+        other => {
+            rest.starts_with("//")
+                && other.starts_with(|c: char| c.is_ascii_alphabetic())
+                && other.bytes().all(known)
+        }
+    };
+    is_one.then_some(scheme)
 }
 
 /// The path of a `file:` address of this computer.
@@ -489,6 +518,94 @@ mod tests {
         );
     }
 
+    /// The paths of the pictures that a text shows.
+    fn shown(text: &str) -> Vec<String> {
+        let path = |piece| match piece {
+            Piece::Picture { path, .. } => path,
+            Piece::Words(_) => None,
+        };
+        read(text, true).into_iter().filter_map(path).collect()
+    }
+
+    /// A mark in code is an example, and one after it is a picture: `y.png` is always shown, and `x.png` never.
+    #[test]
+    fn code_ends_where_its_block_does() {
+        for text in [
+            // In an item of a list, from its first line on.
+            "1. ```sh\n   ![x](x.png)\n   ```\n![y](y.png)",
+            "- ```\n  ![x](x.png)\n  ```\n\n![y](y.png)",
+            "10) a\n\n    ```\n    ![x](x.png)\n\n    ![x](x.png)\n    ```\n    ![y](y.png)",
+            "- - ~~~\n    ![x](x.png)\n    ~~~\n  - ![y](y.png)",
+            // One that nothing closes ends with what it is in.
+            "- ```\n  ![x](x.png)\n![y](y.png)",
+            "> ```\n> ![x](x.png)\n![y](y.png)",
+            "> ```\n> ![x](x.png)\n\n![y](y.png)",
+            "> - ```\n>   ![x](x.png)\n> - ![y](y.png)",
+            // By its place on the line.
+            "a\n\n    ![x](x.png)\n\n![y](y.png)",
+            "\t![x](x.png)\n![y](y.png)",
+            "-     ![x](x.png)\n- ![y](y.png)",
+            "***\n    ![x](x.png)\n![y](y.png)",
+            "# a\n    ![x](x.png)\n![y](y.png)",
+            "> a\n\n    ![x](x.png)\n\n> ![y](y.png)",
+            // Between backticks that are on two lines.
+            "a `b\n![x](x.png) c` ![y](y.png)",
+            "> a ``b\n> ![x](x.png)`` ![y](y.png)",
+        ] {
+            assert_eq!(shown(text), ["y.png"], "{text}");
+        }
+    }
+
+    #[test]
+    fn what_only_looks_like_code_hides_no_picture() {
+        for text in [
+            "a\n    ![y](y.png)",
+            "- a\n\n    ![y](y.png)",
+            "10. a\n\n    ![y](y.png)",
+            "- a\n  - b\n\n    ![y](y.png)",
+            "1. a\n\t![y](y.png)",
+            // Backticks that nothing in their own block closes.
+            "a ` b\n\n![y](y.png) `",
+            "a ` b\n- ![y](y.png) `",
+            "# a ` b\n![y](y.png) ` c",
+            "a ` b\n---\n![y](y.png) ` c",
+            "a ` b\n> ![y](y.png) ` c",
+            // No item: an item has a space after its mark.
+            "1.```\n![y](y.png)",
+            "```a``` ![y](y.png)",
+        ] {
+            assert_eq!(shown(text), ["y.png"], "{text}");
+        }
+    }
+
+    /// What only looks empty is words, by itself on a line too.
+    #[test]
+    fn a_line_of_other_spaces_is_words() {
+        for space in ["\u{a0}", "\u{b}", "\u{3000}", "\u{85}"] {
+            let text = format!("{space}\n    ![y](y.png)");
+            assert_eq!(shown(&text), ["y.png"], "{space:?}");
+        }
+    }
+
+    #[test]
+    fn a_colon_in_a_name_makes_no_address() {
+        for path in ["shot-10:30.png", "a:b.png", "out/a:b.png", "C:/a.png"] {
+            assert_eq!(shown(&format!("![x]({path})")), [path]);
+        }
+    }
+
+    /// Such a name takes six times its room in what the central service keeps, and would pass its bound.
+    #[test]
+    fn a_path_with_control_characters_leads_nowhere() {
+        let long = "\u{1}".repeat(2_800);
+        for path in [&long, "a\tb.png", "file:///a%0Ab.png", "a\u{7f}.png"] {
+            let read = read(&format!("![x]({path})"), true);
+            let is_lost =
+                matches!(&read[..], [Piece::Picture { words, path: None }] if words == "x");
+            assert!(is_lost, "{path:?}");
+        }
+    }
+
     #[test]
     fn a_mark_in_another_is_the_one_that_counts() {
         let read = read("![a ![b](c.png)](d.png)", true);
@@ -516,10 +633,22 @@ mod tests {
             "a",
             " ",
             "é",
+            "\u{a0}",
+            "\u{b}",
             "<",
             ">",
             "\"",
             "~~~",
+            "- ",
+            "1. ",
+            "> ",
+            "# ",
+            "-",
+            "3",
+            "=",
+            "    ",
+            "\t",
+            "\n\n",
             "https://x/",
             "/a.png",
             "(",
@@ -530,7 +659,7 @@ mod tests {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             (seed >> 33) as usize % most
         };
-        for _ in 0..4_000 {
+        for _ in 0..20_000 {
             let long = 1 + next(24);
             let text: String = (0..long).map(|_| parts[next(parts.len())]).collect();
             let all = read(&text, true);
@@ -568,12 +697,29 @@ mod tests {
 
     #[test]
     fn a_long_text_of_half_marks_is_read_in_time() {
-        for part in ["![", "![a](", "`![", "``` ![", "![a](b", "!", "\\"] {
-            let text = part.repeat(200_000);
+        let parts = ["![", "![a](", "`![", "``` ![", "![a](b", "!", "\\"];
+        let lines = [
+            "- ", "> ", "- a\n", "> a `\n", "`\n", "\n", "    a\n", "1. ",
+        ];
+        let mut texts: Vec<String> = [&parts[..], &lines]
+            .concat()
+            .iter()
+            .map(|part| part.repeat(200_000))
+            .collect();
+        // Backticks of ever other lengths, which nothing closes.
+        texts.push((1..3_500).map(|long| "`".repeat(long) + " ").collect());
+        // As deep as a list goes, and then lines that it is asked of.
+        texts.push("- ".repeat(100_000) + "a\n" + &"\n".repeat(200_000));
+        for text in texts {
+            let part = &text[..8];
             let begun = std::time::Instant::now();
             read(&text, true);
             read(&text, false);
-            assert!(begun.elapsed().as_secs() < 5, "{part}");
+            assert!(
+                begun.elapsed().as_secs() < 5,
+                "{part:?}: {:?}",
+                begun.elapsed()
+            );
         }
     }
 }

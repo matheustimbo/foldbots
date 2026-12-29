@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:app/ui/bot_text.dart';
 import 'package:app/ui/shown_picture.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../demo/moving.dart';
 import '../demo/painted.dart';
 import '../screens/talk/talk_kit.dart';
 
@@ -34,6 +36,27 @@ Future<void> _decoded(WidgetTester tester) async {
 bool _isDrawn(WidgetTester tester, Finder within) => tester
     .widgetList<RawImage>(find.descendant(of: within, matching: find.byType(RawImage)))
     .any((it) => it.image != null);
+
+/// The color of the first pixel that is drawn of it now, as red, green and blue.
+Future<List<int>> _color(WidgetTester tester, Finder within) async {
+  final image = tester.widget<RawImage>(find.descendant(of: within, matching: find.byType(RawImage))).image!;
+  final bytes = await tester.runAsync(image.toByteData);
+  return bytes!.buffer.asUint8List(0, 3);
+}
+
+const _red = [255, 0, 0];
+const _blue = [0, 0, 255];
+
+/// Whether the picture ever shows another frame than its first in the time of some.
+Future<bool> _moves(WidgetTester tester, Finder within) async {
+  for (var i = 0; i < 12; i++) {
+    if (listEquals(await _color(tester, within), _blue)) return true;
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await tester.pump(const Duration(milliseconds: 60));
+  }
+  expect(await _color(tester, within), _red);
+  return false;
+}
 
 void main() {
   setUpAll(loadFonts);
@@ -173,5 +196,59 @@ void main() {
     final image = tester.widget<RawImage>(find.descendant(of: shown, matching: find.byType(RawImage))).image!;
     final ratio = tester.view.devicePixelRatio;
     expect(image.width, lessThanOrEqualTo((420 * ratio).ceil()));
+  });
+
+  // Flutter's own cache counts the pixels alone, and keeps the bytes that they came from.
+  testWidgets('leaves nothing in the cache of the pictures of all the app', (tester) async {
+    final cache = PaintingBinding.instance.imageCache..clear();
+    final client = _shows(_words, [aPicture('f1', of: _words, words: _words, width: 64, height: 48)]);
+    client.fileBytes[_file] = (await tester.runAsync(() => painted(64, 48)))!;
+    await openTalk(tester, client);
+    await _decoded(tester);
+    expect(_isDrawn(tester, shown), isTrue);
+    int kept() => cache.currentSize + cache.liveImageCount + cache.pendingImageCount;
+    expect(kept(), 0);
+    await tester.tap(shown);
+    await tester.pump();
+    await _decoded(tester);
+    expect(_isDrawn(tester, find.byType(InteractiveViewer)), isTrue);
+    expect(kept(), 0);
+    await goTo(tester, null);
+    expect(kept(), 0);
+  });
+
+  group('that moves', () {
+    final large = find.byType(InteractiveViewer);
+    Future<void> open(WidgetTester tester, Uint8List bytes, {bool still = false}) async {
+      final client = _shows(_words, [aPicture('f1', of: _words, words: _words, width: 100, height: 100)]);
+      client.fileBytes[_file] = bytes;
+      await openTalk(tester, client);
+      // The kit asks for less motion by itself.
+      tester.platformDispatcher.accessibilityFeaturesTestValue = FakeAccessibilityFeatures(reduceMotion: still);
+      await tester.pump();
+      await _decoded(tester);
+      expect(await _moves(tester, shown), isFalse, reason: 'in the conversation');
+      await tester.tap(shown);
+      await tester.pump();
+      await _decoded(tester);
+    }
+
+    testWidgets('is still in the conversation, and moves when it is open', (tester) async {
+      await open(tester, moving(width: 100, height: 100, frames: 4));
+      expect(await _moves(tester, large), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(large, findsNothing);
+    });
+
+    testWidgets('is still when it is open too, with less motion asked for', (tester) async {
+      await open(tester, moving(width: 100, height: 100, frames: 4), still: true);
+      expect(await _moves(tester, large), isFalse);
+    });
+
+    testWidgets('is still when it is open too, with more to decode than a device should', (tester) async {
+      await open(tester, moving(width: 1000, height: 1000, frames: 251));
+      expect(await _moves(tester, large), isFalse);
+    });
   });
 }

@@ -744,13 +744,10 @@ impl Call {
             list::shown_by(&now, &message, &path).ok_or(Not::Passed(Refused::File))?
         };
         // The bot may be between two starts of the node, or of another node. The caller asks again.
-        let bot = self.behind.bots.get(&bot).ok_or(Not::Answered)?;
-        // By itself: a disk that does not answer must not hold what else the node does. It keeps its place as long.
-        let reading = tokio::task::spawn_blocking(move || {
-            let read = file::picture(&bot.place, &path);
-            (read, place)
-        });
-        let (read, place) = reading.await.map_err(|_| Not::Answered)?;
+        let made = self.behind.bots.get(&bot).ok_or(Not::Answered)?;
+        let read = move || file::picture(&made.place, &path);
+        let read = self.behind.room.read_disk(&bot, place, read).await;
+        let (read, place) = read.ok_or(Not::Answered)?;
         let value = match read {
             Ok(bytes) => json!({ "bytes": BASE64.encode(bytes) }),
             Err(why) => json!({ "missing": why }),

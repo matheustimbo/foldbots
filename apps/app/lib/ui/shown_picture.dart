@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:ui' as ui;
 
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
@@ -16,7 +18,7 @@ import 'round_button.dart';
 import 'said.dart';
 
 // The pictures of a conversation. Their bytes come from the service and not from an address, and are decoded no larger
-// than they are drawn. What a bot shows is not trusted: whatever cannot be drawn says so in words, in its place.
+// than they are drawn. One that moves does so only when it is open. What a bot shows is not trusted: whatever cannot be drawn says so in words, in its place.
 
 /// The most room that one takes among the messages. It opens large.
 const _wide = 420.0;
@@ -276,11 +278,20 @@ class _Coming extends StatelessWidget {
   );
 }
 
-/// The picture itself, decoded with no side longer than [side] pixels. With less motion asked for, only its first frame.
+/// The most that is decoded of one that moves, in pixels of all its frames together: some 500 of 800 x 600. The bytes of
+/// a few MiB can hold frames for hours of work, and such a one stands still.
+const _movingMost = 250000000;
+
+/// The picture itself, decoded with no side longer than [side] pixels: its first frame, and the others when it [moves].
+///
+/// It is not Flutter's [Image]. That keeps what it draws in a cache of the whole app, which counts the pixels and not
+/// the bytes that they came from: many small pictures of many bytes would stay there. Here all of it goes with the
+/// widget, and only the client keeps the bytes, up to its own bound.
 class _Pixels extends StatefulWidget {
-  const _Pixels(this.bytes, {required this.side, this.onDrawn, this.onBroken});
+  const _Pixels(this.bytes, {required this.side, this.moves = false, this.onDrawn, this.onBroken});
   final Uint8List bytes;
   final int side;
+  final bool moves;
   final ValueChanged<Size>? onDrawn;
   final VoidCallback? onBroken;
 
@@ -291,62 +302,99 @@ class _Pixels extends StatefulWidget {
 class _PixelsState extends State<_Pixels> {
   /// The size on screen may change by a pixel at a time, and each size is decoded anew: only a much larger one is worth it.
   late int _side = widget.side;
-  late ImageProvider _image = _provider();
-  ImageStream? _stream;
-  late final ImageStreamListener _listener = ImageStreamListener((info, _) {
-    final size = Size(info.image.width.toDouble(), info.image.height.toDouble());
-    info.dispose();
-    _once(() {
-      // One is enough, and who hears of each keeps a picture moving that has to be still.
-      _stream?.removeListener(_listener);
-      widget.onDrawn?.call(size);
-    });
-  }, onError: (_, _) => _once(() => widget.onBroken?.call()));
+  ui.Image? _image;
 
-  ImageProvider _provider() =>
-      ResizeImage(MemoryImage(widget.bytes), width: _side, height: _side, policy: ResizeImagePolicy.fit);
-
-  /// It may answer in the middle of a build.
-  void _once(VoidCallback tell) => WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (mounted) tell();
-  });
+  /// Of the reading that counts. Another one ends when it finds another here.
+  Object? _reading;
+  Timer? _next;
+  Completer<void>? _due;
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _listen();
+  void initState() {
+    super.initState();
+    unawaited(_read());
   }
 
   @override
   void didUpdateWidget(_Pixels old) {
     super.didUpdateWidget(old);
-    if (identical(old.bytes, widget.bytes) && widget.side <= _side * 1.5) return;
+    final isSame = identical(old.bytes, widget.bytes) && old.moves == widget.moves;
+    if (isSame && widget.side <= _side * 1.5) return;
     _side = widget.side;
-    _image = _provider();
-    _listen();
-  }
-
-  void _listen() {
-    final stream = _image.resolve(createLocalImageConfiguration(context));
-    if (stream.key == _stream?.key) return;
-    _stream?.removeListener(_listener);
-    _stream = stream..addListener(_listener);
+    unawaited(_read());
   }
 
   @override
   void dispose() {
-    _stream?.removeListener(_listener);
+    _stop();
+    _image?.dispose();
     super.dispose();
   }
 
+  /// The reading that waits goes on, to find that it is over and to let go of what it holds.
+  void _stop() {
+    _reading = null;
+    _next?.cancel();
+    if (_due case final due? when !due.isCompleted) due.complete();
+  }
+
+  Future<void> _read() async {
+    _stop();
+    final reading = _reading = Object();
+    var pixels = 0;
+    ui.TargetImageSize fit(int width, int height) {
+      pixels = width * height;
+      final scale = _side / max(width, height);
+      if (scale >= 1) return const ui.TargetImageSize();
+      return ui.TargetImageSize(width: max(1, (width * scale).round()), height: max(1, (height * scale).round()));
+    }
+
+    ui.Codec? codec;
+    try {
+      final buffer = await ui.ImmutableBuffer.fromUint8List(widget.bytes);
+      codec = await ui.instantiateImageCodecWithSize(buffer, getTargetSize: fit);
+      final count = codec.frameCount;
+      final isMoving = widget.moves && count > 1 && count * pixels <= _movingMost;
+      // Below zero for one without end.
+      final rounds = codec.repetitionCount;
+      for (var shown = 0; ; shown++) {
+        final frame = await codec.getNextFrame();
+        if (_reading != reading) return frame.image.dispose();
+        _show(frame.image, isFirst: shown == 0);
+        if (!isMoving || (rounds >= 0 && shown + 1 >= count * (rounds + 1))) return;
+        await _after(frame.duration);
+        if (_reading != reading) return;
+      }
+    } on Object {
+      // The engine has no one kind of error for what it cannot decode.
+      if (_reading == reading && _image == null) widget.onBroken?.call();
+    } finally {
+      codec?.dispose();
+    }
+  }
+
+  void _show(ui.Image image, {required bool isFirst}) {
+    final old = _image;
+    setState(() => _image = image);
+    old?.dispose();
+    if (isFirst) widget.onDrawn?.call(Size(image.width.toDouble(), image.height.toDouble()));
+  }
+
+  /// When the next frame is due, and the window draws.
+  Future<void> _after(Duration duration) {
+    final due = _due = Completer<void>();
+    // As browsers do it for one that says no time.
+    final time = duration > const Duration(milliseconds: 10) ? duration : const Duration(milliseconds: 100);
+    void now(Duration _) {
+      if (!due.isCompleted) due.complete();
+    }
+
+    _next = Timer(time, () => SchedulerBinding.instance.scheduleFrameCallback(now));
+    return due.future;
+  }
+
   @override
-  Widget build(BuildContext context) => Image(
-    image: _image,
-    fit: BoxFit.contain,
-    excludeFromSemantics: true,
-    gaplessPlayback: true,
-    errorBuilder: (_, _, _) => const SizedBox.shrink(),
-  );
+  Widget build(BuildContext context) => RawImage(image: _image, fit: BoxFit.contain);
 }
 
 /// One picture over the whole window. A pinch, a wheel or the keys make it larger; Escape, the device's back and the
@@ -418,7 +466,7 @@ class _LargeState extends State<_Large> {
                         child: InteractiveViewer(
                           transformationController: _zoom,
                           maxScale: _most,
-                          child: _Pixels(widget.bytes, side: side),
+                          child: _Pixels(widget.bytes, side: side, moves: !Motion.isReduced(context)),
                         ),
                       ),
                     ),

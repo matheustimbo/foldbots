@@ -95,15 +95,16 @@ The bar's rows and the side with nothing open load late; the room that the bar t
 first layout. Measured by leaving each out: the way that the width moves is 1,400 bytes (`TweenAnimationBuilder`), and what the late
 bar shares with the first part 1,800. Tried, and not kept: the cards of the empty side without their folded corner, no byte less.
 
-With the pictures that a bot shows, version 9 of the contract, on 29/12/2026: 2,580,698 with WebAssembly, of which the app
-925,761, and 2,976,938 with the JavaScript fallback. Before them it was 2,573,581, 918,727 and 2,962,873. The limits rose by
-7,000, to 2,582,000 and 928,000: what the pictures brought. The one of the JavaScript fallback stayed. What came into the
-first part, by a build of the client alone and by the source maps:
+With the pictures that a bot shows, version 9 of the contract, on 29/12/2026, measured with the bar of the places in:
+2,584,633 with WebAssembly, of which the app 929,465, and 2,974,406 with the JavaScript fallback. Beside the numbers above,
+that is 6,184, 5,929 and 7,987 more. The limits rose by 6,500 and 6,000, to 2,586,000 and 930,500: what the pictures brought.
+The one of the JavaScript fallback stayed. What came into the first part, by a build of the client alone and by the source
+maps, both taken before the bar of the places came in:
 
 | What came in | Bytes after gzip | Why it cannot be late |
 |---|---|---|
 | The contract and the client: reading and holding the files of a message, and fetching their bytes | 2,400 | The client takes every event from the first one on, whatever page is open |
-| Flutter's code that the conversation now shares with the first part (the gesture of two fingers, the decoding of a picture), and the types and names between the parts | 4,600 | A part cannot fetch from another part: what two share goes to the first |
+| Flutter's code that the conversation now shares with the first part (the gesture of two fingers, the decoding of a picture), and the types and names between the parts | 3,500, the rest of it | A part cannot fetch from another part: what two share goes to the first |
 
 The picture in the conversation, the large view and the reading of the text are in the late part of the conversation: the source
 maps show 300 bytes before gzip of our own code beside the client's in the first part, so there was nothing of ours left to move.
