@@ -25,7 +25,9 @@ expect "app ios mac" apps/app/lib/main.dart docs/flutter-app.md
 expect "app ios mac" apps/app/pubspec.lock
 expect "app ios" apps/app/ios/Runner/Info.plist
 expect "app mac" apps/app/macos/Runner/Info.plist apps/app/macos/Runner/Release.entitlements
-expect "app" apps/app/tool/mac_trial.sh
+expect "app trial" apps/app/tool/mac_trial.sh
+for path in mac_follow.sh mac_follow_check.sh mac_trial_check.sh iphone_trial.sh apple.sh; do expect "app trial" "apps/app/tool/$path"; done
+expect "app ios mac trial" apps/app/tool/flutter.sh
 expect "app ios mac" apps/app/tool/store_build.sh
 expect "app" apps/app/test/kit.dart apps/app/android/build.gradle.kts apps/app/web/index.html apps/app/tool/web.sh
 # The icons are drawn by packages/foldies, whose check reads them.
@@ -43,7 +45,7 @@ for path in Cargo.lock mise.toml pnpm-lock.yaml .github/workflows/ci.yml scripts
 done
 expect "rust web client app ios mac" packages/client-contract-dart/lib/a.dart
 expect "rust web client app ios mac" .fvmrc
-expect "rust web client app ios mac" ""
+expect "rust web client app ios mac trial" ""
 # A path that nobody named reaches neither app, so every package of this repository that the app takes has to be named.
 taken="$(sed -n 's|^ *path: "\.\./\.\./\(.*\)"$|\1|p' ../apps/app/pubspec.lock)"
 [ -n "$taken" ] || { echo "FAIL apps/app/pubspec.lock names no package of this repository" >&2; failed=1; }
