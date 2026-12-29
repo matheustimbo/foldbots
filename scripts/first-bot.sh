@@ -2016,7 +2016,7 @@ start_pieces() {
   rm -f -- "$folder/stopped"
   say "Starting T3 Code..."
   start_engine
-  session engine-node orchestration:read orchestration:operate settings:write providers:manage
+  session engine-node orchestration:read orchestration:operate providers:manage
   take_back_sessions
   say "Starting the node service..."
   # Every way a version comes to run goes through here, `back` and the way back after an update too.

@@ -178,6 +178,8 @@ pub(super) enum Refused {
     SignOut,
     /// Not a call but a caller: as many as there is room for are heard.
     Caller,
+    /// Nothing is wrong with it, and there is no room for it now: see [`super::room`].
+    Room,
 }
 
 impl std::fmt::Display for Refused {
@@ -191,6 +193,9 @@ impl std::fmt::Display for Refused {
                 "a command for a thread that is on another provider instance than a bot's",
             ),
             Self::AtWork => f.write_str("to put a thread away in which something goes on"),
+            Self::Room => {
+                f.write_str("a call for now, since it keeps as much as it can for others")
+            }
             Self::Caller => f.write_str("a caller, since it hears as many as it can"),
             Self::SignOut => f.write_str("a message that signs the provider out"),
         }

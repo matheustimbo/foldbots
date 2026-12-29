@@ -34,8 +34,9 @@
 //!   T3 Code has no conditional change, so an owner who puts their own instance under a bot's
 //!   name between the adapter's read and its set or removal loses it.
 //!   **Listing** the registrations reads, of every instance whose id starts with
-//!   [`INSTANCE_PREFIX`], its binary alone. The session needs `settings:write` and
-//!   `providers:manage` besides `orchestration:read` and `orchestration:operate`.
+//!   [`INSTANCE_PREFIX`], its binary alone. The session needs `providers:manage`
+//!   besides `orchestration:read` and `orchestration:operate`, and no `settings:write`: a change to one
+//!   instance asks for none, and every other change to the settings is then refused.
 //! - **The tool servers** T3 Code hands a `claudeAgent` provider are its own, with a bearer token
 //!   in its headers, and the owner's. T3 Code 0.1.17 hands them on the provider's standard input,
 //!   in a `mcp_set_servers` control request after `initialize`, not in `--mcp-config`, as the

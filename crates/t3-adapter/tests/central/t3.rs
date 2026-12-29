@@ -63,6 +63,10 @@ pub struct State {
     pub garbled: Option<String>,
     /// The settings are neither read nor changed: each call for them fails.
     pub no_settings: bool,
+    /// How many times a thread was read.
+    pub reads: usize,
+    /// How many parts of streams were taken.
+    pub acks: usize,
     /// The list of projects fails.
     pub no_projects: bool,
     /// The turn whose tool was cancelled goes on.
@@ -624,6 +628,7 @@ impl Shared {
             }
             "orchestration.getThreadProjection" => {
                 let thread = payload["threadId"].as_str().expect("a thread");
+                state.reads += 1;
                 Some(match state.threads.get(thread) {
                     Some(thread) if !thread.deleted || state.shows_deleted => {
                         // A session is of the instance whose turn began last.
@@ -1087,6 +1092,7 @@ async fn speak(shared: Arc<Shared>, mut ws: Socket) {
             frame = receive(&mut ws) => {
                 let Some(frame) = frame else { return };
                 if frame["_tag"] != "Request" {
+                    shared.state().acks += usize::from(frame["_tag"] == "Ack");
                     continue;
                 }
                 let id = frame["id"].as_str().expect("an id").to_owned();

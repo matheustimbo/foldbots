@@ -311,10 +311,10 @@ const OWNERS: &str = r#"{"driver":"claudeAgent","enabled":true,"config":{"zeta":
 /// decoder into `serde_json::Value` would write it back as a float.
 const OWNERS_HELD: &str = r#""claudeAgent_owner":{"driver":"claudeAgent","enabled":true,"config":{"zeta":null,"homePath":7,"count":98765432109876540000,"binaryPath":-1,"customModels":["lab-model-b",null,"lab-model-a"],"alpha":{"z":1,"a":null}}}"#;
 
+/// The rights of the node's session.
 const REGISTER: &[Scope] = &[
     Scope::OrchestrationRead,
     Scope::OrchestrationOperate,
-    Scope::SettingsWrite,
     Scope::ProvidersManage,
 ];
 
@@ -442,7 +442,17 @@ async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
             "T3 Code does not hold the owner's instance as this test expects"
         );
 
-        let engine = engine(lab.client(REGISTER).await);
+        let client = lab.client(REGISTER).await;
+        // Its rights are for one instance at a time, and for no other setting.
+        let all = UpdateSettings {
+            patch: SettingsPatch {
+                provider_instances: Some(BTreeMap::new()),
+            },
+            ..UpdateSettings::default()
+        };
+        assert!(client.call(all).await.is_err(), "it changed the settings");
+        assert!(holds_the_owners(&lab).await);
+        let engine = engine(client);
         let green = BotId::new("green");
         let start = ProviderStart {
             program: lab.dir().join("run/green/provider"),
@@ -513,14 +523,7 @@ async fn the_channel_t3_code_hands_its_tool_servers_by_is_the_one_named() {
     use t3_adapter::command::ModelSelection;
     each_binary(|bin| async move {
         let lab = Lab::start(&bin).await;
-        let client = lab
-            .client(&[
-                Scope::OrchestrationRead,
-                Scope::OrchestrationOperate,
-                Scope::SettingsWrite,
-                Scope::ProvidersManage,
-            ])
-            .await;
+        let client = lab.client(REGISTER).await;
         let seen = lab.dir().join("stand-in");
         std::fs::create_dir_all(&seen).expect("a folder");
         let program = seen.join("provider");

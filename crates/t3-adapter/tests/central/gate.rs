@@ -11,35 +11,41 @@ use t3_adapter::engine::shown_as;
 use tokio::net::UnixStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use super::{Lab, clean, file, instance};
 use crate::owner::{Owner, soon};
 use client_contract::BotActivity;
 
 /// A program that speaks to the gate by itself, as a central service in other hands would.
-struct Raw {
-    socket: WebSocketStream<UnixStream>,
+pub(super) struct Raw {
+    pub socket: WebSocketStream<UnixStream>,
     asked: u32,
 }
 
 impl Raw {
-    async fn open(lab: &Lab) -> Self {
+    pub async fn open(lab: &Lab) -> Self {
         let stream = UnixStream::connect(lab.at("run/.gate/t3.sock")).await;
         let stream = stream.expect("the gate is there");
-        let opened = tokio_tungstenite::client_async("ws://gate/", stream).await;
+        // As much as the central service takes.
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(256 << 20))
+            .max_frame_size(Some(256 << 20));
+        let opened =
+            tokio_tungstenite::client_async_with_config("ws://gate/", stream, Some(config)).await;
         Self {
             socket: opened.expect("it opens").0,
             asked: 0,
         }
     }
 
-    async fn says(&mut self, frame: Value) {
+    pub async fn says(&mut self, frame: Value) {
         let text = Message::text(frame.to_string());
         self.socket.send(text).await.expect("sent");
     }
 
     /// The next frame. `None` once the gate closed the connection.
-    async fn hears(&mut self) -> Option<Value> {
+    pub async fn hears(&mut self) -> Option<Value> {
         loop {
             match soon(self.socket.next()).await {
                 Some(Ok(Message::Text(text))) => {
@@ -51,7 +57,7 @@ impl Raw {
         }
     }
 
-    async fn asks(&mut self, tag: &str, payload: Value) -> String {
+    pub async fn asks(&mut self, tag: &str, payload: Value) -> String {
         self.asked += 1;
         let id = self.asked.to_string();
         let frame = json!({
@@ -62,7 +68,7 @@ impl Raw {
     }
 
     /// The answer to one call: a value, or the tag of the error.
-    async fn answer(&mut self, tag: &str, payload: Value) -> Result<Value, Value> {
+    pub async fn answer(&mut self, tag: &str, payload: Value) -> Result<Value, Value> {
         let id = self.asks(tag, payload).await;
         let exit = self.hears().await.expect("an answer");
         assert_eq!(
@@ -75,7 +81,7 @@ impl Raw {
         }
     }
 
-    async fn commands(&mut self, kind: &str, over: Value) -> Result<Value, Value> {
+    pub async fn commands(&mut self, kind: &str, over: Value) -> Result<Value, Value> {
         let mut command = json!({
             "type": kind, "threadId": "foldbots-t", "commandId": format!("foldbots-{}", self.asked)
         });
@@ -90,7 +96,7 @@ fn of(bot: &str) -> Value {
     json!({ "instanceId": instance(bot), "model": "lab-model" })
 }
 
-fn thread(project: &str, bot: &str) -> Value {
+pub(super) fn thread(project: &str, bot: &str) -> Value {
     json!({
         "projectId": project, "title": "x", "titleRenamed": true, "modelSelection": of(bot),
         "runtimeMode": "full-access", "interactionMode": "default", "branch": null,
@@ -98,7 +104,7 @@ fn thread(project: &str, bot: &str) -> Value {
     })
 }
 
-fn message(text: &str) -> Value {
+pub(super) fn message(text: &str) -> Value {
     json!({
         "messageId": "foldbots-m", "text": text, "attachments": [], "createdBy": "user",
         "creationSource": "web", "dispatchMode": { "type": "start_immediately" },
@@ -106,7 +112,7 @@ fn message(text: &str) -> Value {
     })
 }
 
-fn refused() -> Result<Value, Value> {
+pub(super) fn refused() -> Result<Value, Value> {
     Err(json!("FoldbotsGateRefused"))
 }
 

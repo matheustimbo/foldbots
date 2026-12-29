@@ -153,7 +153,6 @@ impl Talk {
         let of_node = [
             Scope::OrchestrationRead,
             Scope::OrchestrationOperate,
-            Scope::SettingsWrite,
             Scope::ProvidersManage,
         ];
         let at = |path: &str| lab.dir().join(path);

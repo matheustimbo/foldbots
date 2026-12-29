@@ -18,11 +18,12 @@
 //! Code's own, its database, its secrets and programs it runs among it, and no bot's. An owner who
 //! moved T3 Code's work trees out of `base_dir` has them judged as any other project. `session` is a file of this user's, at most mode `0600`,
 //! that holds one session token on one line. The session needs `orchestration:read`,
-//! `orchestration:operate`, `settings:write` and `providers:manage`. Every bot's threads run on
+//! `orchestration:operate` and `providers:manage`, and should have no more. Every bot's threads run on
 //! its own instance ([`crate::engine::instance_for`]) with `model`.
 //!
 //! This is the one session of T3 Code's that this project keeps. The central service comes to T3 Code by
-//! the node's gate (`gate.rs`), which this engine opens.
+//! the node's gate (`gate.rs`), which this engine opens. The file is not hidden from that service: a program of the
+//! same user can read it (`gate.rs`, "What it holds against").
 //!
 //! `cli` was the `t3` command, which nothing runs any more. A file that still names one is read all the
 //! same.

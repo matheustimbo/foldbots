@@ -13,6 +13,8 @@ mod joined;
 mod moving;
 #[path = "central/requests.rs"]
 mod requests;
+#[path = "central/room.rs"]
+mod room;
 #[path = "central/t3.rs"]
 mod t3;
 #[path = "central/tasks.rs"]

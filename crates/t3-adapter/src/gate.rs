@@ -1,7 +1,19 @@
-//! The node's gate to T3 Code: the one way there for the central service, which holds no session of T3
+//! The node's gate to T3 Code: the one way there for the central service, which is given no session of T3
 //! Code's. The central service faces the network, and T3 Code's session may read all that the owner has in
-//! it and change its settings. So the node service alone holds one, and lets through what is on a closed
+//! it and act there. So the node service alone holds one, and lets through what is on a closed
 //! list ([`list`]). All else is refused, and the node's log tells its kind.
+//!
+//! # What it holds against
+//!
+//! **It holds against a central service that is made to send wrong requests, and not against code that runs in it.**
+//! The central service is a program of the owner's own user, and nothing confines it. Whoever gets it to run code of
+//! theirs reads the file of the node's session, as any program of that user can, and is at T3 Code without the gate.
+//! What stops that is a central service that cannot read the file, which is a work of its own and is not done. The
+//! smallest shape seen for it: the program starts in bubblewrap, with its own files, its store, the node's file and
+//! the folder of this socket in its view, and no home, no other process and no `/run/user`. That last matters: at the
+//! user's systemd or D-Bus it could have a program started outside.
+//!
+//! # How it works
 //!
 //! - **Where it is.** A Unix socket of this user's alone (mode `0600`, in a folder of mode `0700`) at
 //!   `<run>/.gate/t3.sock`, where `run` is the node's own folder: no bot's jail shows it, and no bot has a
@@ -16,7 +28,8 @@
 //!   caller is told so and nothing of why.
 //! - **A bot's thread can be on an instance of the owner's own**, when someone picks one there. What asks
 //!   there then has the owner's power, so nothing of it is answered, no mode is set and nothing goes on
-//!   ([`list::is_a_bots`]). It still stops.
+//!   ([`list::is_a_bots`]). It still stops. The same holds for a bot's instance that starts another program than the
+//!   node's, since someone changed it ([`Call::as_registered`]).
 //! - **What is looked at is still so when the command gets there**, as far as the gate's callers go: one that
 //!   looks at a thread first waits until T3 Code answered the one before it there ([`Behind::turn_in`]). One
 //!   without an answer within [`TURN_MAX`] is made void before the next looks ([`Call::settle`]), so it does
@@ -25,21 +38,33 @@
 //!   can still change the thread.
 //! - **Each connection has its own to T3 Code**, made with the node's session as it comes and gone with
 //!   it, so either side may stop and start again.
+//! - **What the callers may take up of the node** has an end, and a stop passes also then ([`room`]).
 //!
 //! A bot is known here from when the node registered it until it withdraws it ([`Bots`]). The threads of
 //! one that is paused or gone still stop, and still read: a thread's id says that it is a bot's.
+//!
+//! # What it does not keep
+//!
+//! - **That a bot asks first.** The central service speaks for the owner. It sets the mode and gives the answers, so
+//!   one in other hands lets a bot act without asking, and says yes. The bot's jail holds all the same.
+//! - **What is in a thread when the owner puts it on an instance of their own.** The words that were left there and
+//!   the mode, `full-access` too, go along: the owner's instance starts with both.
+//! - **Two nodes at one T3 Code apart.** What marks a thread as a bot's is how its id begins, `foldbots-`, and that
+//!   is the same for every node. The gate of one reads and stops the threads of the other's bots, and moves
+//!   one to a bot of its own when it is asked to.
 //!
 //! # With no wall
 //!
 //! In a node whose file says `"wall": "none"` a bot is the owner's own user. It can read this node's files, the
 //! session of T3 Code among them, and it can call this socket. **So the gate keeps nothing from a bot there**, and
-//! what is said above of jails does not hold. What still holds is that the central service has no session, and that
-//! what it asks for itself is held to the list. But whoever speaks for the central service can write to a bot, as
-//! the owner does, and such a bot can do what the session can and more. The gate is no wall against that.
+//! what is said above of jails does not hold. Nor does it keep the session from the central service: that one is
+//! given none, but whoever speaks for it can write to a bot, as the owner does, and have the bot read the session or
+//! do what it can. What the central service asks for itself is still held to the list. That is no wall.
 
 mod list;
+mod room;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -58,7 +83,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::client::{Connection, projects};
-use crate::engine::name_instance;
+use crate::engine::{name_instance, program_of};
 use crate::error::Result;
 use crate::ids::ThreadId;
 use crate::model::{EnvironmentDescriptor, ListedProject};
@@ -70,6 +95,7 @@ use crate::turn::ThreadWork;
 use crate::{Endpoint, T3Client, T3Error};
 use broker::Slot;
 use list::{First, Passed, Refused};
+use room::{Room, Taken, weight};
 
 /// The folder of the gate's socket in the node's own, and the socket's name there.
 const FOLDER: &str = ".gate";
@@ -92,6 +118,9 @@ const TOLD_MAX: usize = 256 << 20;
 
 /// How long a caller may take to open its WebSocket, and T3 Code to take the connection behind it.
 const OPENS_WITHIN: Duration = Duration::from_secs(10);
+
+/// How long a caller may leave one frame untaken. What waits for it takes up room that is the others' too.
+const TAKES_WITHIN: Duration = Duration::from_secs(30);
 
 /// How long the commands behind one in its thread wait for T3 Code's answer to it. The next then has T3 Code say
 /// what became of it. The connector waits as long, and then sends the command again.
@@ -173,6 +202,7 @@ struct Behind {
     said: Mutex<HashMap<Refused, Instant>>,
     /// The threads in which a command that looks first is under way or in doubt, for every caller.
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<InDoubt>>>>,
+    room: Room,
 }
 
 /// The id of the last command that looked at a thread, while T3 Code has not answered it.
@@ -193,6 +223,7 @@ impl Gate {
             bots,
             said: Mutex::default(),
             turns: Mutex::default(),
+            room: Room::default(),
         };
         Ok(Self {
             entry: bound.entry,
@@ -217,15 +248,12 @@ async fn accept(listener: UnixListener, behind: Arc<Behind>) {
         if !stream.peer_cred().is_ok_and(|peer| peer.uid() == me) {
             continue;
         }
-        let Ok(turn) = room.clone().try_acquire_owned() else {
+        let Ok(place) = room.clone().try_acquire_owned() else {
             behind.say(Refused::Caller);
             continue;
         };
         let behind = behind.clone();
-        open.spawn(async move {
-            let _turn = turn;
-            serve(stream, behind).await;
-        });
+        open.spawn(serve(stream, behind, Arc::new(place)));
     }
 }
 
@@ -256,7 +284,24 @@ struct Waits {
     acks: mpsc::Sender<()>,
 }
 
-async fn serve(stream: UnixStream, behind: Arc<Behind>) {
+/// A frame for the caller, with the room it takes up until it went.
+struct Frame {
+    text: String,
+    _taken: Option<Taken>,
+}
+
+impl Frame {
+    /// One of a few words.
+    fn short(value: &Value) -> Self {
+        Self {
+            text: value.to_string(),
+            _taken: None,
+        }
+    }
+}
+
+/// `place` is this caller's among [`CONNECTIONS_MAX`].
+async fn serve(stream: UnixStream, behind: Arc<Behind>, place: Arc<Taken>) {
     let accepted = tokio_tungstenite::accept_async_with_config(stream, Some(frames()));
     let Ok(Ok(mut socket)) = timeout(OPENS_WITHIN, accepted).await else {
         return;
@@ -277,7 +322,20 @@ async fn serve(stream: UnixStream, behind: Arc<Behind>) {
         }
     };
     let (mut sink, mut source) = socket.split();
+    let (write, mut writes) = mpsc::channel::<Frame>(1);
+    // Beside the reading: a caller that writes something long takes nothing meanwhile, and would wait for ever for
+    // a gate that does the same.
+    let mut writing = pin!(async move {
+        while let Some(Frame { text, _taken }) = writes.recv().await {
+            let sent = timeout(TAKES_WITHIN, sink.send(Message::text(text))).await;
+            if !matches!(sent, Ok(Ok(()))) {
+                return;
+            }
+        }
+        let _ = timeout(OPENS_WITHIN, sink.close()).await;
+    });
     let (tell, mut told) = mpsc::channel::<Told>(16);
+    let mut next: VecDeque<Frame> = VecDeque::new();
     let mut calls: HashMap<String, Waits> = HashMap::new();
     let mut tasks = JoinSet::new();
     let transport = client.connection.transport.clone();
@@ -285,21 +343,22 @@ async fn serve(stream: UnixStream, behind: Arc<Behind>) {
         tokio::select! {
             // T3 Code went, and so does the caller, who makes another connection.
             () = transport.closed() => break,
-            told = told.recv() => {
-                let frame = match told {
-                    Some(Told::Part(frame)) => frame,
-                    Some(Told::End(id, exit)) => {
-                        if calls.remove(&id).is_none() {
-                            continue;
-                        }
-                        json!({ "_tag": "Exit", "requestId": id, "exit": exit })
-                    }
-                    Some(Told::Gone) | None => break,
-                };
-                if sink.send(Message::text(frame.to_string())).await.is_err() {
-                    break;
+            // The caller went, or takes nothing.
+            () = &mut writing => return,
+            Ok(free) = write.reserve(), if !next.is_empty() => {
+                if let Some(frame) = next.pop_front() {
+                    free.send(frame);
                 }
             }
+            told = told.recv(), if next.is_empty() => match told {
+                Some(Told::Part(frame)) => next.push_back(frame),
+                Some(Told::End(id, frame)) => {
+                    if calls.remove(&id).is_some() {
+                        next.push_back(frame);
+                    }
+                }
+                Some(Told::Gone) | None => break,
+            },
             heard = source.next() => {
                 let frame = match heard {
                     Some(Ok(Message::Text(text))) => serde_json::from_str::<Heard>(&text),
@@ -317,8 +376,11 @@ async fn serve(stream: UnixStream, behind: Arc<Behind>) {
                             client: client.clone(),
                             behind: behind.clone(),
                             tell: tell.clone(),
+                            place: place.clone(),
                         };
-                        let task = tasks.spawn(call.run(tag, payload, acked));
+                        // Here, so that of all that is asked only what passed waits for its task.
+                        let passed = behind.judge(&tag, payload);
+                        let task = tasks.spawn(call.run(passed, acked));
                         calls.insert(id, Waits { task, acks });
                     }
                     Ok(Heard::Ack { request_id }) => {
@@ -331,12 +393,12 @@ async fn serve(stream: UnixStream, behind: Arc<Behind>) {
                         if let Some(call) = calls.remove(&request_id) {
                             // It interrupts what it asked of T3 Code as it goes.
                             call.task.abort();
-                            let exit = failure(json!([{ "_tag": "Interrupt" }]));
-                            let frame =
-                                json!({ "_tag": "Exit", "requestId": request_id, "exit": exit });
-                            if sink.send(Message::text(frame.to_string())).await.is_err() {
+                            // One that takes none of these could ask for them without an end.
+                            if next.len() == CALLS_MAX {
                                 break;
                             }
+                            let exit = failure(json!([{ "_tag": "Interrupt" }]));
+                            next.push_back(Frame::short(&ends(&request_id, &exit)));
                         }
                     }
                     Err(_) => break,
@@ -345,23 +407,29 @@ async fn serve(stream: UnixStream, behind: Arc<Behind>) {
         }
         while tasks.try_join_next().is_some() {}
     }
-    let _ = timeout(OPENS_WITHIN, sink.close()).await;
+    drop(write);
+    let _ = timeout(OPENS_WITHIN, writing).await;
 }
 
 /// What a call has for its caller.
 enum Told {
-    Part(Value),
-    End(String, Value),
+    Part(Frame),
+    /// The end of the call with this id.
+    End(String, Frame),
     /// T3 Code went, or said what cannot be read.
     Gone,
 }
 
-fn success(value: &Value) -> Value {
+fn success(value: Value) -> Value {
     json!({ "_tag": "Success", "value": value })
 }
 
 fn failure(cause: Value) -> Value {
     json!({ "_tag": "Failure", "cause": cause })
+}
+
+fn ends(id: &str, exit: &Value) -> Value {
+    json!({ "_tag": "Exit", "requestId": id, "exit": exit })
 }
 
 /// One call of the caller's.
@@ -370,50 +438,74 @@ struct Call {
     client: T3Client,
     behind: Arc<Behind>,
     tell: mpsc::Sender<Told>,
+    /// Its caller's, which stays taken as long as this has something of the connection to T3 Code.
+    place: Arc<Taken>,
 }
 
 impl Call {
-    async fn run(self, tag: String, payload: Value, acked: mpsc::Receiver<()>) {
-        let told = match list::judge(&tag, payload, &self.behind.bots) {
-            Ok(Passed::Follow { tag, payload }) => self.follow(tag, payload, acked).await,
-            Ok(passed) => self.once(passed).await,
-            Err(refused) => Err(Not::Passed(refused)),
+    async fn run(self, passed: std::result::Result<Heeded, Not>, acked: mpsc::Receiver<()>) {
+        let told = match passed {
+            Ok(Heeded {
+                passed: Passed::Follow { tag, payload },
+                taken,
+            }) => {
+                drop(taken);
+                self.follow(tag, payload, acked).await.map(|()| Answer {
+                    value: Value::Null,
+                    read: None,
+                })
+            }
+            Ok(heeded) => self.once(heeded).await,
+            Err(not) => Err(not),
         };
-        let told = match told {
-            Ok(value) => Told::End(self.id, success(&value)),
+        let no = |tag: &str| failure(json!([{ "_tag": "Fail", "error": { "_tag": tag } }]));
+        let exit = match told {
+            Ok(Answer { value, read }) => {
+                let text = ends(&self.id, &success(value)).to_string();
+                // What was read is let go only once there is room for it here.
+                let taken = self.behind.room.tells(text.len()).await;
+                drop(read);
+                let frame = Frame {
+                    text,
+                    _taken: Some(taken),
+                };
+                let _ = self.tell.send(Told::End(self.id, frame)).await;
+                return;
+            }
             Err(Not::Passed(refused)) => {
                 self.behind.say(refused);
-                let error = json!({ "_tag": REFUSED });
-                Told::End(
-                    self.id,
-                    failure(json!([{ "_tag": "Fail", "error": error }])),
-                )
+                no(match refused {
+                    Refused::Room => NO_ANSWER,
+                    _ => REFUSED,
+                })
             }
-            Err(Not::Done(CallError::Failure(cause))) => Told::End(self.id, failure(cause)),
-            Err(Not::Answered) => {
-                let error = json!({ "_tag": NO_ANSWER });
-                Told::End(
-                    self.id,
-                    failure(json!([{ "_tag": "Fail", "error": error }])),
-                )
+            Err(Not::Done(CallError::Failure(cause))) => failure(cause),
+            Err(Not::Answered) => no(NO_ANSWER),
+            Err(Not::Done(_)) => {
+                let _ = self.tell.send(Told::Gone).await;
+                return;
             }
-            Err(Not::Done(_)) => Told::Gone,
         };
-        let _ = self.tell.send(told).await;
+        let frame = Frame::short(&ends(&self.id, &exit));
+        let _ = self.tell.send(Told::End(self.id, frame)).await;
     }
 
-    async fn once(&self, passed: Passed) -> std::result::Result<Value, Not> {
-        let bots = &self.behind.bots;
+    async fn once(&self, heeded: Heeded) -> std::result::Result<Answer, Not> {
+        let Heeded { passed, taken } = heeded;
+        let (bots, room) = (&self.behind.bots, &self.behind.room);
+        let short = |value| Answer { value, read: None };
         match passed {
             Passed::Environment => {
+                let _apart = room.apart().await;
                 let now = self.client.environment().await?;
-                Ok(json!({
+                Ok(short(json!({
                     "environmentId": now.environment_id,
                     "serverVersion": now.server_version,
                     "orchestrationProtocolVersion": now.orchestration_protocol_version,
-                }))
+                })))
             }
             Passed::Instances => {
+                let _read = room.reads().await;
                 let held = self.client.call(GetSettings {}).await?.provider_instances;
                 let own = held
                     .iter()
@@ -427,16 +519,17 @@ impl Call {
                     })
                 };
                 let own: HashMap<_, _> = own.map(|(id, i)| (id.as_str(), shown(i))).collect();
-                Ok(json!({ "providerInstances": own }))
+                Ok(short(json!({ "providerInstances": own })))
             }
             Passed::Projects => {
                 let mut all = self.projects().await?;
                 all.retain(|project| bots.works_in(&project.workspace_root));
-                Ok(json!({ "projects": all }))
+                Ok(short(json!({ "projects": all })))
             }
             Passed::Name { instance, name } => {
+                let _read = room.reads().await;
                 name_instance(&self.client, bots, &instance, &name).await?;
-                Ok(Value::Null)
+                Ok(short(Value::Null))
             }
             Passed::Once {
                 tag,
@@ -450,14 +543,21 @@ impl Call {
                     turn = Some(in_doubt);
                 }
                 self.holds(first).await?;
+                let read = match tag {
+                    list::READ => Some(room.reads().await),
+                    _ => None,
+                };
                 if let Some(in_doubt) = &mut turn {
                     **in_doubt = payload["commandId"].as_str().map(str::to_owned);
                 }
                 let transport = self.client.connection.transport.clone();
+                let place = self.place.clone();
                 let (mut tell, told) = oneshot::channel();
                 // By itself, so that it goes on to T3 Code's answer when the caller leaves. T3 Code may do
                 // what it was asked all the same, and the next to look must see it done.
                 tokio::spawn(async move {
+                    // What it was asked with and the connection it goes by are there as long as this is.
+                    let _until_it_is_over = (taken, place);
                     let mut asked = pin!(transport.unary(tag, payload, Slot::untracked()));
                     let answer = match timeout(TURN_MAX, &mut asked).await {
                         Ok(answer) => {
@@ -479,7 +579,9 @@ impl Call {
                     let _ = tell.send(answer);
                 });
                 let answer = told.await.unwrap_or(Err(CallError::Disconnected));
-                answer.map_err(Not::Done)
+                answer
+                    .map(|value| Answer { value, read })
+                    .map_err(Not::Done)
             }
             Passed::Follow { .. } => unreachable!("a stream is followed"),
         }
@@ -534,10 +636,12 @@ impl Call {
             First::IsABots { thread, of } => {
                 let fields = ["runs", "providerSessions", "runtimeRequests"];
                 let read = json!({ "threadId": thread, "fields": fields });
+                let _read = self.behind.room.reads().await;
+                let bots = self.as_registered().await?;
                 let transport = &self.client.connection.transport;
                 let now = transport.unary(list::READ, read, Slot::untracked()).await;
                 let is_so = match now {
-                    Ok(now) => list::is_a_bots(&now, &of, &self.behind.bots),
+                    Ok(now) => list::is_a_bots(&now, &of, &bots),
                     Err(CallError::Failure(_)) => false,
                     Err(gone) => return Err(Not::Done(gone)),
                 };
@@ -550,12 +654,29 @@ impl Call {
         }
     }
 
+    /// The bots whose instance still starts the program that the node registered. Someone at T3 Code can have
+    /// put another there, which no jail confines.
+    async fn as_registered(&self) -> Result<Bots> {
+        let held = self.client.call(GetSettings {}).await?.provider_instances;
+        let bots = Bots::default();
+        for (id, instance) in &held {
+            let known = self.behind.bots.get(id.as_str());
+            if let Some(bot) = known.filter(|bot| program_of(instance) == Some(bot.program.clone()))
+            {
+                bots.put(id.as_str(), bot);
+            }
+        }
+        Ok(bots)
+    }
+
     async fn work(&self, thread: String) -> Result<ThreadWork> {
+        let _read = self.behind.room.reads().await;
         let asked = GetThreadWork::new(ThreadId::new(thread));
         self.client.call(asked).await
     }
 
     async fn projects(&self) -> Result<Vec<ListedProject>> {
+        let _apart = self.behind.room.apart().await;
         projects(&self.behind.endpoint, &self.behind.session).await
     }
 
@@ -567,14 +688,29 @@ impl Call {
         tag: &'static str,
         payload: Value,
         mut acked: mpsc::Receiver<()>,
-    ) -> std::result::Result<Value, Not> {
+    ) -> std::result::Result<(), Not> {
+        let room = &self.behind.room;
+        let Some(_follows) = room.follows() else {
+            return Err(Not::Passed(Refused::Room));
+        };
+        // The first part is the whole thread.
+        let mut read = Some(room.reads().await);
         let mut stream = self.client.connection.transport.stream(tag, payload, None);
         let (mut held, mut taken, mut end) = (Vec::new(), true, None);
+        let mut room_of_held = Vec::new();
         loop {
             if taken && !held.is_empty() {
                 let values = std::mem::take(&mut held);
                 let part = json!({ "_tag": "Chunk", "requestId": self.id, "values": values });
-                if self.tell.send(Told::Part(part)).await.is_err() {
+                let text = part.to_string();
+                drop(part);
+                let frame = Frame {
+                    _taken: Some(room.tells(text.len()).await),
+                    text,
+                };
+                room_of_held.clear();
+                drop(read.take());
+                if self.tell.send(Told::Part(frame)).await.is_err() {
                     return Err(Not::Done(CallError::Disconnected));
                 }
                 taken = false;
@@ -582,19 +718,40 @@ impl Call {
             if let Some(end) = end.take_if(|_| taken && held.is_empty()) {
                 return end;
             }
+            let more = taken || held.len() < HELD_MAX && room.has_more();
             tokio::select! {
-                values = stream.next_chunk(), if end.is_none() && held.len() < HELD_MAX => match values {
-                    Some(Ok(values)) => held.extend(values),
+                values = stream.next_chunk(), if end.is_none() && more => match values {
+                    Some(Ok(values)) => {
+                        if !taken {
+                            room_of_held.extend(room.holds(values.iter().map(weight).sum()));
+                        }
+                        held.extend(values);
+                    }
                     Some(Err(error)) => end = Some(Err(Not::Done(error))),
-                    None => end = Some(Ok(Value::Null)),
+                    None => end = Some(Ok(())),
                 },
                 ack = acked.recv(), if !taken => match ack {
                     Some(()) => taken = true,
                     None => return Err(Not::Done(CallError::Disconnected)),
                 },
             }
+            if end.is_some() {
+                drop(read.take());
+            }
         }
     }
+}
+
+/// A call that passed, with the room that what it was asked with takes up.
+struct Heeded {
+    passed: Passed,
+    taken: Option<Taken>,
+}
+
+/// What a call came to, with its turn among those that read when T3 Code said it.
+struct Answer {
+    value: Value,
+    read: Option<Taken>,
 }
 
 /// Why a call has no value.
@@ -617,6 +774,14 @@ impl From<T3Error> for Not {
 }
 
 impl Behind {
+    fn judge(&self, tag: &str, payload: Value) -> std::result::Result<Heeded, Not> {
+        let weight = weight(&payload);
+        let passed = list::judge(tag, payload, &self.bots).map_err(Not::Passed)?;
+        let taken = self.room.hears(weight);
+        let taken = taken.map_err(|()| Not::Passed(Refused::Room))?;
+        Ok(Heeded { passed, taken })
+    }
+
     /// Waits for the commands before it in this thread. Those that only stop do not come here: they wait for
     /// nothing, and make nothing begin that a look had not counted.
     async fn turn_in(&self, thread: &str) -> OwnedMutexGuard<InDoubt> {

@@ -1197,7 +1197,7 @@ start_gives_the_engine_nothing_of_the_owner() {
   [ "$(cat "$at/orders/engine-ran-with")" = "$wanted"$'\n'"$wanted" ] || die "it ran with something else: $(cat "$at/orders/engine-ran-with")"
   for tool in claude codex node npx; do [ ! -e "$test/v/1/engine-tools/bin/$tool" ] || die "$tool is within its reach"; done
   # What the node service may do there. The page's service has no session.
-  [ "$(cat "$at/orders/rights")" = "orchestration:read orchestration:operate settings:write providers:manage" ] ||
+  [ "$(cat "$at/orders/rights")" = "orchestration:read orchestration:operate providers:manage" ] ||
     die "the services have other rights: $(cat "$at/orders/rights")"
   ! grep -qE '^[[:space:]]*$' "$test/logs/engine.log" || die "an empty line is in the log"
   # Its words are kept, but for those that speak of a secret.
@@ -1774,6 +1774,30 @@ update_takes_back_the_session_of_the_pages_service() {
   run start
   is 0
   [ "$(wc -l <"$at/orders/taken-back")" = 2 ] || die "it asked again"
+  run stop
+  is 0
+}
+
+# A version from before gave the node service one right more. An update makes a session without it, and the one from
+# before makes its own again when it comes back.
+update_gives_the_node_service_fewer_rights_and_back_what_it_had() {
+  talked
+  local fewer="orchestration:read orchestration:operate providers:manage"
+  local more="${fewer/providers/settings:write providers}"
+  sed -i "s/session engine-node $fewer/session engine-node $more/" "$test/v/1/first-bot.sh"
+  rights_are() { [ "$(tail -n 1 "$at/orders/rights")" = "$1" ] || die "the rights are: $(cat "$at/orders/rights")"; }
+  publish 2
+  run update --yes
+  is 0
+  rights_are "$fewer"
+  page_says "{\"version\":\"2\",$all_of_it"
+  run back --yes
+  is 0
+  rights_are "$more"
+  page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
+  run update --yes
+  is 0
+  rights_are "$fewer"
   run stop
   is 0
 }

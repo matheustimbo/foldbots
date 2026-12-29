@@ -14,7 +14,8 @@
 //! for the reasons the node service does.
 //!
 //! **This program holds no session of T3 Code's**, and speaks to T3 Code by that gate alone (`gate.rs`),
-//! which lets through what is said to a bot and nothing else. `session` named one before. A file that
+//! which lets through what is said to a bot and nothing else. That holds for what this program is made to ask, and not
+//! for code that runs in it: it is not confined, and can read the file of the node's session. `session` named one before. A file that
 //! still names it is read, what it names is not, and the terminal says that it can go.
 //!
 //! **A bot made from the app** is in neither file. The central service tells of it, at its start and when

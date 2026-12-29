@@ -551,8 +551,12 @@ What `foldbots-server` relies on, checked against stable 0.1.17 only, with a con
 Claude Code (`talk` in `tests/contract.rs`).
 
 - `foldbots-server` holds no session. All it says goes through the gate of `foldbots-node` (`src/gate.rs`), which
-  speaks to T3 Code with the node's own and passes what is on a closed list.
-- The node's session has `providers:manage`, and with it a message of just `/logout` signs the provider out (read
+  speaks to T3 Code with the node's own and passes what is on a closed list. What that holds against, and what it does
+  not, is at the top of that file.
+- The node's session has `orchestration:read`, `orchestration:operate` and `providers:manage`. A change to one
+  instance (`providerInstanceMutation`) needs no `settings:write`, and without it T3 Code refuses every other change to the
+  settings. (`registering_a_bot_writes_its_instance_and_keeps_the_owners`)
+- With `providers:manage` a message of just `/logout` signs the provider out (read
   in the source). The gate refuses that one.
 - `GET /api/projects` lists every project with its folder as `workspaceRoot`. T3 Code takes one
   project for a folder, so the bot's thread goes into the one the owner made.
@@ -806,6 +810,9 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   nothing go on. Each session in `providerSessions` has its `providerInstanceId`, and a request that is
   `live` names its session. A stop, an interrupt and a turn taken back pass.
   (`on_the_owners_own_instance_the_gate_only_stops`)
+  A bot's instance that starts another program than the node registered counts as no bot's. The gate reads the
+  settings for it before each such command, and someone can still change them between that and the command.
+  (`nothing_begins_on_a_bots_instance_that_starts_another_program`, with the stand-in alone)
 - **What a message lets go.** A user's `message.dispatch` lets all go on that the thread holds, each turn on
   the instance it was queued with. So the gate lets none pass while a turn there runs or waits for an
   instance that is no bot's. The connector takes such a turn back, and the message goes after.
@@ -872,7 +879,7 @@ provider as a command of its own. The connector puts a word joiner (U+2060) befo
 character of such a message, so before the slash, and it is read as words. T3 Code uses the same mark in
 text it quotes, and puts it after the slash.
 
-Between the connector's look at the settings and the start of the turn, someone with `settings:write`
+Between the connector's look at the settings and the start of the turn, someone with `settings:write` or `providers:manage`
 can change what the bot's instance starts. For a message that waits behind another turn that time is
 as long as that turn. T3 Code has no command that sends only if the instance is still the same.
 
