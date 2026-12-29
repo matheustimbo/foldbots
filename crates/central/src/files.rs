@@ -267,7 +267,7 @@ pub(crate) async fn fetch<E: Engine>(shared: Arc<Shared>, engine: Arc<E>) {
             let but = resting.map(|(ord, _)| *ord).chain(busy.iter().copied());
             let (answer, found) = oneshot::channel();
             let job = Job::NextFile(but.collect(), answer);
-            if shared.queue.push(Lane::House, job).is_err() {
+            if shared.queue.push(Lane::Files, job).is_err() {
                 return;
             }
             match found.await {
@@ -323,5 +323,5 @@ async fn get<E: Engine>(shared: &Shared, engine: &E, ord: i64, file: Shown) -> b
     });
     let (answer, written) = oneshot::channel();
     let job = Job::FileCame(ord, Box::new(came), answer);
-    shared.queue.push(Lane::House, job).is_ok() && written.await.is_ok()
+    shared.queue.push(Lane::Files, job).is_ok() && written.await.is_ok()
 }

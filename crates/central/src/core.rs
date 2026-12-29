@@ -79,6 +79,8 @@ pub(crate) enum Lane {
     Conn(u64),
     Bot(BotId),
     House,
+    /// The pictures that bots show. Apart from the house, whose own news would wait a round for each.
+    Files,
     /// The requests of devices over HTTP.
     Entry,
     /// The computer's own command.
