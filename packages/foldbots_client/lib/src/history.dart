@@ -53,6 +53,7 @@ extension ChangedMessage on Message {
     String? text,
     MessageState? state,
     FailureReason? failure,
+    int? fileCount,
   }) => Message(
     messageId: messageId,
     channelId: channelId,
@@ -64,5 +65,6 @@ extension ChangedMessage on Message {
     commandId: commandId,
     state: state ?? this.state,
     failure: failure ?? this.failure,
+    fileCount: fileCount ?? this.fileCount,
   );
 }

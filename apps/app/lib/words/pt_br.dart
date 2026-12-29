@@ -1592,10 +1592,39 @@ class ConversationWords {
     .serviceRestarted => 'O serviço parou e começou de novo.',
   };
   String attachments(int n) => '${_count(n, 'anexo', 'anexos')} que esta versão ainda não abre';
+  PictureWords get picture => const PictureWords();
   String get otherPerson => 'Outra pessoa';
   String get unknownBot => 'Bot desconhecido';
   String get unknownAuthor => 'Autor desconhecido';
   String said(String author, String text) => '$author: $text';
+}
+
+/// What a bot shows. Its words come from the bot, and stand for it wherever it is not seen.
+class PictureWords {
+  const PictureWords();
+  String get coming => 'A imagem está vindo…';
+  String get open => 'Abrir a imagem';
+  String get close => 'Fechar a imagem';
+  String get notHad => 'A imagem não veio.';
+  String get broken => 'Este aparelho não conseguiu abrir a imagem.';
+  String missing(FileMissingKnown of) => switch (of) {
+    .notFound => 'O arquivo da imagem não está no computador, ou não pode ser lido.',
+    .outside => 'O bot só pode mostrar arquivos da pasta dele.',
+    .notShown => 'O arquivo não é uma imagem que dá para mostrar.',
+    .tooLarge => 'A imagem é grande demais para mostrar.',
+    .noRoom => 'Não há mais lugar para guardar imagens.',
+    .removed => 'A imagem foi apagada junto com o bot.',
+    .unavailable => 'O computador não entregou a imagem a tempo.',
+  };
+
+  /// Also for a reason this build does not know.
+  String get missingUnknown => 'Não dá para mostrar a imagem.';
+
+  /// In brackets after the words of a picture that a message only names.
+  String get lost => 'imagem que não dá para mostrar';
+
+  /// Under a message, in the page of before, which draws none.
+  String notHere(int n) => '${_count(n, 'imagem', 'imagens')} que esta versão não mostra';
 }
 
 class ConversationNewsWords {

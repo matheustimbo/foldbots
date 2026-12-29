@@ -16,6 +16,8 @@
 //! | `task-limit` | The same, at the usage limit |
 //! | `task-fail` | Fails after the second step, each time |
 //! | `task-hold` | Gives its steps, and goes on until it is stopped |
+//! | `picture` | Shows a picture in the middle of its message |
+//! | `no-picture` | Shows one that is not there |
 //! | anything else | Answers in a few pieces |
 //!
 //! The lab holds nothing on disk. It keeps the port's promise all the same: a script reports
@@ -25,7 +27,7 @@
 use crate::config::Config;
 use crate::engine::{
     Answer, Ask, Asked, AskedQuestion, Body, Delivery, Engine, EngineError, GivenStep, GoOn, Key,
-    Recommended, Refused, Report, Turn, TurnEnd,
+    Recommended, Refused, Report, Shown, Turn, TurnEnd,
 };
 use crate::program::{self, Told};
 use crate::server::Options;
@@ -96,9 +98,80 @@ impl Engine for Lab {
             Err(Stop::Later) => Err(EngineError),
         }
     }
+
+    async fn fetch(&self, file: Shown) -> Result<Result<Vec<u8>, FileMissing>, EngineError> {
+        // Long enough for a client to show that it comes.
+        tokio::time::sleep(self.pace * 20).await;
+        Ok(match file.source.as_str() {
+            "picture" => Ok(picture()),
+            _ => Err(FileMissing::NotFound),
+        })
+    }
 }
 
 const PIECE: usize = 12;
+
+/// What the bot says around a picture, with the words that stand for it in the middle.
+const SHOWS: [&str; 3] = [
+    "Here is what I drew:\n\n",
+    "Four tiles in a row",
+    "\n\nSay if you want another one.",
+];
+
+/// Four tiles, as a PNG that nothing had to draw: each has one colour, and nothing is compressed.
+fn picture() -> Vec<u8> {
+    const SIDES: (u32, u32) = (320, 200);
+    const COLOURS: [[u8; 3]; 5] = [
+        [246, 241, 232],
+        [241, 148, 104],
+        [96, 184, 150],
+        [92, 150, 220],
+        [164, 120, 210],
+    ];
+    let mut rows = Vec::new();
+    for y in 0..SIDES.1 {
+        rows.push(0);
+        rows.extend((0..SIDES.0).map(|x| {
+            let inside = (50..150).contains(&y) && (10..70).contains(&(x % 80));
+            if inside { (x / 80) as u8 + 1 } else { 0 }
+        }));
+    }
+    let mut packed = vec![0x78, 0x01];
+    let mut pieces = rows.chunks(0xffff).peekable();
+    while let Some(piece) = pieces.next() {
+        let length = piece.len() as u16;
+        packed.push(pieces.peek().is_none().into());
+        packed.extend(length.to_le_bytes());
+        packed.extend((!length).to_le_bytes());
+        packed.extend(piece);
+    }
+    let (a, b) = rows.iter().fold((1_u32, 0_u32), |(a, b), byte| {
+        let a = (a + u32::from(*byte)) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    packed.extend(((b << 16) | a).to_be_bytes());
+
+    let mut head = [SIDES.0.to_be_bytes(), SIDES.1.to_be_bytes()].concat();
+    head.extend([8, 3, 0, 0, 0]);
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, data) in [
+        (b"IHDR", head),
+        (b"PLTE", COLOURS.concat()),
+        (b"IDAT", packed),
+        (b"IEND", vec![]),
+    ] {
+        bytes.extend((data.len() as u32).to_be_bytes());
+        let body = [&kind[..], &data].concat();
+        let sum = body.iter().fold(u32::MAX, |sum, byte| {
+            (0..8).fold(sum ^ u32::from(*byte), |sum, _| {
+                (sum >> 1) ^ (0xedb8_8320 * (sum & 1))
+            })
+        });
+        bytes.extend(body);
+        bytes.extend((!sum).to_be_bytes());
+    }
+    bytes
+}
 
 const STEPS: [&str; 4] = [
     "Read the documents",
@@ -315,6 +388,29 @@ impl Lab {
             "flood" => {
                 let text = "0123456789ab".repeat(2_000);
                 self.reply(bot, channel, key("reply")?, &text, PIECE).await
+            }
+            "picture" | "no-picture" => {
+                let key = key("reply")?;
+                self.write(bot, channel, &key, SHOWS[0]).await?;
+                let place = |parts: &[&str]| parts.concat().chars().count() as u64;
+                let shows = Report::Shows {
+                    channel: channel.clone(),
+                    message: key.clone(),
+                    offset: place(&SHOWS[..1]),
+                    words: SHOWS[1].into(),
+                    source: word,
+                };
+                self.report(bot, shows).await?;
+                tokio::time::sleep(self.pace).await;
+                let rest = Report::Wrote {
+                    channel: channel.clone(),
+                    message: key.clone(),
+                    offset: place(&SHOWS[..2]),
+                    text: SHOWS[2].into(),
+                };
+                self.report(bot, rest).await?;
+                self.report(bot, Report::Finished { message: key }).await?;
+                self.activity(bot, BotActivity::Done).await
             }
             _ => {
                 let start: String = text.chars().take(200).collect();
@@ -547,6 +643,7 @@ pub fn seed() -> Result<Seed, OverBound> {
             state: MessageState::Complete,
             failure: None,
             routine: None,
+            file_count: None,
         })
     };
     let channel =

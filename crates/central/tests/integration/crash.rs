@@ -521,6 +521,91 @@ impl Owner {
     }
 }
 
+impl Owner {
+    /// How the last message ended, and its files once none is on its way.
+    async fn files(&mut self) -> (MessageState, Vec<MessageFile>) {
+        loop {
+            let page = self.page().await;
+            let last = page.last().expect("a message");
+            let read = Command::ReadMessageFiles(ReadMessageFiles {
+                channel_id: ch("ch_bento"),
+                message_id: last.message_id.clone(),
+            });
+            let Reply::MessageFilesRead(read) = self.read(read).await else {
+                panic!("no files");
+            };
+            assert_eq!(last.file_count.unwrap_or(0) as usize, read.files.len());
+            if read.files.iter().all(|f| f.state != FileState::Coming) {
+                return (last.state.clone(), read.files.to_vec());
+            }
+            if self.next().await.is_err() {
+                self.recover().await;
+            }
+        }
+    }
+
+    /// A bot shows a picture, and one that is not there.
+    async fn run_files(&mut self) {
+        for (count, script) in (2..).zip(["picture", "no-picture"]) {
+            self.command(post("ch_bento", script)).await;
+            self.replies(count).await;
+            let (ended, files) = self.files().await;
+            let states: Vec<_> = files.iter().map(|f| f.state.clone()).collect();
+            let expected = match script {
+                "picture" => FileState::Ready,
+                _ => FileState::Missing,
+            };
+            // A message that the kill cut may have ended before its picture.
+            let cut = self.crashes > 0 && ended == MessageState::Failed && states.is_empty();
+            assert!(
+                cut || states == [expected],
+                "{script}: {ended:?} {states:?}"
+            );
+        }
+    }
+
+    async fn judge_files(mut self, at: &str) -> bool {
+        self.stop().await;
+        assert!(self.crashes <= 1, "{at}: it crashed on its own");
+        let store = self.install.store();
+        for (what, sql, expected) in [
+            ("a file twice", "SELECT count(*) > 2 FROM files", 0),
+            (
+                "words without the file they stand for",
+                "SELECT count(*) FROM messages WHERE text LIKE '%Four tiles%'
+                   AND ord NOT IN (SELECT message_ord FROM files)",
+                0,
+            ),
+            (
+                "a file is ready when its bytes are there, and only then",
+                "SELECT count(*) FROM files LEFT JOIN file_bytes USING (ord)
+                 WHERE (state = 'ready') <> (bytes IS NOT NULL)",
+                0,
+            ),
+            (
+                "no bytes without a file",
+                "SELECT count(*) FROM file_bytes WHERE ord NOT IN (SELECT ord FROM files)",
+                0,
+            ),
+            (
+                "no file without a message",
+                "SELECT count(*) FROM files WHERE message_ord NOT IN (SELECT ord FROM messages)",
+                0,
+            ),
+            (
+                "a file at other words than its own",
+                "SELECT count(*) FROM files JOIN messages ON messages.ord = message_ord
+                 WHERE substr(text, at + 1, files.length) <> 'Four tiles in a row'",
+                0,
+            ),
+        ] {
+            assert_eq!(count(&store, sql), expected, "{at}: {what}");
+        }
+        self.judge_told(at);
+        self.crashes == 1
+    }
+}
+
 /// Runs `each` for 1, 2, 3 and so on, several at a time, until it says no crash came. Returns
 /// how many crashed.
 async fn until_none<F>(each: impl Fn(usize) -> F) -> usize
@@ -588,6 +673,19 @@ async fn a_kill_at_any_step_leaves_each_task_done_once_and_with_an_end() {
     .await;
     println!("{crashed} kill points of tasks");
     assert!(crashed >= 200, "only {crashed} kill points");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "hundreds of processes: run it with `mise run central`"]
+async fn a_kill_at_any_step_leaves_no_file_without_its_bytes_and_no_bytes_without_a_file() {
+    let crashed = until_none(|step| async move {
+        let mut owner = Owner::new(&step.to_string(), None).await;
+        owner.run_files().await;
+        owner.judge_files(&format!("step {step}")).await
+    })
+    .await;
+    println!("{crashed} kill points of files");
+    assert!(crashed >= 60, "only {crashed} kill points");
 }
 
 // ---------- devices ----------

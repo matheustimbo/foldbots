@@ -57,6 +57,13 @@ final class _DoorOf implements Door {
     DeviceToken? token,
     required Abort abort,
   }) => _post(path, body, token, abort);
+
+  @override
+  Future<FileAnswer> file(
+    String body, {
+    DeviceToken? token,
+    required Abort abort,
+  }) => throw StateError('no file is asked for here');
 }
 
 /// A store that keeps a key and cannot keep a token.

@@ -2,6 +2,7 @@
 // no token is here.
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:typed_data';
 
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 import 'package:web/web.dart' as web;
@@ -9,6 +10,7 @@ import 'package:web/web.dart' as web;
 import 'address.dart';
 import 'credential.dart';
 import 'entry.dart';
+import 'files.dart';
 import 'transport.dart';
 
 /// A normal end (RFC 6455, 7.4.1): the only code a page may give besides its own.
@@ -111,12 +113,38 @@ final class _WebDoor implements ServiceDoor {
     DeviceToken? token,
     required Abort abort,
   }) async {
+    final response = await _post(path.path, body, abort);
+    return (
+      status: response.status,
+      body: (await response.text().toDart).toDart,
+    );
+  }
+
+  @override
+  Future<FileAnswer> file(
+    String body, {
+    DeviceToken? token,
+    required Abort abort,
+  }) async {
+    final response = await _post('/file', body, abort);
+    final said = int.tryParse(response.headers.get('content-length') ?? '');
+    if (said != null && said > fileBytesMax) {
+      throw StateError('too long an answer');
+    }
+    final bytes = (await response.arrayBuffer().toDart).toDart;
+    if (bytes.lengthInBytes > fileBytesMax) {
+      throw StateError('too long an answer');
+    }
+    return (status: response.status, bytes: Uint8List.view(bytes));
+  }
+
+  Future<web.Response> _post(String path, String body, Abort abort) {
     final asking = web.AbortController();
     // ignore: unnecessary_lambdas, a member of the browser's cannot be torn off
     abort.onGiven(() => asking.abort());
-    final response = await web.window
+    return web.window
         .fetch(
-          service.resolve(path.path).toString().toJS,
+          service.resolve(path).toString().toJS,
           web.RequestInit(
             method: 'POST',
             headers: {'content-type': 'application/json'}.jsify()! as JSObject,
@@ -127,9 +155,5 @@ final class _WebDoor implements ServiceDoor {
           ),
         )
         .toDart;
-    return (
-      status: response.status,
-      body: (await response.text().toDart).toDart,
-    );
   }
 }

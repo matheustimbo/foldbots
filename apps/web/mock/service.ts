@@ -1032,6 +1032,7 @@ export class MockService {
       case "removeRoutine":
       case "dismissRoutineNotice":
         return rejected(this.#version >= 8 ? "notOffered" : "unknownCommand");
+      case "readMessageFiles": // of version 9, and this service is older
       case "answerAuthorization":
       case "$unknown":
         return rejected("unknownCommand");
@@ -1209,6 +1210,7 @@ export class MockService {
       case "routineChanged":
       case "routineRemoved":
       case "routineRunChanged":
+      case "messageFilesChanged":
       case "messageAdded":
       case "messageDelta":
       case "taskStateChanged":

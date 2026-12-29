@@ -207,6 +207,19 @@ word of it only while `slices.offersRoutines` is true: before that the client as
 - **A change** names the `revision` that the owner saw. When another device wrote it meanwhile it fails with
   `routineChangedMeanwhile`, and `state.routines[id]` has what that device wrote.
 
+## Files of a message
+
+A service of version 9 has the pictures that a bot shows as files of its message.
+
+- **Which ones.** A `Message` has only its `fileCount`. `slices.files(messageId)` has the files themselves, which the
+  client reads by itself for each message that it holds. Each says where in the text it stands (`at` and `length`, in
+  code points, of the words that describe it), and whether it is `coming`, `ready` or `missing`, and why.
+- **The bytes** come with `client.file(fileId)`, for one that is `ready`. Two are asked for at once, and a service that is
+  away or busy is asked again. It ends with the bytes, or throws a `FileTrouble`: `gone` for good, or `notNow`. The last
+  64 MiB stay in memory, and `client.fileHere(fileId)` gives those with no wait.
+- **They are not trusted.** The service says what kind of picture it is by its bytes, and its size in pixels: bound the
+  decoding by what is drawn.
+
 ## Updates
 
 A service of version 6 can bring its own newer version. Show the page of updates, and the way to it,

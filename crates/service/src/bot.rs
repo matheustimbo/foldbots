@@ -13,7 +13,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use broker::{ProviderStart, Provision, ToolServerChannel};
+use broker::{ProviderStart, Provision, Sight, ToolServerChannel, Workplace};
 use launch::owner::Waiting;
 use launch::refused::{Record, What};
 use node::{
@@ -316,7 +316,15 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
         steps,
     )?;
     let start = ProviderStart { program };
-    let registered = engine.register(&bot.id, &start, &bot.launch.project);
+    let project = &bot.launch.project;
+    let place = Workplace {
+        folder: project.clone(),
+        sees: match config.wall {
+            Wall::Jail => Sight::Folder(bot.launch.inside.as_ref().unwrap_or(project).clone()),
+            Wall::None => Sight::All,
+        },
+    };
+    let registered = engine.register(&bot.id, &start, &place);
     if registered.await.is_err() {
         return Err(Failed::from(
             "the engine refused to register its provider".to_owned(),

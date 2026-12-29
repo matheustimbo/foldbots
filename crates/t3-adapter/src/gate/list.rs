@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Bots;
+use crate::shown;
 use crate::turn::RunStatus;
 
 /// A call that passed, with what goes on to T3 Code.
@@ -50,6 +51,12 @@ pub(super) enum Passed {
     Name {
         instance: String,
         name: String,
+    },
+    /// The picture that a bot shows by this path in this message.
+    File {
+        thread: String,
+        message: String,
+        path: String,
     },
     /// Goes on to T3 Code, and its answer comes back whole.
     Once {
@@ -160,6 +167,21 @@ pub(super) fn is_a_bots(now: &Value, of: &Of, bots: &Bots) -> bool {
     }
 }
 
+/// The instance of the turn that wrote this message, when the message shows a picture of this path. `now` is what T3
+/// Code says of the thread. Only what a turn of a bot said counts, and not what somebody wrote to it.
+pub(super) fn shown_by(now: &Value, message: &str, path: &str) -> Option<String> {
+    let find = |what: &str, id: &Value| {
+        let mut all = now[what].as_array()?.iter();
+        all.find(|one| one["id"] == *id)
+    };
+    let said = find("messages", &message.into())?;
+    if said["role"] != "assistant" || !shown::shows(said["text"].as_str()?, path) {
+        return None;
+    }
+    let run = find("runs", &said["runId"])?;
+    run["providerInstanceId"].as_str().map(str::to_owned)
+}
+
 /// Why something does not pass, for the log: a kind, and never a word of what was asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Refused {
@@ -176,6 +198,8 @@ pub(super) enum Refused {
     Place,
     /// The thread, or what asks or waits there, is on an instance that is no bot's of this node.
     Elsewhere,
+    /// A file that the bot does not show in that message.
+    File,
     /// Something goes on in the thread, or waits there.
     AtWork,
     /// `/logout` signs the provider out, and only the node's session may.
@@ -199,6 +223,7 @@ impl std::fmt::Display for Refused {
             Self::Elsewhere => f.write_str(
                 "a command for a thread that is on another provider instance than a bot's",
             ),
+            Self::File => f.write_str("a file that no bot shows in that message"),
             Self::AtWork => f.write_str("to put a thread away in which something goes on"),
             Self::Room => {
                 f.write_str("a call for now, since it keeps as much as it can for others")
@@ -212,6 +237,7 @@ impl std::fmt::Display for Refused {
 pub(super) const ENVIRONMENT: &str = "foldbots.environment";
 pub(super) const PROJECTS: &str = "foldbots.projects";
 pub(super) const NAME: &str = "foldbots.nameInstance";
+pub(super) const FILE: &str = "foldbots.file";
 pub(super) const SETTINGS: &str = "server.getSettings";
 pub(super) const READ: &str = "orchestration.getThreadProjection";
 const FOLLOW: &str = "orchestration.subscribeThread";
@@ -243,6 +269,19 @@ pub(super) fn judge(tag: &str, payload: Value, bots: &Bots) -> Result<Passed, Re
             Ok(Passed::Name {
                 instance: instance_id,
                 name,
+            })
+        }
+        // A picture that a bot shows. The gate reads the thread again, and the bot's own place says what it may show.
+        FILE => {
+            let File {
+                thread_id,
+                message_id,
+                path,
+            } = read(FILE, payload)?;
+            Ok(Passed::File {
+                thread: thread_id.0,
+                message: message_id,
+                path,
             })
         }
         // How a thread of a bot stands. With its messages, for what goes along to the bot's next folder: the
@@ -646,6 +685,14 @@ struct Empty {}
 struct Name {
     instance_id: String,
     name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct File {
+    thread_id: Ours,
+    message_id: String,
+    path: String,
 }
 
 #[derive(Deserialize, Serialize)]

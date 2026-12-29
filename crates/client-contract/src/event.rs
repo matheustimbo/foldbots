@@ -3,11 +3,12 @@
 use crate::bot::{Bot, BotActivity, ComputerState, RemovedBot, Space};
 use crate::bounded::{List, Text, TextMap};
 use crate::bounds::{
-    ATTACHMENTS_MAX, AWAY_COUNTS_MAX, DEVICES_MAX, EMOJI_MAX, MESSAGE_TEXT_MAX, REACTIONS_MAX,
-    SPACES_MAX, SUMMARY_MAX,
+    ATTACHMENTS_MAX, AWAY_COUNTS_MAX, DEVICES_MAX, EMOJI_MAX, MESSAGE_FILES_MAX, MESSAGE_TEXT_MAX,
+    REACTIONS_MAX, SPACES_MAX, SUMMARY_MAX,
 };
 use crate::command::AttachmentRef;
 use crate::device::{Device, DeviceLinkEnding};
+use crate::file::MessageFile;
 use crate::message::{Channel, FailureReason, Message, MessagePreview};
 use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::{RequestSummary, Resolution};
@@ -83,6 +84,7 @@ pub enum Event {
     RoutineChanged(RoutineChanged),
     RoutineRemoved(RoutineRemoved),
     RoutineRunChanged(RoutineRunChanged),
+    MessageFilesChanged(MessageFilesChanged),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The client ignores it.
     #[serde(untagged)]
@@ -316,6 +318,20 @@ pub struct MessageFailed {
     /// Always sent from version 3 on. Absent from an older service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<FailureReason>,
+}
+
+/// The files of a message changed: a bot put one more in it, or one came, or cannot be had. `files` is all of them, in
+/// place of those the client held. It can come long after the message ended. A client that does not hold the message
+/// ignores it. From version 9.
+///
+/// The words of each are in the text already, so a client whose text ends before those of one lost a piece, and
+/// reads the channel's newest page again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageFilesChanged {
+    pub message_id: MessageId,
+    pub channel_id: ChannelId,
+    pub files: List<MessageFile, MESSAGE_FILES_MAX>,
 }
 
 /// A channel's newest message that is not being written changed: a message was posted whole, or
@@ -577,6 +593,7 @@ impl<'de> Deserialize<'de> for Event {
             "routineChanged" => Self::RoutineChanged(member.known()?),
             "routineRemoved" => Self::RoutineRemoved(member.known()?),
             "routineRunChanged" => Self::RoutineRunChanged(member.known()?),
+            "messageFilesChanged" => Self::MessageFilesChanged(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_EVENT)?),
         })
     }

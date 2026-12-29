@@ -3,6 +3,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:foldbots_client/browser.dart';
 import 'package:foldbots_client/foldbots_client.dart';
@@ -136,6 +137,15 @@ void main() {
       expect((answer.status, answer.body), (200, '{"a":"é"}'));
       expect((await heard())['door'], [
         ['/pair', 'application/json', null, '{"name":"Telefone é"}'],
+      ]);
+    });
+
+    test('gives the bytes of a file as they are', () async {
+      final answer = await httpDoor(at('door')).file('{}', abort: Abort());
+      expect(answer.status, 200);
+      expect(answer.bytes, utf8.encode('{"a":"é"}'));
+      expect((await heard())['door'], [
+        ['/file', 'application/json', null, '{}'],
       ]);
     });
 

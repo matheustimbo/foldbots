@@ -457,7 +457,7 @@ async fn registering_sends_the_bots_instance_alone() {
         .register(
             &BotId::new("green"),
             &start("/srv/run/green/provider"),
-            Path::new("/srv/project"),
+            &broker::Workplace::walled(Path::new("/srv/project")),
         )
         .await
         .expect("registered");
@@ -483,7 +483,11 @@ async fn registering_never_overwrites_an_instance_it_cannot_prove_its_own() {
         let (engine, asked) = settings_lab(false).await;
         assert_eq!(
             engine
-                .register(&BotId::new(bot), &start(program), Path::new("/srv/project"))
+                .register(
+                    &BotId::new(bot),
+                    &start(program),
+                    &broker::Workplace::walled(Path::new("/srv/project"))
+                )
                 .await,
             Err(EngineError),
             "{bot}"
@@ -495,7 +499,7 @@ async fn registering_never_overwrites_an_instance_it_cannot_prove_its_own() {
         .register(
             &BotId::new("blue"),
             &start("/srv/run/blue/provider"),
-            Path::new("/srv/project"),
+            &broker::Workplace::walled(Path::new("/srv/project")),
         )
         .await
         .expect("its own, again");
@@ -568,7 +572,7 @@ async fn a_refused_write_fails_registration_and_withdrawal() {
             .register(
                 &BotId::new("green"),
                 &start("/srv/run/green/provider"),
-                Path::new("/srv/project")
+                &broker::Workplace::walled(Path::new("/srv/project"))
             )
             .await,
         Err(EngineError)

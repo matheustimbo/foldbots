@@ -110,6 +110,46 @@ async fn who_takes_the_central_services_place_reaches_the_bot_alone() {
     .await;
 }
 
+/// The bot shows a picture of its folder, and names one of the owner's. The first comes, as the node reads it, and the
+/// second does not. What the bot does not show is asked for in vain.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_confined_bot_shows_the_pictures_of_its_folder_alone() {
+    each_binary(|bin| async move {
+        let (talk, server, mut owner) = Talk::start(&bin).await;
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend([0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0]);
+        let owners = talk.lab.dir().join("owner/theirs.png");
+        for at in [talk.bot.folder.join("mine.png"), owners.clone()] {
+            fs::write(at, &png).expect("written");
+        }
+        let text = format!("![one](mine.png) and ![two]({})", owners.display());
+        let steps = [says("shows", &text), ends(None)];
+        talk.play(&mut owner, "shows", &steps).await;
+        owner
+            .until_reads_just(BOT, &[Said::whole("one and two")])
+            .await;
+
+        let thread = talk.thread(&mut owner).await;
+        let read = json!({ "threadId": thread, "fields": ["runs", "messages"] });
+        let read = asks(&talk, "orchestration.getThreadProjection", read).await;
+        let read = read.expect("the bot's own thread");
+        let mut wrote = read["messages"].as_array().expect("messages").iter();
+        let wrote = wrote.rfind(|m| m["role"] == "assistant").expect("one");
+        let ask =
+            |path: &str| json!({ "threadId": thread, "messageId": wrote["id"], "path": path });
+        let shown = asks(&talk, "foldbots.file", ask("mine.png")).await;
+        assert!(shown.expect("the picture")["bytes"].is_string());
+        let theirs = owners.to_str().expect("a path");
+        let outside = asks(&talk, "foldbots.file", ask(theirs)).await;
+        assert_eq!(outside, Ok(json!({ "missing": "outside" })));
+        let other = asks(&talk, "foldbots.file", ask("README.md")).await;
+        assert_eq!(other, Err("FoldbotsGateRefused".into()));
+        talk.finish(server).await;
+    })
+    .await;
+}
+
 const COMMAND: &str = "orchestration.dispatchCommand";
 
 /// A command for `thread` through the gate.

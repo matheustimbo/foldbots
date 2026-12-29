@@ -209,6 +209,33 @@ pub struct ProviderStart {
     pub program: PathBuf,
 }
 
+/// Where a bot works, and what of the owner's it can read there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workplace {
+    /// The folder it works in, by its path outside.
+    pub folder: PathBuf,
+    pub sees: Sight,
+}
+
+/// What a bot can read of the owner's files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sight {
+    /// Its folder alone, which it has at this path. A wall keeps the rest from it.
+    Folder(PathBuf),
+    /// All that the owner's own user can: nothing confines it.
+    All,
+}
+
+impl Workplace {
+    /// That of a bot with a wall, which has its folder at the path that it has outside.
+    pub fn walled(folder: &Path) -> Self {
+        Self {
+            folder: folder.to_owned(),
+            sees: Sight::Folder(folder.to_owned()),
+        }
+    }
+}
+
 /// What this project knows of the engine's version, each with the version as the engine says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineVersion {
@@ -252,7 +279,7 @@ pub trait Provision: Send + Sync + 'static {
     fn descriptors_per_call(&self) -> usize;
 
     /// Starts `bot`'s threads with `start` from now on, in place of the provider's own program. The bot
-    /// works in `folder`, and nowhere else.
+    /// works at `place`, and nowhere else.
     /// A registration the engine already holds under `bot`'s name that starts another program is
     /// not the caller's: it stays as it is, and the call fails. A failure leaves the engine as it
     /// was, or with no way to start the bot's provider at all.
@@ -260,7 +287,7 @@ pub trait Provision: Send + Sync + 'static {
         &self,
         bot: &BotId,
         start: &ProviderStart,
-        folder: &Path,
+        place: &Workplace,
     ) -> impl Future<Output = Result<(), EngineError>> + Send;
 
     /// Every registration under a name [`Provision::register`] gives that the engine holds, by

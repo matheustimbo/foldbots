@@ -250,6 +250,7 @@ impl Held {
             | Reply::TaskRead(_)
             | Reply::RoutinesRead(_)
             | Reply::RoutineRunsRead(_)
+            | Reply::MessageFilesRead(_)
             | Reply::RoutineCreated(_)
             | Reply::Unknown(_) => "answered".into(),
         };
@@ -545,6 +546,8 @@ impl Held {
             Event::TaskChanged(e) => self.task(&e.task),
             // The tests of routines hold them by the events themselves, against what is read.
             Event::RoutineChanged(_) | Event::RoutineRemoved(_) | Event::RoutineRunChanged(_) => {}
+            // So do the tests of files.
+            Event::MessageFilesChanged(_) => {}
             Event::SpaceFullChanged(e) => self.space_full = Some(e.full),
             // The recorded states hold no list of spaces.
             Event::SpacesChanged(_) => {}

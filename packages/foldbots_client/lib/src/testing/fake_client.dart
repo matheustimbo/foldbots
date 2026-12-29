@@ -1,6 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
 import '../client.dart';
+import '../files.dart';
 import '../state.dart';
 import '../transport.dart';
 import 'samples.dart';
@@ -42,6 +45,26 @@ final class FakeClient extends FoldClient {
 
   /// What was done to the client as an app is started and put away.
   bool isStarted = false;
+
+  /// The bytes of each file that this client can get, and what comes of the others.
+  final fileBytes = <FileId, Uint8List>{};
+  FileTrouble fileTrouble = FileTrouble.notNow;
+
+  /// The files that a screen asked for, each time it did.
+  final filesAsked = <FileId>[];
+
+  /// While this is set, a file that is asked for comes only when it completes.
+  Future<void>? filesWait;
+
+  @override
+  Uint8List? fileHere(FileId id) => filesWait == null ? fileBytes[id] : null;
+
+  @override
+  Future<Uint8List> file(FileId id) async {
+    filesAsked.add(id);
+    await filesWait;
+    return fileBytes[id] ?? (throw fileTrouble);
+  }
 
   List<Command> get commands => [for (final e in sentCommands) e.command];
   List<C> commandsOf<C extends Command>() => commands.whereType<C>().toList();

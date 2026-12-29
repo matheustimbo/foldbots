@@ -463,7 +463,7 @@ async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
         };
         for again in ["first", "again"] {
             engine
-                .register(&green, &start, lab.dir())
+                .register(&green, &start, &broker::Workplace::walled(lab.dir()))
                 .await
                 .expect("register");
             assert!(holds_the_owners(&lab).await, "the owner's, {again}");
@@ -484,7 +484,7 @@ async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
         };
         assert!(
             engine
-                .register(&green, &elsewhere, lab.dir())
+                .register(&green, &elsewhere, &broker::Workplace::walled(lab.dir()))
                 .await
                 .is_err(),
             "a registration over an instance that starts another program"
@@ -560,7 +560,7 @@ async fn the_channel_t3_code_hands_its_tool_servers_by_is_the_one_named() {
         lab.allow_stand_in_instance(selection.instance_id.as_str());
         let engine = T3Engine::new(client, HashMap::from([(green.clone(), selection)]));
         engine
-            .register(&green, &ProviderStart { program: program.clone() }, lab.dir())
+            .register(&green, &ProviderStart { program: program.clone() }, &broker::Workplace::walled(lab.dir()))
             .await
             .expect("register");
         let operator = lab.operator().await;

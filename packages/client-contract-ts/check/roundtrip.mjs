@@ -35,6 +35,7 @@ const envelopes = {
   sessionRequest: { decode: contract.decodeSessionRequest, encode: contract.encodeSessionRequest, describe: () => "sessionRequest" },
   pairAnswer: { decode: contract.decodePairAnswer, encode: contract.encodePairAnswer, describe: () => "pairAnswer" },
   entryRefused: { decode: contract.decodeEntryRefused, encode: contract.encodeEntryRefused, describe: describeEntryRefused },
+  fileRequest: { decode: contract.decodeFileRequest, encode: contract.encodeFileRequest, describe: () => "fileRequest" },
 };
 
 for (const version of fs.readdirSync(golden).filter((d) => /^v\d+$/.test(d))) {

@@ -1,0 +1,10 @@
+{
+  "seq": "211",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messageFilesChanged",
+    "messageId": "m_9",
+    "channelId": "ch_bento",
+    "files": []
+  }
+}

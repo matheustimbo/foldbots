@@ -7,8 +7,8 @@
 //! the contract's bounds before any of it reaches the store or a client.
 
 use client_contract::{
-    Acts, Approval, BotActivity, BotId, ChannelId, FailureReason, FolderPath, MessageId,
-    QuestionReply, Refusal, RequestAnswer, Strength,
+    Acts, Approval, BotActivity, BotId, ChannelId, FailureReason, FileMissing, FolderPath,
+    MessageId, QuestionReply, Refusal, RequestAnswer, Strength,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -80,10 +80,41 @@ pub trait Engine: Send + Sync + 'static {
     /// the start of the service too. What [`AppBot::paused`] says of a bot made from the app holds for this one.
     fn pauses(&self, _bot: BotId, _paused: bool) {}
 
+    /// Gets the bytes of a file that a bot showed with [`Report::Shows`]. The inner error says why it cannot be had, for
+    /// good: the clients hear it, and nobody asks again. The outer one says that it cannot be had now. The service asks
+    /// again after a while, and gives up after ten minutes. After a restart it can ask once more for one it had.
+    ///
+    /// **What a bot names is not a right to read.** The service sends what this gives to every device of the owner's.
+    /// So the engine sees to it that the bot itself could read the file, as it reads it and not before. The service
+    /// looks at the bytes by itself, and shows no other kind than it knows. More than
+    /// [`FILE_BYTES_MAX`](client_contract::bounds::FILE_BYTES_MAX) are not to be sent.
+    fn fetch(
+        &self,
+        _file: Shown,
+    ) -> impl Future<Output = Result<Result<Vec<u8>, FileMissing>, EngineError>> + Send {
+        async { Ok(Err(FileMissing::NotFound)) }
+    }
+
     /// The owner removed this bot, for good. What it is doing ends now, and the engine begins nothing for it
     /// again. It gets no delivery any more, and nothing is taken that it reports. The engine deletes nothing of
     /// it. After a restart the service says so again, for as long as the computer has something of the bot.
     fn leaves(&self, _bot: AppBot) {}
+}
+
+/// A file that a bot showed, as [`Engine::fetch`] gets it.
+#[derive(Clone, PartialEq)]
+pub struct Shown {
+    pub bot: BotId,
+    pub channel: ChannelId,
+    /// What the engine gave as [`Report::Shows`]' `source`.
+    pub source: String,
+}
+
+/// A source can hold a path of the owner's computer, and stays out of logs.
+impl fmt::Debug for Shown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Shown({:?}, {} bytes)", self.bot, self.source.len())
+    }
 }
 
 /// A bot made from the app, as the engine is to run it. The folder and the program that confines it are the
@@ -351,6 +382,11 @@ impl fmt::Debug for RawText {
     }
 }
 
+/// The most code points that stand for one file in a message.
+pub const SHOWN_WORDS_MAX: usize = 200;
+/// The most bytes of what the engine finds one by. A path takes 4,096, and twice that when all of it is escaped.
+pub const SOURCE_MAX: usize = 16 << 10;
+
 /// What an engine reports about one bot.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Report {
@@ -362,6 +398,19 @@ pub enum Report {
         /// holds already is taken and changes nothing.
         offset: u64,
         text: RawText,
+    },
+    /// A piece as [`Wrote`](Self::Wrote), whose words stand for a file that the bot shows there. They say what it shows,
+    /// and are at most [`SHOWN_WORDS_MAX`] code points and not blank. A client that does not draw the file shows them.
+    ///
+    /// The words and the file are taken together or not at all. When the service holds the words, it has the file too.
+    Shows {
+        channel: ChannelId,
+        message: Key,
+        offset: u64,
+        words: RawText,
+        /// What [`Engine::fetch`] gets it by, in the engine's own words. At most [`SOURCE_MAX`] bytes. No client
+        /// sees it.
+        source: String,
     },
     /// The bot finished the message.
     Finished { message: Key },

@@ -68,7 +68,14 @@ impl<E: Engine, G: Git> Broker<E, G> {
             }
             (Some(id), "initialize") => {
                 self.note(&bot, Asked::Initialize, Verdict::Allowed);
-                json_answer(&id, initialize(message.params.as_ref(), "foldbots-broker"))
+                json_answer(
+                    &id,
+                    initialize(
+                        message.params.as_ref(),
+                        "foldbots-broker",
+                        bot_tools::pictures::WALLED,
+                    ),
+                )
             }
             (Some(id), "ping") => {
                 self.note(&bot, Asked::Ping, Verdict::Allowed);

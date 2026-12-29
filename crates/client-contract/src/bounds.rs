@@ -29,6 +29,13 @@ pub const TIMESTAMP_MAX: usize = 40;
 pub const MESSAGE_TEXT_MAX: usize = 16_384;
 /// Attachments on one message.
 pub const ATTACHMENTS_MAX: usize = 8;
+/// Files that stand in one message. The service goes on in a next message with one more.
+pub const MESSAGE_FILES_MAX: usize = 8;
+/// Bytes of one file. The service keeps none that is larger, and a client reads no more of an answer.
+pub const FILE_BYTES_MAX: usize = 10 << 20;
+/// Pixels on one side of a picture, and in all of it. What draws one holds 4 bytes for each.
+pub const PICTURE_SIDE_MAX: u32 = 16_384;
+pub const PICTURE_PIXELS_MAX: u64 = 40_000_000;
 /// A media type. RFC 6838 allows 127 characters on each side of the `/`.
 pub const MEDIA_TYPE_MAX: usize = 255;
 /// Lowercase hex of a SHA-256.

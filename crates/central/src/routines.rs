@@ -607,6 +607,7 @@ fn begin(tx: &mut Tx<'_>, limits: &Limits, mut held: Held, mut run: Run) -> Sql<
         command_id: None,
         state: MessageState::Complete,
         failure: None,
+        file_count: None,
         routine: Some(RoutineMark {
             name: name.clone(),
             due_at: run.run.due_at.clone(),

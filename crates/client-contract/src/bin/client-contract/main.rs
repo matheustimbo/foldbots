@@ -26,8 +26,8 @@ mod sequences;
 mod sizes;
 
 use client_contract::{
-    CONTRACT_VERSION, CommandEnvelope, EntryRefused, EventEnvelope, PairAnswer, PairRequest,
-    ReplyEnvelope, ServiceFrame, SessionRequest,
+    CONTRACT_VERSION, CommandEnvelope, EntryRefused, EventEnvelope, FileRequest, PairAnswer,
+    PairRequest, ReplyEnvelope, ServiceFrame, SessionRequest,
 };
 use fixtures::Case;
 #[cfg(test)]
@@ -226,10 +226,11 @@ enum Decoded {
     SessionRequest(SessionRequest),
     PairAnswer(PairAnswer),
     EntryRefused(EntryRefused),
+    FileRequest(FileRequest),
 }
 
 /// What a recorded or refused input can be: see [`Envelope`](fixtures::Envelope).
-const ENVELOPES: [&str; 7] = [
+const ENVELOPES: [&str; 8] = [
     "command",
     "event",
     "reply",
@@ -237,6 +238,7 @@ const ENVELOPES: [&str; 7] = [
     "sessionRequest",
     "pairAnswer",
     "entryRefused",
+    "fileRequest",
 ];
 
 impl Decoded {
@@ -267,6 +269,9 @@ impl Decoded {
             "entryRefused" => EntryRefused::from_text(text)
                 .map(Decoded::EntryRefused)
                 .map_err(error),
+            "fileRequest" => FileRequest::from_text(text)
+                .map(Decoded::FileRequest)
+                .map_err(error),
             other => Err(format!("unknown envelope {other}")),
         }
     }
@@ -279,6 +284,7 @@ impl Decoded {
             Decoded::SessionRequest(_) => "sessionRequest".into(),
             Decoded::PairAnswer(_) => "pairAnswer".into(),
             Decoded::EntryRefused(r) => label::entry_refused(r),
+            Decoded::FileRequest(_) => "fileRequest".into(),
         }
     }
     fn encode(&self) -> Result<Value, String> {
@@ -290,6 +296,7 @@ impl Decoded {
             Decoded::SessionRequest(b) => serde_json::to_value(b),
             Decoded::PairAnswer(b) => serde_json::to_value(b),
             Decoded::EntryRefused(b) => serde_json::to_value(b),
+            Decoded::FileRequest(b) => serde_json::to_value(b),
         }
         .map_err(|e| format!("the current contract cannot encode it: {e}"))
     }
@@ -964,6 +971,7 @@ mod tests {
                 Envelope::SessionRequest => "SessionRequest",
                 Envelope::PairAnswer => "PairAnswer",
                 Envelope::EntryRefused => "EntryRefused",
+                Envelope::FileRequest => "FileRequest",
             };
             schema.walk(root, &fixture.json, &mut seen);
         }

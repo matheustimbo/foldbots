@@ -2,6 +2,7 @@
 // command that is sent and each frame that arrives. Never change a list or a map of it.
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
+import 'files.dart';
 import 'history.dart';
 import 'routines.dart';
 import 'status.dart';
@@ -707,6 +708,7 @@ final class ClientState {
     this.recent = const [],
     this.histories = const {},
     this.faded = const {},
+    this.files = const HeldFiles(),
     this.pageRefusals = const {},
     this.requests = const [],
     this.details = const {},
@@ -803,6 +805,9 @@ final class ClientState {
 
   /// What a dropped history showed, until it is read again.
   final Map<ChannelId, List<Message>> faded;
+
+  /// The files that the messages held show.
+  final HeldFiles files;
 
   /// Why a channel's last history read failed.
   final Map<ChannelId, Reason> pageRefusals;
@@ -903,6 +908,7 @@ final class ClientState {
     List<ChannelId>? recent,
     Map<ChannelId, History>? histories,
     Map<ChannelId, List<Message>>? faded,
+    HeldFiles? files,
     Map<ChannelId, Reason>? pageRefusals,
     List<RequestSummary>? requests,
     Map<BotRequestId, RequestDetailRead>? details,
@@ -964,6 +970,7 @@ final class ClientState {
     recent: recent ?? this.recent,
     histories: histories ?? this.histories,
     faded: faded ?? this.faded,
+    files: files ?? this.files,
     pageRefusals: pageRefusals ?? this.pageRefusals,
     requests: requests ?? this.requests,
     details: details ?? this.details,

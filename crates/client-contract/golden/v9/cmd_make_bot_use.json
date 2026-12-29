@@ -1,0 +1,25 @@
+{
+  "commandId": "cmd_make_bot_use-0f3a9c2e7b5d",
+  "command": {
+    "type": "makeBot",
+    "spaceId": "sp_lume",
+    "name": "Pipa",
+    "job": "Invitations",
+    "look": {
+      "shape": "sprout",
+      "color": "iris",
+      "eyes": "sparkle",
+      "mouth": "smile",
+      "cheek": "dashes",
+      "temperament": "calm"
+    },
+    "folder": {
+      "kind": "use",
+      "path": "Projetos/cartazes"
+    },
+    "acts": "directly",
+    "publishes": "onItsOwn",
+    "strength": "strongest",
+    "role": "Writes the invitations and keeps the list of guests"
+  }
+}

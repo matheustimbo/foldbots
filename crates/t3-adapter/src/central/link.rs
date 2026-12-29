@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use broker::EngineVersion;
-use client_contract::{BotId, ChannelId, MessageId as OwnerMessage};
+use client_contract::{BotId, ChannelId, FileMissing, MessageId as OwnerMessage};
 use serde_json::Value;
 use tokio::sync::{Mutex, Notify, watch};
 use tokio::time::Instant;
@@ -33,7 +33,7 @@ use crate::command::{
     RuntimeMode, ThreadCreate,
 };
 use crate::engine::{BOT_DRIVER, known, program_of, shown_as, thread_deleted, thread_not_found};
-use crate::gate::{self, AskEnvironment, AskProjects, NameInstance};
+use crate::gate::{self, AskEnvironment, AskFile, AskProjects, NameInstance};
 use crate::ids::{CommandId, MessageId, ProjectId, ProviderInstanceId, RunId, ThreadId};
 use crate::model::{Actor, CreationSource, ListedProject, Message, Role, ThreadSummary};
 use crate::requests::{held_by_the_limit, refused_before, taken_elsewhere};
@@ -647,6 +647,24 @@ impl Link {
         };
         let held = self.thread(client, id).await?;
         Ok(matches!(held, Held::Here(thread) if own(&thread)))
+    }
+
+    /// The picture that a bot shows in this message of the thread, as the node service reads it.
+    pub async fn file(
+        &self,
+        thread_id: ThreadId,
+        message_id: MessageId,
+        path: String,
+    ) -> Result<Result<Vec<u8>, FileMissing>, Trouble> {
+        let what = "a picture of the bot's";
+        let asked = AskFile {
+            thread_id,
+            message_id,
+            path,
+        };
+        let answer = self.client().await?.call(asked).await;
+        let answer = answer.map_err(|error| Trouble::of(what, &error))?;
+        answer.into_bytes().ok_or(Trouble::NoAnswer(what))
     }
 
     /// Whether nothing runs or waits in the thread.

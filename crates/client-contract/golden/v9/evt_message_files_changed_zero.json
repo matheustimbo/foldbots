@@ -1,0 +1,23 @@
+{
+  "seq": "211",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messageFilesChanged",
+    "messageId": "m_9",
+    "channelId": "ch_bento",
+    "files": [
+      {
+        "fileId": "file_1",
+        "at": 0,
+        "length": 0,
+        "state": "ready",
+        "picture": {
+          "mediaType": "",
+          "sizeBytes": "0",
+          "width": 0,
+          "height": 0
+        }
+      }
+    ]
+  }
+}

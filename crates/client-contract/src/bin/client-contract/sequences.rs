@@ -2379,6 +2379,7 @@ fn message(id: &str, author: Author, body: &str, state: MessageState) -> Message
         command_id: None,
         failure: None,
         routine: None,
+        file_count: None,
         state,
     }
 }
@@ -2826,6 +2827,7 @@ pub fn replay(steps: &[Value]) -> Value {
                     | Reply::TaskRead(_)
                     | Reply::RoutinesRead(_)
                     | Reply::RoutineRunsRead(_)
+                    | Reply::MessageFilesRead(_)
                     | Reply::RoutineCreated(_)
                     | Reply::Unknown(_) => "answered".into(),
                 };
@@ -3136,6 +3138,7 @@ fn apply(
         | Event::RoutineChanged(_)
         | Event::RoutineRemoved(_)
         | Event::RoutineRunChanged(_)
+        | Event::MessageFilesChanged(_)
         | Event::Unknown(_) => {}
     }
 }

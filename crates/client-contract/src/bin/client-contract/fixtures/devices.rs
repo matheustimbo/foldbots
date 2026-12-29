@@ -198,7 +198,7 @@ fn ended(ending: DeviceLinkEnding) -> Event {
     })
 }
 
-fn body<T: serde::Serialize>(
+pub fn body<T: serde::Serialize>(
     name: &'static str,
     envelope: Envelope,
     cases: &[Case],

@@ -19,13 +19,17 @@
 //!   `<run>/.gate/t3.sock`, where `run` is the node's own folder: no bot's jail shows it, and no bot has a
 //!   name that begins with a dot. A caller of another user is not heard.
 //! - **What it speaks.** T3 Code's own frames over a WebSocket, so the connector speaks to it as it would
-//!   to T3 Code. The three calls that T3 Code answers over HTTP, or that no caller may make whole, have
-//!   names of the gate's own, `foldbots.…`.
+//!   to T3 Code. The three calls that T3 Code answers over HTTP, or that no caller may make whole, and the one
+//!   that the gate answers by itself, have names of the gate's own, `foldbots.…`.
 //! - **What passes** is written anew from what was understood of it.
 //! - **What T3 Code answers** goes back whole for a thread of a bot. Of the settings only the bots' own
 //!   instances go back, and of the projects only those of the bots' folders: no title, no project, no
 //!   thread and no provider of the owner's own. When one of those fails, or T3 Code gives no answer, the
 //!   caller is told so and nothing of why.
+//! - **A picture that a bot shows** is read here, since the central service faces the network ([`file`]). It names a
+//!   message and a path, and gets nothing that the bot does not show in that message, by the text as T3 Code has it.
+//!   What the bot may show is asked of the bot's own place: with a wall, its folder alone. What goes out is a picture by its
+//!   bytes, and nothing else.
 //! - **A bot's thread can be on an instance of the owner's own**, when someone picks one there. What asks
 //!   there then has the owner's power, so nothing of it is answered, no mode is set and nothing goes on
 //!   ([`list::is_a_bots`]). It still stops. The same holds for a bot's instance that is not as the
@@ -63,8 +67,11 @@
 //! session of T3 Code among them, and it can call this socket. **So the gate keeps nothing from a bot there**, and
 //! what is said above of jails does not hold. Nor does it keep the session from the central service: that one is
 //! given none, but whoever speaks for it can write to a bot, as the owner does, and have the bot read the session or
-//! do what it can. What the central service asks for itself is still held to the list. That is no wall.
+//! do what it can. What the central service asks for itself is still held to the list. That is no wall. **So any
+//! picture that the owner's user can read comes to the owner's devices once such a bot shows it**, and whoever speaks for
+//! the central service can have a bot show one.
 
+mod file;
 mod list;
 mod room;
 
@@ -74,6 +81,8 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::{SinkExt, StreamExt};
 use private_socket::{Entry, SocketError};
 use serde::{Deserialize, Serialize};
@@ -97,7 +106,7 @@ use crate::secret::SessionToken;
 use crate::transport::{CallError, Transport};
 use crate::turn::ThreadWork;
 use crate::{Endpoint, T3Client, T3Error};
-use broker::Slot;
+use broker::{Slot, Workplace};
 use list::{First, Passed, Refused};
 use room::{Room, Taken, length, weight};
 
@@ -143,8 +152,8 @@ pub(crate) fn socket_in(run: &Path) -> PathBuf {
 /// A bot as the node registered it.
 #[derive(Clone, Debug)]
 pub(crate) struct Registered {
-    /// The folder it works in.
-    pub folder: PathBuf,
+    /// Where it works, and what it can read there.
+    pub place: Workplace,
     /// The program its instance starts.
     pub program: PathBuf,
 }
@@ -174,12 +183,12 @@ impl Bots {
     }
 
     fn folder(&self, instance: &str) -> Option<PathBuf> {
-        self.get(instance).map(|bot| bot.folder)
+        self.get(instance).map(|bot| bot.place.folder)
     }
 
     fn works_in(&self, folder: &Path) -> bool {
         let known = self.known.read().unwrap_or_else(PoisonError::into_inner);
-        known.values().any(|bot| bot.folder == folder)
+        known.values().any(|bot| bot.place.folder == folder)
     }
 }
 
@@ -538,6 +547,11 @@ impl Call {
                 self.kept(room.reads().await, named).await?.0?;
                 Ok(short(Value::Null))
             }
+            Passed::File {
+                thread,
+                message,
+                path,
+            } => self.file(thread, message, path).await,
             Passed::Once {
                 tag,
                 payload,
@@ -705,6 +719,43 @@ impl Call {
             }
         }
         Ok(bots)
+    }
+
+    /// The picture that a bot shows by this path in this message of its own, or why there is none. What the caller
+    /// says of it is not taken for it: the thread is read again, and the bot is the one whose turn wrote the message.
+    async fn file(
+        &self,
+        thread: String,
+        message: String,
+        path: String,
+    ) -> std::result::Result<Answer, Not> {
+        let place = self.behind.room.files().await;
+        let bot = {
+            let read = json!({ "threadId": thread, "fields": ["runs", "messages"] });
+            let transport = self.client.connection.transport.clone();
+            let asked = async move { transport.unary(list::READ, read, Slot::untracked()).await };
+            let reads = self.behind.room.reads().await;
+            let (now, _read) = self.kept(reads, asked).await?;
+            let now = match now {
+                Ok(now) => now,
+                Err(CallError::Failure(_)) => return Err(Not::Answered),
+                Err(gone) => return Err(Not::Done(gone)),
+            };
+            list::shown_by(&now, &message, &path).ok_or(Not::Passed(Refused::File))?
+        };
+        // The bot may be between two starts of the node, or of another node. The caller asks again.
+        let made = self.behind.bots.get(&bot).ok_or(Not::Answered)?;
+        let read = move || file::picture(&made.place, &path);
+        let read = self.behind.room.read_disk(&bot, place, read).await;
+        let (read, place) = read.ok_or(Not::Answered)?;
+        let value = match read {
+            Ok(bytes) => json!({ "bytes": BASE64.encode(bytes) }),
+            Err(why) => json!({ "missing": why }),
+        };
+        Ok(Answer {
+            value,
+            read: Some(place),
+        })
     }
 
     async fn instances(&self) -> std::result::Result<BTreeMap<ProviderInstanceId, Value>, Not> {
@@ -971,6 +1022,38 @@ pub(crate) struct Projects {
 impl Rpc for AskProjects {
     const TAG: &'static str = list::PROJECTS;
     type Response = Projects;
+}
+
+/// The picture that a bot shows in its message, through the gate.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AskFile {
+    pub thread_id: ThreadId,
+    pub message_id: crate::ids::MessageId,
+    pub path: String,
+}
+
+/// Its bytes in base64, or why there are none.
+#[derive(Deserialize)]
+pub(crate) struct ShownFile {
+    bytes: Option<String>,
+    missing: Option<client_contract::FileMissing>,
+}
+
+impl ShownFile {
+    /// `None` when it says neither.
+    pub fn into_bytes(self) -> Option<std::result::Result<Vec<u8>, client_contract::FileMissing>> {
+        match (self.bytes, self.missing) {
+            (Some(bytes), None) => BASE64.decode(bytes).ok().map(Ok),
+            (None, Some(why)) => Some(Err(why)),
+            _ => None,
+        }
+    }
+}
+
+impl Rpc for AskFile {
+    const TAG: &'static str = list::FILE;
+    type Response = ShownFile;
 }
 
 /// Has the instance of a bot show under the bot's name in T3 Code ([`crate::engine::shown_as`]).

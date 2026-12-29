@@ -28,6 +28,7 @@ pub mod node;
 pub mod requests;
 pub mod rpc;
 pub mod secret;
+mod shown;
 mod transport;
 pub mod turn;
 mod wire;

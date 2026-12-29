@@ -3,6 +3,7 @@
 
 mod bots;
 mod devices;
+mod files;
 mod routines;
 mod screens;
 mod tasks;
@@ -86,6 +87,7 @@ pub enum Envelope {
     SessionRequest,
     PairAnswer,
     EntryRefused,
+    FileRequest,
 }
 
 impl Envelope {
@@ -98,6 +100,7 @@ impl Envelope {
             Envelope::SessionRequest => "sessionRequest",
             Envelope::PairAnswer => "pairAnswer",
             Envelope::EntryRefused => "entryRefused",
+            Envelope::FileRequest => "fileRequest",
         }
     }
 }
@@ -351,6 +354,7 @@ pub fn all() -> Vec<Fixture> {
     .chain(update::all())
     .chain(tasks::all())
     .chain(routines::all())
+    .chain(files::all())
     .collect()
 }
 

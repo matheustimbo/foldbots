@@ -6,6 +6,7 @@ import '../../store/answerers.dart';
 import '../../store/select.dart';
 import '../../text/marks.dart';
 import '../../text/names.dart';
+import '../../text/shown_files.dart';
 import '../../theme/theme.dart';
 import '../../ui/avatar.dart';
 import '../../ui/bot_text.dart';
@@ -14,6 +15,7 @@ import '../../ui/confirm.dart';
 import '../../ui/moved.dart';
 import '../../ui/press.dart';
 import '../../ui/said.dart';
+import '../../ui/shown_picture.dart';
 import '../../words/sentences.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
@@ -235,7 +237,7 @@ class MessageView extends StatelessWidget {
           style: talkText(context),
           child: _isDots
               ? Semantics(label: t.conversation.writing, child: const Dots())
-              : MessageText(
+              : _WithFiles(
                   message,
                   after: headed
                       ? null
@@ -280,6 +282,42 @@ class MessageView extends StatelessWidget {
     if (message.state != MessageStateKnown.writing) return false;
     return (message.author is BotAuthor ? settled(message.text) : message.text).isEmpty;
   }
+}
+
+/// The text of a message, with the files that it shows where the bot put them.
+class _WithFiles extends StatelessWidget {
+  const _WithFiles(this.message, {this.after});
+  final Message message;
+  final Widget? after;
+
+  @override
+  Widget build(BuildContext context) => Select(
+    (state) => state.files[message.messageId],
+    builder: (context, files, _) {
+      if (files.isEmpty) return MessageText(message, after: after);
+      final parts = partsOf(message.text, files);
+      final last = parts.lastOrNull;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: Sizes.talkGap,
+        children: [
+          for (final (at, part) in parts.indexed)
+            switch (part) {
+              WordsPart(:final text) => MessageText.part(
+                message,
+                text,
+                isOver: part != last,
+                after: part == last ? after : null,
+                key: ValueKey(at),
+              ),
+              FilePart(:final file, :final words) => ShownPicture(file, words: words, key: ValueKey(file.fileId)),
+            },
+          if (last is FilePart) ?after,
+        ],
+      );
+    },
+  );
 }
 
 class _MessageHead extends StatelessWidget {

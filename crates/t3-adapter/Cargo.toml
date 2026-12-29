@@ -21,6 +21,8 @@ client-contract = { path = "../client-contract" }
 private-socket = { path = "../private-socket" }
 # The node service, which `foldbots-node` runs with this engine.
 service = { path = "../service" }
+# The bytes of a picture, on their way from the node's gate.
+base64 = "0.22.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 reqwest = { version = "0.13.5", default-features = false }
 rustix = { version = "1.1.6", features = ["fs", "process"] }

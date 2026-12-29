@@ -76,6 +76,7 @@ Message aMessage(
   String text = 'Hello',
   Timestamp sentAt = sampleAt,
   MessageState state = MessageStateKnown.complete,
+  int? fileCount,
 }) => Message(
   messageId: MessageId(id),
   channelId: ChannelId(channel),
@@ -86,7 +87,38 @@ Message aMessage(
   text: text,
   attachments: const [],
   state: state,
+  fileCount: fileCount,
 );
+
+/// A picture in the text [of], where the [words] stand for it. With [missing], one that cannot be had.
+MessageFile aPicture(
+  String id, {
+  required String of,
+  required String words,
+  FileState? state,
+  FileMissing? missing,
+  int width = 640,
+  int height = 480,
+}) {
+  final now =
+      state ??
+      (missing == null ? FileStateKnown.ready : FileStateKnown.missing);
+  return MessageFile(
+    fileId: FileId(id),
+    at: of.substring(0, of.indexOf(words)).runes.length,
+    length: words.runes.length,
+    state: now,
+    picture: now == FileStateKnown.ready
+        ? Picture(
+            mediaType: 'image/png',
+            sizeBytes: BigInt.from(1000),
+            width: width,
+            height: height,
+          )
+        : null,
+    missing: missing,
+  );
+}
 
 /// A bot asks to run a command. [aState] holds it as read.
 BotRequest aRequest(

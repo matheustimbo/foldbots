@@ -12,7 +12,7 @@ pub mod proxy;
 pub mod updater;
 
 use central::engine::{
-    AppBot, Ask, Asked, Body, Delivery, Engine, EngineError, Key, RawText, Report,
+    AppBot, Ask, Asked, Body, Delivery, Engine, EngineError, Key, RawText, Report, Shown,
 };
 use central::{
     Address, Bots, Central, Clock, Limits, Options, Reports, Seed, SeedChannel, Step, Store,
@@ -20,6 +20,7 @@ use central::{
 };
 use client_contract::*;
 use computer::{Question, Tower};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -106,6 +107,9 @@ struct HandState {
     breaks: AtomicBool,
     told: Mutex<Vec<(AppBot, usize)>>,
     heard: Mutex<Vec<Word>>,
+    /// What it has of each source. Of any other it says that it cannot be had now.
+    files: Mutex<BTreeMap<String, Result<Vec<u8>, FileMissing>>>,
+    fetched: Mutex<Vec<Shown>>,
     changed: Notify,
 }
 
@@ -133,6 +137,14 @@ impl Engine for Hand {
         let tries = self.tries().len();
         let mut told = self.0.told.lock().unwrap_or_else(|e| panic!("{e}"));
         told.push((bot, tries));
+    }
+
+    async fn fetch(&self, file: Shown) -> Result<Result<Vec<u8>, FileMissing>, EngineError> {
+        let files = self.0.files.lock().unwrap_or_else(|e| panic!("{e}"));
+        let found = files.get(&file.source).cloned();
+        let mut fetched = self.0.fetched.lock().unwrap_or_else(|e| panic!("{e}"));
+        fetched.push(file);
+        found.ok_or(EngineError)
     }
 
     async fn deliver(&self, delivery: Delivery) -> Result<(), EngineError> {
@@ -169,6 +181,18 @@ impl Engine for Hand {
 }
 
 impl Hand {
+    /// It has this of that source from here on.
+    pub fn has(&self, source: &str, file: Result<Vec<u8>, FileMissing>) {
+        let mut files = self.0.files.lock().unwrap_or_else(|e| panic!("{e}"));
+        files.insert(source.into(), file);
+    }
+
+    /// Every file it was asked for, in order.
+    pub fn fetched(&self) -> Vec<Shown> {
+        let fetched = self.0.fetched.lock();
+        fetched.unwrap_or_else(|e| panic!("{e}")).clone()
+    }
+
     fn hears(&self, word: Word) {
         let mut heard = self.0.heard.lock().unwrap_or_else(|e| panic!("{e}"));
         heard.push(word);
@@ -946,6 +970,7 @@ pub fn a_message(id: &str, bot: Option<&str>, body: &str) -> Message {
         state: MessageState::Complete,
         failure: None,
         routine: None,
+        file_count: None,
     }
 }
 

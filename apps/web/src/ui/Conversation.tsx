@@ -1013,6 +1013,7 @@ function MessageView({ writer, message, inChannel, own }: MessageProps) {
           )}
           {message.state === "failed" && <p className="message-stopped fb-text-note danger">{failedText(message)}</p>}
           {attachments}
+          {(message.fileCount ?? 0) > 0 && <p className="attachments fb-text-note">{t.conversation.picture.notHere(message.fileCount ?? 0)}</p>}
         </div>
       </div>
     </article>

@@ -440,6 +440,7 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "cancelTask":
     case "readRoutines":
     case "readRoutineRuns":
+    case "readMessageFiles":
     case "createRoutine":
     case "changeRoutine":
     case "pauseRoutine":
@@ -490,7 +491,7 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
   }
 }
 
-const readKinds: ReadonlySet<Command["type"]> = new Set(["hello", "ping", "readState", "readMessages", "readEndedRequests", "readRequest", "readFolders", "readBotSettings", "readRemovedBots", "readFolderNotices", "readRemovedBotNotices", "readTasks", "readTask", "readRoutines", "readRoutineRuns"]);
+const readKinds: ReadonlySet<Command["type"]> = new Set(["hello", "ping", "readState", "readMessages", "readEndedRequests", "readRequest", "readFolders", "readBotSettings", "readRemovedBots", "readFolderNotices", "readRemovedBotNotices", "readTasks", "readTask", "readRoutines", "readRoutineRuns", "readMessageFiles"]);
 /** The answer of a read, or of a ping, matters only on the connection that asked. */
 const isRead = (command: Command) => readKinds.has(command.type);
 
@@ -586,6 +587,7 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "cancelTask":
     case "readRoutines":
     case "readRoutineRuns":
+    case "readMessageFiles":
     case "createRoutine":
     case "changeRoutine":
     case "pauseRoutine":
@@ -704,6 +706,7 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "readTask":
     case "readRoutines":
     case "readRoutineRuns":
+    case "readMessageFiles":
     case "createRoutine":
       return refused(state, commandId, "unknownReply");
     case "hello":
@@ -882,6 +885,9 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
       return command.type === "readRoutines" ? answered() : applied(state, commandId, command);
     case "routineRunsRead":
       return command.type === "readRoutineRuns" ? answered() : applied(state, commandId, command);
+    // Nor does it draw a file: it says how many a message has, and where they are seen.
+    case "messageFilesRead":
+      return command.type === "readMessageFiles" ? answered() : applied(state, commandId, command);
     case "routineCreated":
       return command.type === "createRoutine" ? answered() : applied(state, commandId, command);
     case "commandAccepted":
@@ -1258,6 +1264,7 @@ function withEvent(state: ClientState, event: Event, at: Timestamp): ClientState
     case "routineChanged":
     case "routineRemoved":
     case "routineRunChanged":
+    case "messageFilesChanged":
     case "messageAdded":
     case "messageDelta":
     case "taskStateChanged":

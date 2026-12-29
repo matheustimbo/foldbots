@@ -1,4 +1,4 @@
-import type { AwayKind, BotActivity, CommandRejection, EntryRefusal, FailureReason, FolderProblem, RequestAnswer, RequestKind } from "@foldbots/client-contract";
+import type { AwayKind, BotActivity, CommandRejection, EntryRefusal, FailureReason, FileMissing, FolderProblem, RequestAnswer, RequestKind } from "@foldbots/client-contract";
 
 const plural = (n: number, one: string, other: string) => (n === 1 ? one : other);
 const count = (n: number, one: string, other: string) => `${n} ${plural(n, one, other)}`;
@@ -853,6 +853,29 @@ export const ptBR = {
       serviceRestarted: "O serviço parou e começou de novo.",
     } satisfies Record<Known<FailureReason>, string>,
     attachments: (n: number) => `${count(n, "anexo", "anexos")} que esta versão ainda não abre`,
+    /** What a bot shows. Its words come from the bot, and stand for it wherever it is not seen. */
+    picture: {
+      coming: "A imagem está vindo…",
+      open: "Abrir a imagem",
+      close: "Fechar a imagem",
+      notHad: "A imagem não veio.",
+      broken: "Este aparelho não conseguiu abrir a imagem.",
+      missing: {
+        notFound: "O arquivo da imagem não está no computador, ou não pode ser lido.",
+        outside: "O bot só pode mostrar arquivos da pasta dele.",
+        notShown: "O arquivo não é uma imagem que dá para mostrar.",
+        tooLarge: "A imagem é grande demais para mostrar.",
+        noRoom: "Não há mais lugar para guardar imagens.",
+        removed: "A imagem foi apagada junto com o bot.",
+        unavailable: "O computador não entregou a imagem a tempo.",
+      } satisfies Record<Known<FileMissing>, string>,
+      /** Also for a reason this build does not know. */
+      missingUnknown: "Não dá para mostrar a imagem.",
+      /** In brackets after the words of a picture that a message only names. */
+      lost: "imagem que não dá para mostrar",
+      /** Under a message, in the page of before, which draws none. */
+      notHere: (n: number) => `${count(n, "imagem", "imagens")} que esta versão não mostra`,
+    },
     otherPerson: "Outra pessoa",
     unknownBot: "Bot desconhecido",
     unknownAuthor: "Autor desconhecido",

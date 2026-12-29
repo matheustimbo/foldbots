@@ -7,6 +7,7 @@ import 'package:foldbots_client/foldbots_client.dart' show textMax;
 
 Object _piece(Piece piece) => switch (piece) {
   Link(:final to, :final words) => {'to': to, 'words': words.map(_piece).toList(), 'shown': _shown(piece)},
+  Lost(:final words) => {'lost': words.map(_piece).toList()},
   Run(:final text, :final code, :final bold, :final italic, :final struck) =>
     switch ('${code ? 'c' : ''}${bold ? 'b' : ''}${italic ? 'i' : ''}${struck ? 's' : ''}') {
       '' => text,

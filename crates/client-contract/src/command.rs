@@ -123,6 +123,7 @@ pub enum Command {
     CancelTask(CancelTask),
     ReadRoutines(ReadRoutines),
     ReadRoutineRuns(ReadRoutineRuns),
+    ReadMessageFiles(ReadMessageFiles),
     CreateRoutine(CreateRoutine),
     ChangeRoutine(ChangeRoutine),
     PauseRoutine(PauseRoutine),
@@ -205,6 +206,18 @@ pub struct ReadMessages {
     /// Absent for the newest page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<MessageId>,
+}
+
+/// Read the files that stand in one message. The service answers with `messageFilesRead`, or `notFound` for a message
+/// it does not hold in this channel. From version 9.
+///
+/// A client sends it for a message whose `fileCount` says that it has some, so a service that does not know this
+/// command is never asked. It takes no ability.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadMessageFiles {
+    pub channel_id: ChannelId,
+    pub message_id: MessageId,
 }
 
 /// Mark a channel read up to a message, and every message before it. The service moves the
@@ -888,6 +901,7 @@ impl<'de> Deserialize<'de> for Command {
             "cancelTask" => Self::CancelTask(member.known()?),
             "readRoutines" => Self::ReadRoutines(member.known()?),
             "readRoutineRuns" => Self::ReadRoutineRuns(member.known()?),
+            "readMessageFiles" => Self::ReadMessageFiles(member.known()?),
             "createRoutine" => Self::CreateRoutine(member.known()?),
             "changeRoutine" => Self::ChangeRoutine(member.known()?),
             "pauseRoutine" => Self::PauseRoutine(member.known()?),

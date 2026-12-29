@@ -1,0 +1,12 @@
+{
+  "seq": "138",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "deviceLinkEnded",
+    "linkId": "link_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "ending": {
+      "how": "used",
+      "clientId": "cl_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+  }
+}

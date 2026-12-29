@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
   "title": "FoldBots client contract",
-  "x-contract-version": 8,
+  "x-contract-version": 9,
   "x-roots": [
     "CommandEnvelope",
     "ServiceFrame",
@@ -11,7 +11,8 @@
     "PairRequest",
     "SessionRequest",
     "PairAnswer",
-    "EntryRefused"
+    "EntryRefused",
+    "FileRequest"
   ],
   "x-frame": {
     "maxBytes": 2097152,
@@ -643,6 +644,19 @@
           ]
         },
         {
+          "$ref": "#/$defs/ReadMessageFiles",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readMessageFiles"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "$ref": "#/$defs/CreateRoutine",
           "type": "object",
           "properties": {
@@ -787,6 +801,7 @@
                   "cancelTask",
                   "readRoutines",
                   "readRoutineRuns",
+                  "readMessageFiles",
                   "createRoutine",
                   "changeRoutine",
                   "pauseRoutine",
@@ -2278,6 +2293,22 @@
       ],
       "description": "Read a page of the [runs](crate::RoutineRun) of a routine, those that did not happen among them. The\nservice answers with `routineRunsRead`, at most\n[`ROUTINE_RUNS_PAGE_MAX`](crate::bounds::ROUTINE_RUNS_PAGE_MAX) of them, or `routineNotFound`.\n\nThey come in the order of their `dueAt`. Without `before`, it is the newest page. With `before`, it holds the\nones just before that run. The service keeps the last\n[`ROUTINE_RUNS_MAX`](crate::bounds::ROUTINE_RUNS_MAX): a `before` that it dropped since gets an empty page."
     },
+    "ReadMessageFiles": {
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "messageId": {
+          "$ref": "#/$defs/MessageId"
+        }
+      },
+      "required": [
+        "channelId",
+        "messageId"
+      ],
+      "description": "Read the files that stand in one message. The service answers with `messageFilesRead`, or `notFound` for a message\nit does not hold in this channel. From version 9.\n\nA client sends it for a message whose `fileCount` says that it has some, so a service that does not know this\ncommand is never asked. It takes no ability."
+    },
     "RoutinePlan": {
       "type": "object",
       "properties": {
@@ -2919,6 +2950,19 @@
           ]
         },
         {
+          "$ref": "#/$defs/MessageFilesChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "messageFilesChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe client ignores it.",
@@ -2957,7 +3001,8 @@
                   "taskChanged",
                   "routineChanged",
                   "routineRemoved",
-                  "routineRunChanged"
+                  "routineRunChanged",
+                  "messageFilesChanged"
                 ]
               }
             }
@@ -3422,6 +3467,15 @@
             }
           ],
           "description": "What to show of the routine that wrote it. There when the author is a\n[`Routine`](crate::Author::Routine), and absent otherwise."
+        },
+        "fileCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files stand in it, at most [`MESSAGE_FILES_MAX`](crate::bounds::MESSAGE_FILES_MAX). `readMessageFiles`\nsays which. Absent when there are none, and from a service older than version 9."
         }
       },
       "required": [
@@ -6012,6 +6066,186 @@
       ],
       "description": "A run came due, went on, or ended, or it did not happen. Holds the whole run, and replaces the one the\nclient has with that `runId`. A client that holds the routine also keeps its `lastRun` and its `openRun` from\nhere, by the rule on [`Routine`](crate::Routine). One of a routine the client does not hold it ignores."
     },
+    "MessageFile": {
+      "type": "object",
+      "properties": {
+        "fileId": {
+          "$ref": "#/$defs/FileId"
+        },
+        "at": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "length": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "state": {
+          "$ref": "#/$defs/FileState"
+        },
+        "picture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Picture"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it is. There when the state is `ready` and it is a picture. A client shows a file that is `ready` without\nthis as one it does not know."
+        },
+        "missing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileMissing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it cannot be had. There when the state is `missing`."
+        }
+      },
+      "required": [
+        "fileId",
+        "at",
+        "length",
+        "state"
+      ],
+      "description": "A file that a bot shows in its message. From version 9.\n\nWords of the message stand for it: the `length` code points of its text from `at` on, which say what it shows. A\nclient that shows the file puts it in their place, and gives it these words as its name. One that does not, or\ndoes not know its `state`, shows the words. In a message being written, the words are always there before the file is\ntold, and each file has its own.\n\n**What a bot shows is not trusted.** The service looked at the first bytes of a picture and at its size, and at\nnothing else."
+    },
+    "FileId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "One [file](crate::MessageFile) that stands in a message. It opens nothing by itself."
+    },
+    "FileState": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "coming",
+          "description": "The service is getting it."
+        },
+        {
+          "type": "string",
+          "const": "ready",
+          "description": "`POST /file` gives it."
+        },
+        {
+          "type": "string",
+          "const": "missing",
+          "description": "It cannot be had, for good."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "Whether the file can be had."
+    },
+    "Picture": {
+      "type": "object",
+      "properties": {
+        "mediaType": {
+          "type": "string",
+          "maxLength": 255,
+          "description": "`image/jpeg`, `image/png`, `image/gif` or `image/webp`, as its bytes say. A client draws no other."
+        },
+        "sizeBytes": {
+          "$ref": "#/$defs/Uint64"
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "In pixels, as the file has them, before the turning that it may ask for itself."
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "mediaType",
+        "sizeBytes",
+        "width",
+        "height"
+      ],
+      "description": "A picture that can be drawn."
+    },
+    "FileMissing": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "notFound",
+          "description": "There is no such file on the computer, or it cannot be read."
+        },
+        {
+          "type": "string",
+          "const": "outside",
+          "description": "The bot named a place that it may show nothing of: one outside its folder, or by a link."
+        },
+        {
+          "type": "string",
+          "const": "notShown",
+          "description": "It is of no kind that can be shown, or it is broken."
+        },
+        {
+          "type": "string",
+          "const": "tooLarge",
+          "description": "It has too many bytes, or too many pixels."
+        },
+        {
+          "type": "string",
+          "const": "noRoom",
+          "description": "The service keeps as many files as it can."
+        },
+        {
+          "type": "string",
+          "const": "removed",
+          "description": "It was there, and was deleted with the bot."
+        },
+        {
+          "type": "string",
+          "const": "unavailable",
+          "description": "The computer could not be asked for it in time."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "Why a file cannot be had. A client says of one it does not know only that."
+    },
+    "MessageFilesChanged": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MessageFile"
+          },
+          "maxItems": 8
+        }
+      },
+      "required": [
+        "messageId",
+        "channelId",
+        "files"
+      ],
+      "description": "The files of a message changed: a bot put one more in it, or one came, or cannot be had. `files` is all of them, in\nplace of those the client held. It can come long after the message ended. A client that does not hold the message\nignores it. From version 9.\n\nThe words of each are in the text already, so a client whose text ends before those of one lost a piece, and\nreads the channel's newest page again."
+    },
     "ReplyEnvelope": {
       "type": "object",
       "properties": {
@@ -6309,6 +6543,19 @@
           ]
         },
         {
+          "$ref": "#/$defs/MessageFilesRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "messageFilesRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "$ref": "#/$defs/RoutineCreated",
           "type": "object",
           "properties": {
@@ -6354,6 +6601,7 @@
                   "taskRead",
                   "routinesRead",
                   "routineRunsRead",
+                  "messageFilesRead",
                   "routineCreated"
                 ]
               }
@@ -8152,6 +8400,36 @@
       ],
       "description": "A page of the runs of a routine, in answer to `readRoutineRuns`. It holds them as they are at `position`,\nand `routineRunChanged` applies on top."
     },
+    "MessageFilesRead": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/Uint64",
+          "description": "As in [`MessagesRead`]: it does not set the last `seq` applied."
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "messageId": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MessageFile"
+          },
+          "maxItems": 8,
+          "description": "In the order of the text."
+        }
+      },
+      "required": [
+        "position",
+        "channelId",
+        "messageId",
+        "files"
+      ],
+      "description": "The files of a message, in answer to `readMessageFiles`, as they are at `position`. They take the place of those\nthe client held, as in [`MessageFilesChanged`](crate::MessageFilesChanged), and later events apply on top."
+    },
     "RoutineCreated": {
       "type": "object",
       "properties": {
@@ -8355,6 +8633,23 @@
         }
       ],
       "description": "Why a device was not let in. A client that does not know a reason says that this device is\nnot authorised, and how to authorise it. From `/session` it does so only with a 401."
+    },
+    "FileRequest": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/ClientKey",
+          "description": "The key it offers on every connection, so that the verdict is the one an upgrade gets."
+        },
+        "fileId": {
+          "$ref": "#/$defs/FileId"
+        }
+      },
+      "required": [
+        "key",
+        "fileId"
+      ],
+      "description": "The body of `POST /file`. The credential travels as it does at the upgrade, never in the body."
     }
   }
 }

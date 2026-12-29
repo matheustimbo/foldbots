@@ -30,12 +30,15 @@ import {
   type EventEnvelope,
   type Eyes,
   type FailureReason,
+  type FileMissing,
+  type FileState,
   type FolderChoice,
   type FolderEntry,
   type FolderProblem,
   type FolderState,
   type Look,
   type Message,
+  type MessageFile,
   type MessageState,
   type Mouth,
   type NeedsComputer,
@@ -128,6 +131,7 @@ export function describeCommand(envelope: CommandEnvelope): string {
     case "readTask":
     case "cancelTask":
     case "readRoutines":
+    case "readMessageFiles":
     case "readRoutineRuns":
     case "pauseRoutine":
     case "resumeRoutine":
@@ -193,6 +197,8 @@ export function describeEvent(envelope: EventEnvelope): string {
       return event.type;
     case "routineRunChanged":
       return `routineRunChanged ${run(event.run)}`;
+    case "messageFilesChanged":
+      return ["messageFilesChanged", ...event.files.map(file)].join(" ");
     case "deviceLinkEnded":
       return `deviceLinkEnded ${ending(event.ending)}`;
     case "messageFailed":
@@ -229,6 +235,8 @@ export function describeReply(envelope: ReplyEnvelope): string {
       return ["tasksRead", ...reply.tasks.map(task), ...(reply.removedBots ?? []).map((b) => `by ${look(b.look)}`)].join(" ");
     case "routinesRead":
       return ["routinesRead", ...reply.routines.map(routine), ...(reply.removedBots ?? []).map((b) => `by ${look(b.look)}`)].join(" ");
+    case "messageFilesRead":
+      return ["messageFilesRead", ...reply.files.map(file)].join(" ");
     case "routineRunsRead":
       return ["routineRunsRead", ...reply.runs.map(run), ...(reply.removedBots ?? []).map((b) => `by ${look(b.look)}`)].join(" ");
     case "routineCreated":
@@ -271,6 +279,41 @@ export function describeReply(envelope: ReplyEnvelope): string {
       return unknown(reply.raw, "type");
     default:
       return exhaustive(reply);
+  }
+}
+
+function file(value: MessageFile): string {
+  const words = ["file", fileState(value.state)];
+  if (value.picture !== undefined) words.push("picture");
+  if (value.missing !== undefined) words.push(fileMissing(value.missing));
+  return words.join(" ");
+}
+
+function fileState(value: FileState): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "coming":
+    case "ready":
+    case "missing":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function fileMissing(value: FileMissing): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "notFound":
+    case "outside":
+    case "notShown":
+    case "tooLarge":
+    case "noRoom":
+    case "removed":
+    case "unavailable":
+      return value;
+    default:
+      return exhaustive(value);
   }
 }
 

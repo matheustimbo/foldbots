@@ -6,6 +6,7 @@ import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
 import 'credential.dart';
 import 'devices.dart';
+import 'files.dart';
 import 'state.dart';
 import 'transport.dart';
 
@@ -25,6 +26,13 @@ abstract interface class Door {
   /// code elsewhere. [token] goes as `Authorization: Bearer`, and nowhere else.
   Future<DoorAnswer> post(
     DoorPath path,
+    String body, {
+    DeviceToken? token,
+    required Abort abort,
+  });
+
+  /// The bytes of a file, by `POST /file`. Fails as [post] does, and on more than [fileBytesMax].
+  Future<FileAnswer> file(
     String body, {
     DeviceToken? token,
     required Abort abort,

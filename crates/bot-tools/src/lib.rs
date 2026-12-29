@@ -6,6 +6,7 @@
 //! - [`message`]: MCP's JSON-RPC messages, less how they travel.
 
 pub mod message;
+pub mod pictures;
 pub mod steps;
 
 /// The name under which the provider knows either one: a tool is `mcp__foldbots__<name>` to it.

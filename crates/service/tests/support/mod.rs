@@ -229,7 +229,7 @@ impl Provision for LabEngine {
         &self,
         bot: &BotId,
         start: &ProviderStart,
-        _: &Path,
+        _: &broker::Workplace,
     ) -> Result<(), EngineError> {
         self.seen.push(format!("register {bot}"));
         if self.hang_register {

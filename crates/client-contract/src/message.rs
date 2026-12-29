@@ -81,6 +81,10 @@ pub struct Message {
     /// [`Routine`](crate::Author::Routine), and absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine: Option<RoutineMark>,
+    /// How many files stand in it, at most [`MESSAGE_FILES_MAX`](crate::bounds::MESSAGE_FILES_MAX). `readMessageFiles`
+    /// says which. Absent when there are none, and from a service older than version 9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_count: Option<u32>,
 }
 
 open_enum!(

@@ -9,7 +9,7 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use bot_tools::message::{self, CallParams, Message};
-use bot_tools::{SERVER, steps};
+use bot_tools::{SERVER, pictures, steps};
 use serde_json::{Map, Value, json};
 
 /// The word that has this program be the server.
@@ -53,7 +53,9 @@ fn answer(line: &[u8]) -> Option<String> {
     // A notification has no answer.
     let id = asked.id?;
     let result = match asked.method.as_str() {
-        "initialize" => message::initialize(asked.params.as_ref(), "foldbots-steps"),
+        "initialize" => {
+            message::initialize(asked.params.as_ref(), "foldbots-steps", pictures::OPEN)
+        }
         "ping" => json!({}),
         "tools/list" => {
             let only = message::tool(steps::NAME, steps::DESCRIPTION, steps::schema());

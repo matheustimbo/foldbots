@@ -61,6 +61,9 @@ fn a_provider_finds_one_tool_and_tells_its_steps() {
     assert_eq!(said.len(), 4, "{said:?}");
     assert_eq!(said[0]["id"], 0);
     assert_eq!(said[0]["result"]["protocolVersion"], "2025-06-18");
+    // How the bot shows a picture, which no tool of the server's says.
+    let told = said[0]["result"]["instructions"].as_str();
+    assert_eq!(told, Some(bot_tools::pictures::OPEN));
     assert_eq!(said[1]["result"], json!({}));
     let only = message::tool("task_steps", steps::DESCRIPTION, steps::schema());
     assert_eq!(said[2]["result"], json!({"tools": [only]}));

@@ -26,8 +26,13 @@ import 'scroll_box.dart';
 ///
 /// While the bot writes, only the last blocks are read and built again.
 class MessageText extends StatefulWidget {
-  const MessageText(this.message, {this.after, super.key});
+  const MessageText(this.message, {this.after, super.key}) : part = null, isOver = false;
+
+  /// Only [part] of its text. [isOver]: the bot writes no more of this part.
+  const MessageText.part(this.message, String this.part, {required this.isOver, this.after, super.key});
   final Message message;
+  final String? part;
+  final bool isOver;
   final Widget? after;
 
   @override
@@ -52,12 +57,13 @@ class _MessageTextState extends State<MessageText> {
   @override
   void didUpdateWidget(MessageText old) {
     super.didUpdateWidget(old);
-    if (!identical(old.message, widget.message)) _read();
+    if (!identical(old.message, widget.message) || old.part != widget.part || old.isOver != widget.isOver) _read();
   }
 
   void _read() {
-    final Message(:author, :state, :text) = widget.message;
-    final writing = state == MessageStateKnown.writing;
+    final Message(:author, :state) = widget.message;
+    final text = widget.part ?? widget.message.text;
+    final writing = state == MessageStateKnown.writing && !widget.isOver;
     // What is shown by now of a text on its way waits for what the marks at its end are.
     _text = author is BotAuthor && writing ? settled(text) : text;
     _blocks = author is BotAuthor ? _reader.read(_text, writing: writing) : null;
@@ -454,7 +460,7 @@ class _WordsState extends State<_Words> {
       for (final piece in widget.pieces)
         switch (piece) {
           Run(:final text) => text,
-          Link(:final words) => [for (final run in words) run.text].join(),
+          Link(:final words) || Lost(:final words) => [for (final run in words) run.text].join(),
         },
     ].join();
     final parts = _Parts(
@@ -478,6 +484,14 @@ class _WordsState extends State<_Words> {
           parts.run(piece);
         case Link(:final to):
           parts.link(piece, leadsHome(to, home) ? null : _ways[way++]);
+        case Lost(:final words):
+          words.forEach(parts.run);
+          parts.app(
+            TextSpan(
+              text: ' (${t.conversation.picture.lost})',
+              style: TextStyle(color: talk.support),
+            ),
+          );
       }
     }
     final children = parts.end();

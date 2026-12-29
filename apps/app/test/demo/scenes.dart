@@ -1,5 +1,5 @@
 import 'package:foldbots_client/foldbots_client.dart';
-import 'package:foldbots_client/testing.dart' show aBot, aChannel, aMessage, aRoutine, aState, sampleTime;
+import 'package:foldbots_client/testing.dart' show aBot, aChannel, aMessage, aPicture, aRoutine, aState, sampleTime;
 
 import '../kit.dart';
 import '../screens/routines/routines_kit.dart';
@@ -11,6 +11,7 @@ final Map<String, ClientState Function()> scenes = {
   'ordinary': ordinary,
   'lume': lume,
   'many': many,
+  'pictures': pictures,
   'tasks': tasks,
   'tasks-ended': () => tasks(silent: true),
   'routines': routines,
@@ -128,6 +129,52 @@ ClientState lume() {
         ),
       ),
     },
+  );
+}
+
+/// The pictures of [pictures], by their files: the size of each.
+const pictureSizes = {'wide': (1600, 900), 'tall': (900, 1600), 'small': (96, 96)};
+
+/// What a bot shows: a picture on a line of its own, one in a sentence, one on its way and one that cannot be had, and an
+/// old message that the service kept as it was written.
+ClientState pictures() {
+  const wide = 'Sugestão de indicador de bot trabalhando';
+  const tall = 'A tela inteira no telefone';
+  const small = 'o ícone';
+  const coming = 'O mesmo indicador no tema claro';
+  const lost = 'Rascunho antigo';
+  const first = 'Desenhei uma sugestão:\n\n$wide\n\nO ponto pulsa enquanto o bot trabalha. Usei $small que já existe.';
+  const second = '$tall\n\n$coming\n\n$lost';
+  const old = 'Antes eu tinha mandado assim:\n\n![Primeiro rascunho](/home/eu/.cache/rascunho.png)';
+  final messages = [
+    aMessage('old', channel: 'c1', bot: 'nilo', text: old),
+    aMessage('ask', channel: 'c1', text: 'Me mostra como ficaria?', sentAt: sampleTime(60)),
+    aMessage('m1', channel: 'c1', bot: 'nilo', text: first, sentAt: sampleTime(120), fileCount: 2),
+    aMessage('m2', channel: 'c1', bot: 'nilo', text: second, sentAt: sampleTime(180), fileCount: 3),
+  ];
+  MessageFile of(String id, String text, String words) =>
+      aPicture(id, of: text, words: words, width: pictureSizes[id]!.$1, height: pictureSizes[id]!.$2);
+  return aState(
+    bots: [
+      aBot(
+        'nilo',
+        name: 'Nilo',
+        job: 'Interface',
+        look: bot('Nilo', color: BotColorKnown.leaf).look,
+      ),
+    ],
+    channels: [
+      aChannel('c1', bots: ['nilo'], last: messages.last),
+    ],
+    messages: messages,
+  ).copyWith(
+    files: const HeldFiles()
+        .withFiles(const MessageId('m1'), [of('wide', first, wide), of('small', first, small)])
+        .withFiles(const MessageId('m2'), [
+          of('tall', second, tall),
+          aPicture('coming', of: second, words: coming, state: FileStateKnown.coming),
+          aPicture('lost', of: second, words: lost, missing: FileMissingKnown.outside),
+        ]),
   );
 }
 

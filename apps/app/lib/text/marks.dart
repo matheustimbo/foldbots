@@ -4,7 +4,8 @@ import 'plain.g.dart';
 
 // What a bot writes, read as Markdown. A port of `apps/web/src/ui/marks.ts`, and `test/text/marks.json` holds the two to
 // the same reading. A bot is a confined program that chooses this text, so the reading gives data and never markup:
-// there is no block or piece for an image or for HTML, a link holds only an `http:` or `https:` address as a browser
+// there is no block or piece for HTML, an image of the web is a link, one of the computer is its words (the service takes
+// out those that can be shown before the text comes here), a link holds only an `http:` or `https:` address as a browser
 // would go to it, and what is not a mark stays as its characters. The time it takes follows the length of the text: no
 // search goes over the same characters more than a fixed number of times.
 
@@ -33,6 +34,14 @@ final class Link extends Piece {
 
   /// The whole address, in the ASCII of the URL standard.
   final String to;
+  final List<Run> words;
+}
+
+/// A picture that is not on the web, and that the service did not take out of the text: nobody can show it.
+final class Lost extends Piece {
+  const Lost(this.words);
+
+  /// They stand for it, and are never empty.
   final List<Run> words;
 }
 
@@ -209,6 +218,7 @@ String _wordsOf(List<Block> blocks, String Function(Link link) link) {
       switch (piece) {
         Run(:final text) => text,
         Link() => link(piece),
+        Lost(:final words) => _joined(words),
       },
   ].join();
   String words(Block block) => switch (block) {
@@ -574,7 +584,7 @@ final class _Mark extends _Token {
 final _special = RegExp(r'[\\`*_~\]<]|!?\[|https?://', caseSensitive: false);
 final _scheme = RegExp('^https?://', caseSensitive: false);
 final _word = RegExp(r'^[\p{L}\p{N}]', unicode: true);
-const _escaped = '*_~`[]#>|';
+const _escaped = '*_~`[]#>|!';
 
 bool _isWord(String c) => _word.hasMatch(c);
 
@@ -636,27 +646,29 @@ List<Piece> _readPieces(String text, {required bool open}) {
         final start = brackets.isEmpty ? null : brackets.removeLast();
         final raw = start == null || _at(text, at) != '(' ? null : _destination(text, at + 1);
         final to = raw == null ? null : webAddress(raw);
-        if (to == null) {
+        final isPicture = start != null && tokens[start] is _Said && _isPicture(tokens[start] as _Said);
+        if (raw == null || to == null && !isPicture) {
           say(sign);
           break;
         }
         // What is between the brackets is of the link, which is on one line and holds no other.
         final inside = _dress(tokens.sublist(start! + 1), open: false);
+        final words = [
+          for (final piece in inside)
+            ...switch (piece) {
+              Link(:final words) || Lost(:final words) => words,
+              Run() => [_dressed(piece, piece.text.replaceAll('\n', ' '))],
+            },
+        ];
         tokens
           ..length = start
           ..add(
             _Said(
-              Link(to, [
-                for (final piece in inside)
-                  ...switch (piece) {
-                    Link(:final words) => words,
-                    Run() => [_dressed(piece, piece.text.replaceAll('\n', ' '))],
-                  },
-              ]),
+              to != null ? Link(to, words) : Lost(_nothingSeen.hasMatch(_joined(words)) ? [Run(_fileOf(raw))] : words),
             ),
           );
         brackets.clear();
-        at += raw!.length + 2;
+        at += raw.length + 2;
       case '<':
         final raw = _written(text, at);
         final to = _scheme.hasMatch(raw) && _at(text, at + raw.length) == '>' ? webAddress(raw) : null;
@@ -682,6 +694,19 @@ List<Piece> _readPieces(String text, {required bool open}) {
     }
   }
   return _dress(tokens, open: open);
+}
+
+bool _isPicture(_Said said) => switch (said.piece) {
+  Run(text: '![') => true,
+  _ => false,
+};
+
+final _isData = RegExp('^data:', caseSensitive: false);
+
+/// The name of the file at a path, for a picture with no words. The bytes themselves have none.
+String _fileOf(String path) {
+  final name = _isData.hasMatch(path) ? '' : path.split('/').last;
+  return _nothingSeen.hasMatch(name) ? 'image' : name;
 }
 
 Link _linkOf(String raw, String to) => Link(to, [Run(_isAddress(raw, to) ? raw : to)]);
@@ -828,6 +853,9 @@ List<Piece> _dress(List<_Token> tokens, {required bool open}) {
       case Link(:final to, :final words):
         end();
         pieces.add(Link(to, [for (final run in words) styled(run)]));
+      case Lost(:final words):
+        end();
+        pieces.add(Lost([for (final run in words) styled(run)]));
       case Run():
         final now = styled(piece);
         if (run case final last? when last._joins(now)) {
