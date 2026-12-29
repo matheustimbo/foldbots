@@ -366,7 +366,7 @@ set -euo pipefail
 printf '%s\n' "$*" >>"$GH_LAB/arguments"
 case "$1 $2" in
   "secret set") cat >"$GH_LAB/secret-$3" ;;
-  "secret list") for file in "$GH_LAB"/secret-*; do echo "${file##*secret-}"; done ;;
+  "secret list") for file in "$GH_LAB"/secret-*; do echo "${file##*secret-}"; sleep 0.02; done ;;
   "secret delete") rm "$GH_LAB/secret-$3" ;;
   "variable set") echo "$7" >"$GH_LAB/variable" ;;
   api\ repos/x/y) echo "${GH_ADMIN-true}" ;;

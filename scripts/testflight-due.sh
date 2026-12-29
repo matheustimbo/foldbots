@@ -28,7 +28,8 @@ ios_changed() {
   local paths
   paths="$(git diff --no-renames --name-only "$1" "$2")"
   [ -n "$paths" ] || return 1
-  scripts/ci-areas.sh <<<"$paths" | grep -qx ios=true
+  paths="$(scripts/ci-areas.sh <<<"$paths")" || stop "scripts/ci-areas.sh failed"
+  grep -qx ios=true <<<"$paths"
 }
 
 git fetch --quiet --no-tags origin refs/heads/main # and not a tag of that name

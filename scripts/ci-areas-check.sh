@@ -46,7 +46,7 @@ expect "rust web client app ios" ""
 taken="$(sed -n 's|^ *path: "\.\./\.\./\(.*\)"$|\1|p' ../apps/app/pubspec.lock)"
 [ -n "$taken" ] || { echo "FAIL apps/app/pubspec.lock names no package of this repository" >&2; failed=1; }
 for package in $taken; do
-  printf '%s\n' "$package/lib/a.dart" | ./ci-areas.sh | grep -qx ios=true ||
+  grep -qx ios=true <<<"$(./ci-areas.sh <<<"$package/lib/a.dart")" ||
     { echo "FAIL the iOS app is built from $package, and a change there does not reach ios" >&2; failed=1; }
 done
 [ "$failed" = 0 ] && echo "ci-areas: every case holds"

@@ -58,7 +58,7 @@ decode_profile() {
 put() { gh secret set "$1" --repo "$repo" --env testflight >/dev/null || stop "GitHub did not take $1"; }
 
 finish() {
-  local folder="$1" lab certificate p12 profile key id issuer='' password secret policies
+  local folder="$1" lab certificate p12 profile key id issuer='' password secret policies names
   [ -d "$folder" ] || stop "there is no folder $folder"
   certificate="$(one "$folder" '*.cer')" p12="$(one "$folder" '*.p12')"
   profile="$(one "$folder" '*.mobileprovision')" key="$(one "$folder" 'ApiKey_*.p8' 'AuthKey_*.p8')"
@@ -87,7 +87,7 @@ finish() {
   fi
   [ "$(openssl x509 -in "$lab/certificate.pem" -noout -pubkey)" = "$(openssl pkey -in "$lab/key.pem" -pubout)" ] ||
     stop "the certificate is of another request. Make it from the file that 'begin' gave"
-  openssl x509 -in "$lab/certificate.pem" -noout -subject | grep -qE '(Apple|iPhone) Distribution' ||
+  grep -qE '(Apple|iPhone) Distribution' <<<"$(openssl x509 -in "$lab/certificate.pem" -noout -subject)" ||
     stop "the certificate is of another kind. It has to be an Apple Distribution one"
   openssl x509 -in "$lab/certificate.pem" -noout -checkend 0 >/dev/null || stop "the certificate has expired"
 
@@ -135,8 +135,10 @@ finish() {
   printf '%s' "$id" | put ASC_KEY_ID
   if [ -n "$issuer" ]; then
     printf '%s' "$issuer" | put ASC_ISSUER_ID
-  elif gh secret list --repo "$repo" --env testflight --json name --jq '.[].name' | grep -qx ASC_ISSUER_ID; then
-    gh secret delete ASC_ISSUER_ID --repo "$repo" --env testflight >/dev/null || stop "the Issuer ID of before is still there"
+  else
+    # Whole, and then looked at: a grep that has found its line leaves, and with pipefail that fails who still writes.
+    names="$(gh secret list --repo "$repo" --env testflight --json name --jq '.[].name')"
+    ! grep -qx ASC_ISSUER_ID <<<"$names" || gh secret delete ASC_ISSUER_ID --repo "$repo" --env testflight >/dev/null || stop "the Issuer ID of before is still there"
   fi
   # Last: until it is on, a merge sends nothing.
   gh variable set TESTFLIGHT --repo "$repo" --body on >/dev/null || stop "GitHub did not turn it on"
