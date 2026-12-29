@@ -1,7 +1,7 @@
-// Draws the app's icon: one Foldie, still, on a plain ground. Usage, after `pnpm install`:
+// Draws the app's icon: the face of one Foldie, which fills it to the edge. Usage, after `pnpm install`:
 //   FOLDIES_CHROMIUM=/usr/bin/chromium node tools/icon.mjs   writes design/icon/ and the icons of apps/app for iOS and macOS
 //   node tools/icon.mjs --check                              writes nothing, and fails when one of them is not as it has to be
-// The face comes from this package and the ground from design/tokens.json. The check draws the vectors again; of the
+// The face and its colours come from this package. The check draws the vectors again; of the
 // pictures it reads the size and whether they have an alpha channel, for each browser paints an edge a little differently.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createElement } from 'react';
@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 
 const look = { version: 2, shape: 'sheet', paint: 'iris', eyes: 'oval', mouth: 'smile', cheek: 'plain', temperament: 'calm' };
-/** How much of the icon's edge the box of the face takes. */
-const share = 0.76;
+/** The square of the face's box of 100 that the icon shows: where it begins, and its edge. Its last corner is on the fold. */
+const [left, top, side] = [9, 13, 80];
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const here = fileURLToPath(new URL('..', import.meta.url));
@@ -22,7 +22,6 @@ const read = path => {
     return null;
   }
 };
-const ground = JSON.parse(read('design/tokens.json')).themes.dark.talk.background;
 
 const vite = await createServer({ root: here, configFile: false, appType: 'custom', logLevel: 'error', server: { middlewareMode: true, hmr: false, ws: false } });
 let face;
@@ -34,15 +33,28 @@ try {
   await vite.close();
 }
 
-/** The icon in a box of 1024. iOS rounds the corners itself. A Mac shows what it gets: a rounded tile with room around it. */
+/** What the drawing of a part is filled with. */
+function fillOf(drawn, part) {
+  const found = drawn.match(new RegExp(`<path data-part="${part}"[^>]* fill="([^"]+)"`));
+  if (!found) throw new Error(`the face has no ${part} to take a colour from`);
+  return found[1];
+}
+
+/**
+ * The icon in a box of 1024. The skin goes on to the edge, and the fold on to the corner, so nothing is behind the face:
+ * iOS allows no clear icon, and macOS 26 puts one that is no rounded tile on a grey tile of its own. iOS rounds the
+ * corners itself. A Mac shows what it gets: a rounded tile with room around it.
+ */
 function icon(px, mac) {
   const tile = mac ? 824 : 1024;
   const at = (1024 - tile) / 2;
-  const edge = tile * share;
-  const from = (1024 - edge) / 2;
-  const plain = mac ? `<rect x="${at}" y="${at}" width="${tile}" height="${tile}" rx="185" fill="${ground}"/>` : `<rect width="1024" height="1024" fill="${ground}"/>`;
-  const drawn = face((px * edge) / 1024);
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 1024 1024">${plain}<g transform="translate(${from} ${from}) scale(${edge / 100})">${drawn}</g></svg>\n`;
+  const scale = tile / side;
+  const drawn = face((px * 100 * scale) / 1024);
+  // It begins inside the fold, so that no line shows where the two meet.
+  const corner = `<path transform="rotate(-3 50 91)" d="M90.41 64.29L74 74L63.21 91.49L64 130H130V61.5Z" fill="${fillOf(drawn, 'fold')}"/>`;
+  const all = `<rect x="${at}" y="${at}" width="${tile}" height="${tile}" fill="${fillOf(drawn, 'skin')}"/><g transform="translate(${at - left * scale} ${at - top * scale}) scale(${scale})">${drawn}${corner}</g>`;
+  const cut = mac ? `<clipPath id="tile"><rect x="${at}" y="${at}" width="${tile}" height="${tile}" rx="185"/></clipPath><g clip-path="url(#tile)">${all}</g>` : all;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 1024 1024">${cut}</svg>\n`;
 }
 
 const vectors = [
