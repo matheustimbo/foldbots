@@ -201,7 +201,8 @@ const enter = async (page, at) => {
   });
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
   // The page says so for a moment, unless it has something else to say first: the places are there either way.
-  await page.getByText("Lugares", { exact: true }).first().waitFor();
+  // A wide window has a bar of them, and its button opens the names.
+  await page.getByText(/^(Lugares|Nomes dos lugares)$/).first().waitFor();
 };
 
 /** Opens the conversation of the bot called `name`, whichever the page has open and whatever their order. */

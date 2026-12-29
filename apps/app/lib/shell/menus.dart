@@ -20,9 +20,11 @@ import '../ui/menu_row.dart';
 import '../ui/press.dart';
 import '../ui/rows.dart';
 import '../ui/said.dart';
+import '../words/native_pt_br.dart';
 import '../words/words.dart';
 import 'layout.dart';
 import 'places.dart';
+import 'rail.dart';
 
 // What the drawer and the menus over the list have. It is a late part of the build: nobody needs it to see the list.
 
@@ -53,9 +55,13 @@ enum PlaceName {
   };
 }
 
-/// The places of the app, and the bots that the owner pinned: what the drawer has.
+/// The places of the app, and the bots that the owner pinned: what the drawer has, and the bar beside the list.
 class Places extends StatefulWidget {
-  const Places({required this.open, super.key});
+  const Places({required this.open, super.key}) : railNode = null;
+  const Places.rail({required FocusNode focusNode, required this.open, super.key}) : railNode = focusNode;
+
+  /// Of the bar: what has the focus when it comes back to the places. Null in the drawer.
+  final FocusNode? railNode;
   final void Function(ChannelId channelId) open;
 
   @override
@@ -124,6 +130,7 @@ class _PlacesState extends State<Places> with SingleTickerProviderStateMixin {
       }
     }
 
+    if (widget.railNode case final node?) return _rail(context, node, here, press, menu);
     return SafeArea(
       right: false,
       child: SingleChildScrollView(
@@ -195,6 +202,129 @@ class _PlacesState extends State<Places> with SingleTickerProviderStateMixin {
     );
   }
 
+  /// The icons, and beside them the names when the bar is wide. An icon stands at one place in both.
+  Widget _rail(
+    BuildContext context,
+    FocusNode node,
+    PlaceName here,
+    ValueChanged<PlaceName> press,
+    MenuLayerState menu,
+  ) {
+    final color = context.fold.color;
+    final isWide = context.railIsWide;
+    final opens = context.railOpens;
+    return SafeArea(
+      right: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(10, Sizes.headTop - 2, 9, 18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (opens)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: _RailTip(
+                  nativeWords.placeNames,
+                  isOff: isWide,
+                  builder: (onGround) => Press(
+                    onPress: () => RailScope.maybeOf(context)?.toggle(),
+                    label: nativeWords.placeNames,
+                    expanded: isWide,
+                    focusNode: node,
+                    onGround: onGround,
+                    hoverColor: color.wash,
+                    radius: const BorderRadius.all(Radius.circular(14)),
+                    child: SizedBox.square(
+                      dimension: 48,
+                      child: Center(child: PicIcon(Pic.drawer, size: 20, stroke: 1.75, color: color.text)),
+                    ),
+                  ),
+                ),
+              ),
+            const SizedBox(height: 10),
+            CustomPaint(
+              painter: _RailPainter(_way, () => (_from, _to), color.wash),
+              child: Semantics(
+                key: _rows,
+                container: true,
+                explicitChildNodes: true,
+                role: SemanticsRole.navigation,
+                label: t.places.label,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final place in PlaceName.values)
+                      Select(
+                        place.existsIn,
+                        builder: (context, exists, _) => _DrawerRow.rail(
+                          focusNode: !opens && place == here ? node : null,
+                          lit: place == here,
+                          onLit: _light,
+                          dim: !exists,
+                          selected: place == here,
+                          waits: place == PlaceName.bots,
+                          name: place.word,
+                          tip: isWide ? null : place.word,
+                          onPress: () => press(place),
+                          face: PicIcon(place.pic, size: 20, stroke: 1.75, color: exists ? color.text : color.hint),
+                          child: Text(
+                            place.word,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.fade,
+                            style: TextStyles.place.copyWith(color: exists ? color.text : color.hint),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            Select<List<(Bot, ChannelId)>>(
+              favoritesOf,
+              same: listEquals,
+              builder: (context, favorites, _) => favorites.isEmpty
+                  ? const SizedBox.shrink()
+                  : Semantics(
+                      container: true,
+                      explicitChildNodes: true,
+                      label: t.places.favorites,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Container(
+                            margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                            height: Sizes.border,
+                            color: color.divider,
+                          ),
+                          for (final (bot, channelId) in favorites)
+                            _DrawerRow.rail(
+                              key: ValueKey(channelId),
+                              onLit: _light,
+                              name: spokenName(bot),
+                              tip: isWide ? null : calledBy(bot),
+                              onPress: () {
+                                menu.leave();
+                                widget.open(channelId);
+                              },
+                              face: Avatar(bot, size: 28),
+                              child: Said.bot(
+                                bot,
+                                style: TextStyles.place.copyWith(color: color.text),
+                                beside: TextStyles.aside.copyWith(color: color.hint),
+                                lines: 1,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _favorites(BuildContext context, List<(Bot, ChannelId)> favorites, MenuLayerState menu) {
     final color = context.fold.color;
     return Padding(
@@ -252,7 +382,32 @@ class _DrawerRow extends StatefulWidget {
     this.selected,
     this.waits = false,
     super.key,
-  });
+  }) : isRail = false,
+       tip = null,
+       focusNode = null;
+
+  /// One of the bar beside the list: the light stays at the place that is open, and does not follow the pointer.
+  const _DrawerRow.rail({
+    required this.onLit,
+    required this.name,
+    required this.tip,
+    required this.onPress,
+    required this.face,
+    required this.child,
+    this.focusNode,
+    this.lit = false,
+    this.dim = false,
+    this.selected,
+    this.waits = false,
+    super.key,
+  }) : isRail = true,
+       gap = 0;
+
+  final bool isRail;
+
+  /// Said beside the icon that is under the pointer, or that has the focus, while the bar has no names.
+  final String? tip;
+  final FocusNode? focusNode;
 
   /// The light is here as the drawer opens.
   final bool lit;
@@ -273,11 +428,73 @@ class _DrawerRow extends StatefulWidget {
 }
 
 class _DrawerRowState extends State<_DrawerRow> {
+  Widget _inRail(int waiting) => _RailTip(
+    widget.tip ?? '',
+    isOff: widget.tip == null,
+    builder: (onGround) => Press(
+      onPress: widget.onPress,
+      focusNode: widget.focusNode ?? _node,
+      label: waiting > 0 ? '${widget.name}, ${t.places.waiting(waiting)}' : widget.name,
+      selected: widget.selected,
+      dim: widget.dim,
+      radius: const BorderRadius.all(Radius.circular(14)),
+      hoverColor: context.fold.color.wash,
+      onGround: onGround,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 48,
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.center,
+                children: [
+                  widget.face,
+                  if (waiting > 0 && widget.tip != null)
+                    Positioned(
+                      left: 27,
+                      top: 3,
+                      child: MediaQuery.withClampedTextScaling(maxScaleFactor: 1.2, child: Count(waiting)),
+                    ),
+                ],
+              ),
+            ),
+            // As the bar grows, the name comes from under its edge. In a narrow one there is none.
+            Expanded(
+              child: ExcludeSemantics(
+                child: LayoutBuilder(
+                  builder: (context, room) => room.maxWidth <= 8
+                      ? const SizedBox.shrink()
+                      : Padding(padding: const EdgeInsets.only(right: 8), child: widget.child),
+                ),
+              ),
+            ),
+            if (waiting > 0 && widget.tip == null)
+              Padding(padding: const EdgeInsets.only(right: 10), child: Count(waiting)),
+          ],
+        ),
+      ),
+    ),
+  );
+
   late final _node = FocusNode(debugLabel: 'the place ${widget.name}')..addListener(_focused);
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Text of another size puts the rows elsewhere.
+    MediaQuery.textScalerOf(context);
+    _lit();
+  }
+
+  @override
+  void didUpdateWidget(_DrawerRow old) {
+    super.didUpdateWidget(old);
+    if (widget.isRail && !old.lit) _lit();
+  }
+
+  void _lit() {
     if (!widget.lit) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.onLit(context);
@@ -291,14 +508,16 @@ class _DrawerRowState extends State<_DrawerRow> {
   }
 
   void _focused() {
-    if (_node.hasFocus) widget.onLit(context);
+    if (_node.hasFocus && !widget.isRail) widget.onLit(context);
   }
 
   @override
   Widget build(BuildContext context) =>
       widget.waits ? Select((state) => groupsOf(state).waiting.length, builder: (_, n, _) => _row(n)) : _row(0);
 
-  Widget _row(int waiting) => Press(
+  Widget _row(int waiting) => widget.isRail ? _inRail(waiting) : _inDrawer(waiting);
+
+  Widget _inDrawer(int waiting) => Press(
     onPress: widget.onPress,
     focusNode: _node,
     label: waiting > 0 ? '${widget.name}, ${t.places.waiting(waiting)}' : widget.name,
@@ -323,6 +542,71 @@ class _DrawerRowState extends State<_DrawerRow> {
   );
 }
 
+/// The names of what has only an icon: beside it, while the pointer is over it.
+class _RailTip extends StatefulWidget {
+  const _RailTip(this.says, {required this.builder, this.isOff = false});
+  final String says;
+  final bool isOff;
+  final Widget Function(ValueChanged<bool> onGround) builder;
+
+  @override
+  State<_RailTip> createState() => _RailTipState();
+}
+
+class _RailTipState extends State<_RailTip> {
+  final _shown = OverlayPortalController();
+  final _link = LayerLink();
+  bool _over = false;
+
+  void _onGround(bool over) {
+    _over = over;
+    _show();
+  }
+
+  void _show() {
+    final shows = _over && !widget.isOff;
+    if (shows != _shown.isShowing) shows ? _shown.show() : _shown.hide();
+  }
+
+  @override
+  void didUpdateWidget(_RailTip old) {
+    super.didUpdateWidget(old);
+    if (widget.isOff && !old.isOff) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _show();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = context.fold.color;
+    return OverlayPortal(
+      controller: _shown,
+      overlayChildBuilder: (_) => Align(
+        alignment: Alignment.topLeft,
+        child: CompositedTransformFollower(
+          link: _link,
+          targetAnchor: Alignment.centerRight,
+          followerAnchor: Alignment.centerLeft,
+          offset: const Offset(8, 0),
+          child: IgnorePointer(
+            child: ExcludeSemantics(
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 220),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(color: color.text, borderRadius: const BorderRadius.all(Radius.circular(8))),
+                child: Said(widget.says, lines: 1, style: TextStyles.situation.copyWith(color: color.emptySide)),
+              ),
+            ),
+          ),
+        ),
+      ),
+      child: CompositedTransformTarget(link: _link, child: widget.builder(_onGround)),
+    );
+  }
+}
+
 /// The light under a row of the drawer, on its way from the one before it.
 class _RailPainter extends CustomPainter {
   _RailPainter(this.way, this.rects, this.color) : super(repaint: way);
@@ -342,6 +626,8 @@ class _RailPainter extends CustomPainter {
       final tall = along(at, const [(0, 1), (0.5, 1.18), (1, 1)]);
       rect = Rect.fromCenter(center: to.center.translate(0, away), width: to.width, height: to.height * tall);
     }
+    // It is as wide as the rows are now: the bar beside the list grows.
+    rect = Rect.fromLTRB(0, rect.top, size.width, rect.bottom);
     canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(14)), Paint()..color = color);
   }
 

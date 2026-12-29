@@ -1,4 +1,5 @@
 import 'package:app/routes/route.dart';
+import 'package:app/screens/routines/routines_screen.dart';
 import 'package:app/text/names.dart';
 import 'package:app/ui/press.dart';
 import 'package:app/words/routines_pt_br.dart';
@@ -23,7 +24,10 @@ void main() {
 
   const manha = RoutineId('manha');
   const tall = Size(390, 1700);
-  Finder rows() => find.byWidgetPredicate((widget) => widget is Press && widget.selected != null);
+  Finder rows() => find.descendant(
+    of: find.byType(RoutinesScreen),
+    matching: find.byWidgetPredicate((widget) => widget is Press && widget.selected != null),
+  );
 
   /// Any of what may be asked of a routine.
   List<Command> asked(FakeClient client) => [

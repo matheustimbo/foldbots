@@ -9,6 +9,7 @@ import 'platform/device.dart';
 import 'routes/history.dart';
 import 'routes/router.dart';
 import 'screens/entry/entry_screen.dart';
+import 'shell/rail.dart';
 import 'shell/shell.dart';
 import 'store/select.dart';
 import 'theme/theme.dart';
@@ -32,6 +33,7 @@ class FoldBotsApp extends StatefulWidget {
 class _FoldBotsAppState extends State<FoldBotsApp> with WidgetsBindingObserver {
   late final _router = AppRouter(widget.history);
   late final _themes = ThemeStore(widget.device);
+  late final _rail = RailStore(widget.device);
   final _toaster = Toaster();
   late final Cancel _stopListening;
   bool _isOut = false;
@@ -77,6 +79,7 @@ class _FoldBotsAppState extends State<FoldBotsApp> with WidgetsBindingObserver {
     _stopListening();
     _router.dispose();
     _themes.dispose();
+    _rail.dispose();
     _toaster.dispose();
     super.dispose();
   }
@@ -108,7 +111,8 @@ class _FoldBotsAppState extends State<FoldBotsApp> with WidgetsBindingObserver {
                       child: Select(
                         // What the door still has to say of a link stays until the owner goes on, with the space there too.
                         (state) => state.space != null && (state.entry == null || state.entry is EntryPaired),
-                        builder: (context, isIn, _) => isIn ? const Shell() : const EntryScreen(),
+                        builder: (context, isIn, _) =>
+                            isIn ? RailScope(store: _rail, child: const Shell()) : const EntryScreen(),
                       ),
                     ),
                   ),

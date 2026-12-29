@@ -1,5 +1,6 @@
 import 'package:app/routes/route.dart';
 import 'package:app/screens/tasks/task_ring.dart';
+import 'package:app/screens/tasks/tasks_screen.dart';
 import 'package:app/text/names.dart';
 import 'package:app/ui/avatar.dart';
 import 'package:app/ui/press.dart';
@@ -18,7 +19,10 @@ void main() {
   setUp(() => deviceNow = noon.toLocal);
   tearDown(() => deviceNow = DateTime.now);
 
-  Finder rows() => find.byWidgetPredicate((widget) => widget is Press && widget.selected != null);
+  Finder rows() => find.descendant(
+    of: find.byType(TasksScreen),
+    matching: find.byWidgetPredicate((widget) => widget is Press && widget.selected != null),
+  );
 
   group('with a service that does not offer tasks', () {
     testWidgets('nothing of them shows, and nothing is asked of it', (tester) async {

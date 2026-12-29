@@ -6,10 +6,10 @@ import '../theme/theme.dart';
 /// Text a bot, the service or the owner chose: its direction comes from its own first letter, and not
 /// from the app's words around it.
 class Said extends StatelessWidget {
-  const Said(this.text, {this.style, this.lines, super.key}) : bot = null, beside = null;
+  const Said(this.text, {this.style, this.lines, this.align, super.key}) : bot = null, beside = null;
 
   /// A bot by what it does, when its owner said so, and then its name, smaller. Else by its name.
-  Said.bot(Bot this.bot, {this.style, this.lines, this.beside, super.key}) : text = bot.job ?? bot.name;
+  Said.bot(Bot this.bot, {this.style, this.lines, this.beside, super.key}) : text = bot.job ?? bot.name, align = null;
 
   final String text;
   final Bot? bot;
@@ -17,6 +17,8 @@ class Said extends StatelessWidget {
 
   /// The most lines it takes: the rest is cut with "…". Null: as many as it needs.
   final int? lines;
+
+  final TextAlign? align;
 
   /// The name after the job. [TextStyles.aside] in the theme's faint colour when null.
   final TextStyle? beside;
@@ -42,6 +44,7 @@ class Said extends StatelessWidget {
               ],
             ),
       style: style,
+      textAlign: align,
       maxLines: lines,
       overflow: lines == null ? null : TextOverflow.ellipsis,
       textDirection: directionOf(text) ?? Directionality.of(context),

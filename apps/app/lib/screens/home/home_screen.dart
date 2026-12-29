@@ -2,9 +2,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
+import '../../shell/layout.dart';
 import '../../shell/places.dart';
 import '../../shell/spine.dart';
 import '../../store/select.dart';
+import '../../theme/theme.dart';
 import '../../ui/said.dart';
 import '../../words/words.dart';
 import '../table.dart';
@@ -60,7 +62,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) => Spine(
-    start: PlacesButton(focusNode: widget.placesNode, open: widget.open),
+    // Beside the bar of the places, nothing opens them. The name stays in the middle.
+    start: context.hasRail
+        ? const SizedBox(width: Sizes.touch)
+        : PlacesButton(focusNode: widget.placesNode, open: widget.open),
     title: Select(
       (state) => state.space?.name ?? '',
       builder: (context, name, _) => Focus(

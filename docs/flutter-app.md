@@ -169,7 +169,10 @@ Select(
 | from 840 | `side` | The same, with more room around the page |
 | from 1200 | `three` | The same, and the profile beside an open conversation. Below this it opens over the conversation |
 
-The places are in a drawer, at every width. The button at the left of the list opens it.
+The places are in a drawer in a window below 744, and the button at the left of the list opens it. From 744 they are a bar
+at the side (`context.hasRail`): their icons, and from 840 their names too when the owner opens it (`RailStore`, which
+this device keeps). It lies over nothing: the rest gets narrower, and `context.shellWidth` counts the room that the names
+take. The React app has the drawer at every width.
 
 The shell keeps a page, and the list, over a phone's keyboard (`AboveKeyboard`). What is in them finds no `viewInsets`,
 and makes no room of its own.
