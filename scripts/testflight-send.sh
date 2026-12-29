@@ -116,8 +116,11 @@ PY
   umask 022
   # Inside out. The archive has no signature, and exporting one keeps the entitlements that it finds: none.
   install -m 644 "$work/profile" "$inside/$embedded"
-  # Apple refuses a package with a file that a Mac marked as one from outside.
-  [ "$kind" != mac ] || quietly "the attributes of the files were not taken away" xattr -cr "$app"
+  if [ "$kind" = mac ]; then
+    # Apple refuses a package with a file that a Mac marked as one from outside. Only a file that may be written loses a mark.
+    chmod -R u+w "$app"
+    quietly "the attributes of the files were not taken away" xattr -cr "$app"
+  fi
   for part in "$inside"/Frameworks/*; do
     [ -e "$part" ] || continue
     quietly "$(basename "$part") was not signed" codesign --force --sign "$identity" --keychain "$keychain" --timestamp=none "$part"
