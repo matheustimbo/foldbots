@@ -64,7 +64,7 @@ app changes.
    `scripts/testflight-setup.sh finish-mac <that folder>`, and send the first build with the command that it prints.
 6. On the Mac, with macOS 12 or newer: install [TestFlight](https://apps.apple.com/app/testflight/id899247664), signed in with
    the same Apple Account as on the iPhone. A FoldBots that `tool/mac_trial.sh` put in `~/Applications` is another app with the
-   same name, with a login of its own: delete it when you no longer want it. The first time, the app needs a new link to come in.
+   same name, with a login of its own: delete it when you no longer want it, after `foldbots-mac off` if it updates itself. The first time, the app needs a new link to come in.
 
 ## By hand
 

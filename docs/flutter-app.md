@@ -16,10 +16,12 @@ To port a screen, read this page and the React screen.
 | `mise run app-tokens` | Writes `lib/theme/tokens.g.dart` anew after a change in `design/` |
 | `flutter run -t test/demo/main.dart` | The app with made-up bots. `--dart-define=scene=many` has 500 of them |
 | `tool/pair_loop.sh <program>` | A desktop build of `test/demo/pair_loop.dart`: comes in by a link, opens again, is removed, has nothing left |
-| `tool/mac_trial.sh` | On a Mac: builds the app from this checkout and puts it at `~/Applications/FoldBots.app`, to try it. With `--beside`, next to the one there |
+| `tool/mac_trial.sh` | On a Mac: builds the app from this checkout and puts it at `~/Applications/FoldBots.app`, to try it. With `--beside`, next to the one there. With `--swap`, builds nothing and puts that one in its place |
+| `tool/mac_follow.sh on` | On a Mac: keeps that app at the newest commit of `main` whose CI passed. See [below](#a-mac-app-that-updates-itself) |
 | `tool/iphone_trial.sh` | On a Mac: builds the app and puts it on the owner's paired iPhone. Needs their Apple team |
 | `tool/store_build.sh ios\|mac <file.tar.gz>` | On a Mac: the release for iOS or for the Mac that nobody signed. CI makes it, and signs and sends it elsewhere: [docs/testflight.md](testflight.md) |
 | `tool/mac_trial_check.sh` | On a Mac: the cases of the two above, with stand-ins for Flutter, the signing and the iPhone |
+| `tool/mac_follow_check.sh` | The cases of `tool/mac_follow.sh`, on Linux too, with stand-ins for launchd, GitHub, the signing and the build. `mise run app-check` runs it |
 | `tool/keyring.sh` | Linux only: the safe place against a real keyring of its own, open and locked, and against none. With a command, runs it there |
 | `dart run tool/shots.dart <build> <folder> '#/' ...` | Pictures of a web build at four widths in three themes. `SIZES=320x568,1060x780` takes other windows |
 
@@ -119,7 +121,7 @@ the project, and the scripts never guess one, say it, or install what another te
 signed ad hoc, and there is no iPhone app.
 
 One run goes at a time. After one that was killed the next says which lock to take away, and then puts back an app that was
-being replaced. What a build or the iPhone says may name your certificate and your devices, so it goes to
+being replaced. A lock of before the Mac started is taken over without a word. What a build or the iPhone says may name your certificate and your devices, so it goes to
 `~/Library/Logs/FoldBots/`, which only you read, and the scripts say only that it failed.
 
 The login keychain gives an item to the program that made it, and tells programs apart by their signature. One that a
@@ -128,6 +130,32 @@ reads the same login. An ad hoc build is known by its hash, so each one with a c
 system ask nothing: a login that a build may not read shows as "Não deu para abrir", and trying again does not help. Quit
 the app, delete the item `dev.foldbots.app.trial` in Keychain Access, and use a new link. The scripts never read or change
 what the keychain keeps for the app; `codesign` uses the key of the certificate, for which macOS may ask.
+
+### A Mac app that updates itself
+
+Run `apps/app/tool/mac_follow.sh on` one time, in a checkout of `main`, as the person who is signed in at the Mac's screen. It
+needs fvm. From then on each commit of `main` whose CI passed is built on that Mac and put at `~/Applications/FoldBots.app`,
+with nothing to do. It lives beside the app of TestFlight in `/Applications`: another app, with another login.
+
+| Command | What it does |
+|---|---|
+| `foldbots-mac status` | What is installed, what waits and why, the last look, the last failure and its log |
+| `foldbots-mac now` | Looks at once. It tries again what failed, and undoes `back` or an app put there by hand |
+| `foldbots-mac back` | Puts the app of before back. It stays until a commit newer than the ones already built |
+| `foldbots-mac off` | Stops it. The app and its login stay, and it says how to delete the rest |
+
+They work over ssh too: launchd does the work, in the session of the screen, where the certificate can sign.
+
+- **When.** It looks every 5 minutes. It takes the newest commit that passed and jumps over those before it. A commit that
+  does not change the Mac app (`scripts/ci-areas.sh`) builds nothing. The first build takes some minutes, more when it has to install Flutter.
+- **While the app is open** it is never ended nor replaced. The new one waits beside it, at `FoldBots new.app`, and takes its
+  place when you quit.
+- **When a build fails** the app that works stays, and macOS shows one notification for that commit. It is tried three
+  times, an hour apart, and then waits for a newer commit or for `now`. No network is no failure. Under 10 GB free, nothing is built.
+- **By hand.** An app that `tool/mac_trial.sh` put there stays until the next new commit.
+
+All that it keeps is in `~/.foldbots-mac`: a clone of its own, one app of before, its state and its log. It uses no token
+and none of your git settings, and builds nothing but commits of `main` of this repository. After `off`, delete that folder when you want.
 
 ### Not ported yet
 
