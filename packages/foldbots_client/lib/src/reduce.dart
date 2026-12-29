@@ -195,6 +195,7 @@ ClientState sent(
         ReadBotSettings() ||
         ReadRemovedBots() ||
         ReadRemovedBotNotices() ||
+        ReadMessageFiles() ||
         MakeSpace() ||
         RenameSpace() ||
         RemoveSpace() ||
@@ -228,6 +229,7 @@ bool isRead(Command command) => switch (command) {
   ReadMessages() ||
   ReadEndedRequests() ||
   ReadRequest() ||
+  ReadMessageFiles() ||
   ReadFolders() ||
   ReadBotSettings() ||
   ReadRemovedBots() ||
@@ -377,6 +379,9 @@ ClientState refused(ClientState state, CommandId commandId, Failed failed) {
       return next.copyWith(
         requestRefusals: state.requestRefusals.plus(requestId, reason),
       );
+    // The words of the message are there. Its files are read again after the next state.
+    case ReadMessageFiles(:final messageId):
+      return next.copyWith(files: state.files.withRefusal(messageId));
     case ReadEndedRequests(:final channelId):
       // The lines of the ended requests are missed, and nothing else: no more of them is asked for
       // until the next state read.
@@ -657,6 +662,7 @@ ClientState _applied(ClientState state, CommandId commandId, Command command) {
     case ReadMessages() ||
         ReadEndedRequests() ||
         ReadRequest() ||
+        ReadMessageFiles() ||
         MakeBot() ||
         MakeChannel() ||
         ReadFolders() ||
@@ -926,6 +932,13 @@ ClientState _withReply(
         ),
         fadedDetails: state.fadedDetails.minus(requestId),
       );
+    case (
+      ReadMessageFiles(:final channelId, :final messageId),
+      final MessageFilesRead read,
+    ):
+      return channelId == read.channelId && messageId == read.messageId
+          ? _withFiles(answered(), channelId, messageId, read.files)
+          : unknown();
     case (
       _,
       CommandRejected(:final reason, :final folderProblem, :final botId),
@@ -1336,6 +1349,7 @@ ClientState _withStateRead(ClientState state, StateRead read) {
     ],
     histories: const {},
     faded: faded.only((id, _) => readable.contains(id)),
+    files: state.files.faded(faded.values.expand((messages) => messages)),
     requests: read.requests,
     details: const {},
     fadedDetails: {
@@ -1589,6 +1603,8 @@ ClientState _withEvent(ClientState state, Event event, Timestamp at) {
         }
         return end <= length ? message : null;
       });
+    case MessageFilesChanged(:final channelId, :final messageId, :final files):
+      return _withFiles(state, channelId, messageId, files);
     case MessageFinished(:final channelId, :final messageId, :final length):
       return _onWriting(
         state,
@@ -1951,6 +1967,28 @@ ClientState _onWriting(
   if (identical(changed, message)) return state;
   return state.copyWith(
     histories: state.histories.plus(channelId, history.withChanged(changed)),
+  );
+}
+
+/// All files of a message, in place of those held. Of one that is not held nothing is kept: its page says that it has
+/// some, and they are read then.
+ClientState _withFiles(
+  ClientState state,
+  ChannelId channelId,
+  MessageId messageId,
+  List<MessageFile> files,
+) {
+  final history = state.histories[channelId];
+  final message = history?[messageId];
+  if (history == null || message == null) return state;
+  return state.copyWith(
+    files: state.files.withFiles(messageId, files),
+    histories: message.fileCount == files.length
+        ? null
+        : state.histories.plus(
+            channelId,
+            history.withChanged(message.changed(fileCount: files.length)),
+          ),
   );
 }
 

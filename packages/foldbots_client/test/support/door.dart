@@ -3,6 +3,7 @@
 // of apps/web/mock/door.ts, for a device that keeps its own token too.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:foldbots_client/foldbots_client.dart';
 
@@ -251,6 +252,26 @@ final class FakeDevice implements Door {
   final CredentialStore store = MemoryCredentialStore();
   DeviceToken? _cookie;
   final asked = <Knock>[];
+
+  /// The files that the service has, and what it answers first instead, a status for each question.
+  final files = <FileId, Uint8List>{};
+  final fileAnswers = <int>[];
+  final filesAsked = <({FileRequest request, DeviceToken? token})>[];
+
+  @override
+  Future<FileAnswer> file(
+    String body, {
+    DeviceToken? token,
+    required Abort abort,
+  }) async {
+    final request = FileRequest.fromText(body);
+    filesAsked.add((request: request, token: token));
+    if (fileAnswers.isNotEmpty) {
+      return (status: fileAnswers.removeAt(0), bytes: Uint8List(0));
+    }
+    final bytes = files[request.fileId];
+    return (status: bytes == null ? 404 : 200, bytes: bytes ?? Uint8List(0));
+  }
 
   List<DoorPath> get paths => [for (final a in asked) a.path];
   List<Knock> get pairs => [

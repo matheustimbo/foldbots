@@ -222,6 +222,28 @@ extension _Connecting on FoldClient {
     }
   }
 
+  /// Null when nothing came in time.
+  Future<FileAnswer?> _askFile(FileId id, Abort abort) async {
+    final entry = _entry;
+    if (entry == null) return null;
+    final asking = Abort();
+    abort.onGiven(asking.give);
+    final cancel = _setTimer(asking.give, fileTimeoutMs);
+    try {
+      final EntryOptions(:door, :credential) = entry;
+      final request = FileRequest(key: credential.key, fileId: id);
+      return await door.file(
+        jsonEncode(request.toJson()),
+        token: credential.token,
+        abort: asking,
+      );
+    } on Object {
+      return null;
+    } finally {
+      cancel();
+    }
+  }
+
   /// Says for a moment that this device got in, while the space comes.
   void _say(Entry entry) {
     _set(_state.copyWith(entry: (entry,)));

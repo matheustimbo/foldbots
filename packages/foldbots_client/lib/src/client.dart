@@ -8,6 +8,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
@@ -17,6 +18,7 @@ import 'collections.dart';
 import 'devices.dart';
 import 'edit_bot.dart';
 import 'entry.dart';
+import 'files.dart';
 import 'notices.dart';
 import 'read.dart';
 import 'reduce.dart';
@@ -209,6 +211,7 @@ class FoldClient {
     );
     _store = SliceStore(_state);
     slices = Slices(_store);
+    _files = FileShelf(_askFile, _setTimer);
     removed?.watch?.call(() {
       // Not by `_set`, which would write it back, over what the other window wrote since.
       final there = _thereIn(removed);
@@ -237,6 +240,7 @@ class FoldClient {
 
   late ClientState _state;
   late final SliceStore _store;
+  late final FileShelf _files;
   final _listeners = <void Function()>[];
   void Function(CommandEnvelope envelope)? _made;
   bool _running = false;
@@ -378,6 +382,7 @@ class FoldClient {
 
   void stop() {
     _running = false;
+    _files.clear();
     _disconnect();
     _refill?.call();
     _refill = null;
@@ -589,6 +594,13 @@ class FoldClient {
     );
     _pump();
   }
+
+  /// The bytes of a file that is `ready`, when they are here already.
+  Uint8List? fileHere(FileId id) => _files.here(id);
+
+  /// The bytes of a file that is `ready`. They are asked for a few times, and then it fails with a [FileTrouble]. To
+  /// ask again, call it again.
+  Future<Uint8List> file(FileId id) => _files.get(id);
 
   /// Reads a request again after a refused read.
   void readRequest(BotRequestId requestId) {

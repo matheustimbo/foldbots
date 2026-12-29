@@ -81,6 +81,7 @@ extension _Queue on FoldClient {
       wanted
         ..addAll(_pagesWanted(commands))
         ..addAll(_endedWanted(commands))
+        ..addAll(_filesWanted(commands))
         ..addAll(_requestsWanted(commands))
         ..addAll(_botsWanted(commands))
         ..addAll(_tasksWanted(commands))
@@ -151,6 +152,30 @@ extension _Queue on FoldClient {
         yield ReadEndedRequests(channelId: channelId, before: before);
       }
     }
+  }
+
+  /// The files of the messages on screen, those of the newest first. A service sends them whatever version it says, so
+  /// only the message tells that it has some.
+  Iterable<Command> _filesWanted(List<Command> commands) {
+    final reading = {
+      for (final c in commands)
+        if (c is ReadMessageFiles) c.messageId,
+    };
+    return _shownChannels.keys
+        .expand(
+          (id) => _state.histories[id]?.messages.reversed ?? const <Message>[],
+        )
+        .where(
+          (m) =>
+              (m.fileCount ?? 0) > 0 &&
+              !_state.files.known.contains(m.messageId) &&
+              !reading.contains(m.messageId),
+        )
+        .take(math.max(0, fileReads - reading.length))
+        .map(
+          (m) =>
+              ReadMessageFiles(channelId: m.channelId, messageId: m.messageId),
+        );
   }
 
   Iterable<Command> _requestsWanted(List<Command> commands) {

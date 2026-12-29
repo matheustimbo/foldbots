@@ -140,6 +140,38 @@ void main() {
     });
   });
 
+  group('the bytes of a file', () {
+    Future<FileAnswer> asked(DoorServer server) {
+      addTearDown(server.close);
+      return httpDoor(server.address)
+          .file('{}', token: DeviceToken('t' * 43), abort: Abort());
+    }
+
+    test('come as they are, by POST and with the token', () async {
+      final server = await DoorServer.serve(200, body: 'é');
+      final answer = await asked(server);
+      expect(answer.status, 200);
+      expect(answer.bytes, [0xc3, 0xa9]);
+      final heard = server.heard.single;
+      expect((heard.method, heard.path), ('POST', '/file'));
+      expect(heard.authorization, 'Bearer ${'t' * 43}');
+    });
+
+    test('are dropped when they are more than a file has, or another place is '
+        'named', () async {
+      final long = await DoorServer.serve(200, body: 'x' * (fileBytesMax + 1));
+      await expectLater(asked(long), throwsA(isA<HttpException>()));
+      final other = await DoorServer.serve(200);
+      addTearDown(other.close);
+      final leads = await DoorServer.serve(
+        307,
+        redirectsTo: other.address.replace(scheme: 'http', path: '/file'),
+      );
+      await expectLater(asked(leads), throwsA(isA<HttpException>()));
+      expect(other.heard, isEmpty);
+    });
+  });
+
   group('of two services', () {
     final token = DeviceToken('t' * 43);
 

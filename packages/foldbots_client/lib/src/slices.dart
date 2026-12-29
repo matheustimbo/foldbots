@@ -206,6 +206,10 @@ final class Slices {
     inputs: (s) => [s.histories[channelId], s.faded[channelId]],
   );
 
+  /// The files that stand in a message, in the order in which it shows them.
+  Slice<List<MessageFile>> files(MessageId id) =>
+      _of((#files, id), (s) => s.files[id], inputs: (s) => [s.files]);
+
   /// The owner's texts on their way there.
   Slice<List<OutgoingText>> outgoing(ChannelId id) => _of(
     (#outgoing, id),

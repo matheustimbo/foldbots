@@ -44,6 +44,7 @@ export 'src/entry.dart'
         VerdictIn,
         VerdictOpen,
         VerdictRefused;
+export 'src/files.dart' hide FileShelf;
 export 'src/folders.dart';
 export 'src/history.dart' hide ChangedMessage;
 export 'src/notices.dart';

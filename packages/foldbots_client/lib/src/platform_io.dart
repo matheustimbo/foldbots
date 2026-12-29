@@ -3,7 +3,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data' show BytesBuilder;
+import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
@@ -11,6 +11,7 @@ import 'address.dart';
 import 'credential.dart';
 import 'devices.dart' show isOwnName;
 import 'entry.dart';
+import 'files.dart';
 import 'transport.dart';
 
 /// A normal end (RFC 6455, 7.4.1).
@@ -137,10 +138,34 @@ final class _IoDoor implements ServiceDoor {
     DeviceToken? token,
     required Abort abort,
   }) async {
+    final (:status, :bytes) = await _post(
+      path.path,
+      body,
+      _answerMaxBytes,
+      token,
+      abort,
+    );
+    return (status: status, body: utf8.decode(bytes, allowMalformed: true));
+  }
+
+  @override
+  Future<FileAnswer> file(
+    String body, {
+    DeviceToken? token,
+    required Abort abort,
+  }) => _post('/file', body, fileBytesMax, token, abort);
+
+  Future<({int status, Uint8List bytes})> _post(
+    String path,
+    String body,
+    int most,
+    DeviceToken? token,
+    Abort abort,
+  ) async {
     final client = _onlyTo(service);
     abort.onGiven(() => client.close(force: true));
     try {
-      final request = await client.postUrl(service.resolve(path.path));
+      final request = await client.postUrl(service.resolve(path));
       request
         ..followRedirects = false
         ..headers.set(HttpHeaders.contentTypeHeader, 'application/json');
@@ -159,14 +184,11 @@ final class _IoDoor implements ServiceDoor {
       final bytes = BytesBuilder(copy: false);
       await for (final part in response) {
         bytes.add(part);
-        if (bytes.length > _answerMaxBytes) {
+        if (bytes.length > most) {
           throw const HttpException('too long an answer');
         }
       }
-      return (
-        status: response.statusCode,
-        body: utf8.decode(bytes.takeBytes(), allowMalformed: true),
-      );
+      return (status: response.statusCode, bytes: bytes.takeBytes());
     } finally {
       client.close(force: true);
     }
