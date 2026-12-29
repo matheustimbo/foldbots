@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
+import '../../platform/device.dart';
 import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
@@ -17,11 +18,13 @@ import '../../ui/avatar.dart';
 import '../../ui/card.dart';
 import '../../ui/icon.dart';
 import '../../ui/page_frame.dart';
+import '../../ui/part_name.dart';
 import '../../ui/peek.dart';
 import '../../ui/press.dart';
 import '../../ui/said.dart';
 import '../../ui/still.dart';
 import '../../ui/toast.dart';
+import '../../words/native_pt_br.dart';
 import '../../words/tasks_pt_br.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
@@ -120,15 +123,40 @@ class _UpdateScreenState extends State<UpdateScreen> {
       onGoOn: _goOn,
     );
     _shows(page, canPress: told.isLive && !card.isStarting);
+    // A page comes with the service, so there the one card is about both.
+    final openStore = kIsWeb ? null : ThisDevice.of(context).openStore;
+    final version = t.update.version(card.running);
     return PageFrame(
       title: t.update.title,
-      under: t.update.version(card.running),
+      under: openStore == null ? version : null,
       back: t.devices.back,
       onBack: context.shellWidth.beside ? null : RouterScope.of(context).up,
       scrollFocus: _scrolls,
       child: Stack(
         children: [
-          KeyedSubtree(key: const ValueKey('the card'), child: card),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (openStore != null)
+                PartName(
+                  nativeWords.updateServer,
+                  // With large letters it goes on under itself.
+                  aside: Flexible(
+                    child: Text(
+                      version,
+                      style: TextStyles.hint.copyWith(color: context.talk.support),
+                      textAlign: TextAlign.end,
+                    ),
+                  ),
+                ),
+              KeyedSubtree(key: const ValueKey('the card'), child: card),
+              if (openStore != null) ...[
+                const SizedBox(height: 26),
+                PartName(nativeWords.updateApp),
+                _AppCard(openStore),
+              ],
+            ],
+          ),
           Positioned(left: 0, top: 0, child: Aloud(card.says)),
         ],
       ),
@@ -356,6 +384,31 @@ class _Card extends StatelessWidget {
         );
     }
   }
+}
+
+/// The app itself, which the service does not bring. Nobody here knows whether there is a newer one.
+class _AppCard extends StatelessWidget {
+  const _AppCard(this.openStore);
+  final Future<bool> Function() openStore;
+
+  @override
+  Widget build(BuildContext context) => PaperCard(
+    icon: Pic.phone,
+    head: nativeWords.store,
+    says: nativeWords.appComes,
+    brief: true,
+    children: [
+      _First(nativeWords.appHint),
+      _Act(
+        nativeWords.openStore,
+        brief: true,
+        onPress: () async {
+          final toaster = Toaster.of(context);
+          if (!await openStore()) toaster.say(nativeWords.storeShut);
+        },
+      ),
+    ],
+  );
 }
 
 /// A paragraph of a card.

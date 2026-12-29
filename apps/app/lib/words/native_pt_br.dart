@@ -27,6 +27,15 @@ class NativeWords {
   /// On Linux, where there may be one.
   String get noKeyring => 'Para não precisar, ative um chaveiro no sistema, como o do GNOME ou o KWallet.';
 
+  /// On the page of updates, over what is about the computer that runs FoldBots, and over what is about this app.
+  String get updateServer => 'Servidor';
+  String get updateApp => 'App';
+  String get store => 'TestFlight';
+  String get appComes => 'O app se atualiza pelo TestFlight.';
+  String get appHint => 'Lá você vê se há uma versão nova e instala. O FoldBots não sabe disso daqui.';
+  String get openStore => 'Abrir o TestFlight';
+  String get storeShut => 'Não deu para abrir o TestFlight. Veja se ele está instalado neste aparelho.';
+
   String get notKeptSays => 'Este aparelho não guardou o que identifica ele.';
   String get notKeptHint => 'O link já foi usado. Faça outro em um aparelho que já entrou e tente de novo.';
 }

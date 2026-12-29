@@ -92,6 +92,8 @@ final class _BrowserDevice implements ThisDevice {
   void open(String address) => _window.open(address, '_blank', 'noopener,noreferrer');
 
   @override
+  Null get openStore => null;
+  @override
   void Function()? get reload =>
       () => _window.location.reload();
 }

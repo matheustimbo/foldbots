@@ -616,6 +616,8 @@ final class _Browser implements ThisDevice {
   @override
   void open(String address) {}
   @override
+  Null get openStore => null;
+  @override
   void note(String key, String value) {}
   @override
   String? takeNote(String key) => null;

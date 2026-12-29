@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import '../theme/tokens.g.dart';
@@ -74,6 +75,20 @@ final class NativeDevice implements ThisDevice {
   void showTheme(FoldTheme theme) {}
   @override
   void open(String address) => unawaited(launchUrlString(address, mode: LaunchMode.externalApplication));
+
+  /// By now both apps come from TestFlight alone. One from the App Store needs another address. A trial comes from no store.
+  static const _testFlight = 'itms-beta://';
+  @override
+  Future<bool> Function()? get openStore => !isTrial && (Platform.isIOS || Platform.isMacOS) ? _openTestFlight : null;
+
+  Future<bool> _openTestFlight() async {
+    try {
+      return await launchUrlString(_testFlight, mode: LaunchMode.externalApplication);
+    } on PlatformException {
+      return false;
+    }
+  }
+
   @override
   Null get reload => null;
 }

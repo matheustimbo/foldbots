@@ -44,6 +44,10 @@ abstract interface class ThisDevice {
   /// Opens a page of the web outside of the app, which it knows nothing of. [address] is one that `webAddress` gave.
   void open(String address);
 
+  /// Opens the place where the owner gets a newer version of the app itself. False when it did not open. Null where the app
+  /// comes from no such place, as a page does, which comes with the service.
+  Future<bool> Function()? get openStore;
+
   /// Runs the app anew, for a build the service no longer speaks to. Null where that is not possible.
   void Function()? get reload;
 
