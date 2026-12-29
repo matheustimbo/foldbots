@@ -10,12 +10,13 @@
 //! | Commands that T3 Code has not answered | [`COMMANDS`], 64 | the same | one for each bot at a time |
 //! | Those of them that only stop, apart from the others | [`STOPS`], 64, and [`STOPS_OF_ONE`], 8, for one thread | the same | one for a turn |
 //! | Calls to T3 Code outside its WebSocket, each on a connection of its own | [`APART`], 4 | the same | one at a start, and one for each new thread |
+//! | Pictures that a bot shows, read from the disk and on their way to the caller's room | [`FILES`], 2 | the same | two, while the owner's devices show new ones |
 //! | Streams | [`STREAMS`], 384, and [`STREAMS_OF_ONE`], 4, for one thread | as for messages | one for each channel of a bot, and one more for a moment |
 //!
 //! **What is taken back keeps its place** until T3 Code answered, or until it had [`super::TURN_MAX`] for it: it works on
 //! at what it was asked.
 //!
-//! So what a caller can make the node hold is some 130 MiB, some 16 more of short calls, 8 answers of T3 Code's as
+//! So what a caller can make the node hold is some 130 MiB, some 16 more of short calls, some 50 for two pictures, 8 answers of T3 Code's as
 //! long as the longest thread, and **for each stream up to two changes that nothing here counts**: the one that
 //! waits for room to be told, and the one that T3 Code sends ahead. One thread has 4 streams, so to make much of that
 //! takes a long change in each of many threads.
@@ -41,6 +42,7 @@ const APART: usize = 4;
 /// Below what one connection may ask at once ([`super::CALLS_MAX`]), so that one with all of them still stops a bot.
 const STREAMS: usize = 384;
 const STREAMS_OF_ONE: usize = 4;
+const FILES: usize = 2;
 const COMMANDS: usize = 64;
 const STOPS: usize = 64;
 const STOPS_OF_ONE: usize = 8;
@@ -59,6 +61,7 @@ pub(super) struct Room {
     apart: Arc<Semaphore>,
     streams: Arc<Semaphore>,
     streams_of: Each,
+    files: Arc<Semaphore>,
     commands: Arc<Semaphore>,
     stops: Arc<Semaphore>,
     stops_of: Each,
@@ -96,6 +99,7 @@ impl Default for Room {
             apart: of(APART),
             streams: of(STREAMS),
             streams_of: Each::new(STREAMS_OF_ONE),
+            files: of(FILES),
             commands: of(COMMANDS),
             stops: of(STOPS),
             stops_of: Each::new(STOPS_OF_ONE),
@@ -146,6 +150,11 @@ impl Room {
     /// Waits to ask T3 Code for what can be long, until what came is let go or has room of its own.
     pub async fn reads(&self) -> Taken {
         wait(&self.reads, 1).await
+    }
+
+    /// Waits to read a picture from the disk, until its answer has room of its own.
+    pub async fn files(&self) -> Taken {
+        wait(&self.files, 1).await
     }
 
     /// Waits to ask T3 Code on another connection than the caller's.

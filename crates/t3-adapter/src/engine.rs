@@ -67,7 +67,7 @@ use std::time::Instant;
 
 use broker::{
     BotId, Engine, EngineError, EngineVersion, Launch, Message, ProviderStart, Provision, Role,
-    Slot, ThreadEntry, ThreadView, ToolServerChannel,
+    Slot, ThreadEntry, ThreadView, ToolServerChannel, Workplace,
 };
 use private_socket::SocketError;
 use serde::Deserialize;
@@ -282,7 +282,7 @@ impl Provision for T3Engine {
         &self,
         bot: &BotId,
         start: &ProviderStart,
-        folder: &Path,
+        place: &Workplace,
     ) -> Result<(), EngineError> {
         let instance_id = instance_for(bot);
         let _turn = self.bots.changes.lock().await;
@@ -322,7 +322,7 @@ impl Provision for T3Engine {
             .await
             .map_err(|_| EngineError)?;
         let registered = Registered {
-            folder: folder.to_owned(),
+            place: place.clone(),
             program: start.program.clone(),
         };
         self.bots.put(instance_id.as_str(), registered);

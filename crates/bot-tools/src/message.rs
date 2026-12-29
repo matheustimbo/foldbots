@@ -64,8 +64,9 @@ pub struct CallParams {
     _meta: Option<Value>,
 }
 
-/// The result of an `initialize`: the version the client asked for when it is served, else the newest.
-pub fn initialize(params: Option<&Value>, name: &str) -> Value {
+/// The result of an `initialize`: the version the client asked for when it is served, else the newest. The provider
+/// gives `told` to the bot before anything else, as what the server says of itself.
+pub fn initialize(params: Option<&Value>, name: &str, told: &str) -> Value {
     let asked = params
         .and_then(|p| p.get("protocolVersion"))
         .and_then(Value::as_str);
@@ -77,6 +78,7 @@ pub fn initialize(params: Option<&Value>, name: &str) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": name, "version": env!("CARGO_PKG_VERSION") },
+        "instructions": told,
     })
 }
 

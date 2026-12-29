@@ -112,6 +112,29 @@ async fn the_steps_of_a_task_come_whole_and_unasked() {
     .await;
 }
 
+/// What a bot writes to show a picture stands in its thread as it wrote it, with the turn that wrote it. The node's
+/// gate finds both there before it gives the picture.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_picture_that_a_bot_shows_is_in_its_thread_as_it_wrote_it() {
+    each_binary(|bin| async move {
+        let stage = Stage::start(&bin).await;
+        let mut scene = stage.scene(RuntimeMode::FullAccess).await;
+        let text = "Here:\n\n![A \"chart\"](</home/o/a b.png>)\n";
+        let steps = [says("shows", text), ends(None)];
+        let message = stage.play(&scene, "shows", &steps).await;
+        let run = scene.run(&message, RunStatus::Completed).await;
+        let read = t3_adapter::rpc::GetThreadProjection::messages(scene.thread.clone());
+        let read = stage.client.call(read).await.expect("the messages");
+        let wrote = read.messages.iter().find(|m| m.role == Role::Assistant);
+        let wrote = wrote.expect("what the bot wrote");
+        assert_sent!(wrote.text.trim_end(), text.trim_end(), "its words");
+        assert_sent!(wrote.run_id.as_ref(), Some(&run.id), "its turn");
+        stage.finish().await;
+    })
+    .await;
+}
+
 /// A message that waited when T3 Code stopped, or was killed, is held, and `queue.resume` alone lets it go
 /// on. It is the same message, and nobody sends it again.
 #[tokio::test(flavor = "multi_thread")]

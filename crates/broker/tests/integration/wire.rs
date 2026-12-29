@@ -32,6 +32,8 @@ async fn a_provider_can_initialize_list_and_call() {
     let init = init.message().expect("json");
     assert_eq!(init["id"], 7);
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    let told = init["result"]["instructions"].as_str().expect("words");
+    assert!(told.contains("must be in your project folder"), "{told}");
     assert!(init["result"]["capabilities"]["tools"].is_object());
 
     let unknown = bot

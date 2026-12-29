@@ -11,6 +11,8 @@ mod gate;
 mod joined;
 #[path = "central/moving.rs"]
 mod moving;
+#[path = "central/pictures.rs"]
+mod pictures;
 #[path = "central/requests.rs"]
 mod requests;
 #[path = "central/room.rs"]
@@ -137,8 +139,9 @@ impl Lab {
         let engine = self.gate.as_ref().expect("the node runs");
         let start = ProviderStart { program };
         let id = broker::BotId::new(bot);
+        let place = broker::Workplace::walled(folder);
         // The same: it may have answered too late.
-        soon(async { while engine.register(&id, &start, folder).await.is_err() {} }).await;
+        soon(async { while engine.register(&id, &start, &place).await.is_err() {} }).await;
     }
 
     fn at(&self, path: &str) -> PathBuf {

@@ -57,6 +57,9 @@
 //!   and exactly is refused, and the bot is told why: see `refuse.rs`.
 //! - **T3 Code may come and go**, and so may this program. The bot is `paused` while T3 Code cannot
 //!   be reached or the bot is not registered, and what the owner writes waits in the store.
+//! - **A picture that a bot shows** with `![what it shows](/its/path)` is told apart from the words, and the owner sees
+//!   the picture there: see `teller.rs`. The node service reads it, and says what the bot may show (`gate/file.rs`). This
+//!   program opens no file that a bot names.
 //! - **What the app has no place for** goes to the terminal: of what kind a failed turn is, a message
 //!   T3 Code holds back, a request that was refused, an answer that came too late. No word T3 Code
 //!   says goes there, since it can quote the owner.
@@ -88,7 +91,7 @@ use central::engine::{
 };
 use central::node::NodeAt;
 use central::{Prepared, Reports, Setup};
-use client_contract::{Acts, BotActivity, BotId, ChannelId, MessageId, Strength};
+use client_contract::{Acts, BotActivity, BotId, ChannelId, FileMissing, MessageId, Strength};
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared, join_all};
 use serde::Deserialize;
@@ -321,6 +324,9 @@ pub struct Connector {
     bots: Mutex<HashMap<BotId, Bot>>,
 }
 
+/// The bytes of a file, or why it cannot be had.
+type Fetched = Result<Vec<u8>, FileMissing>;
+
 /// Something that goes on until this is dropped.
 struct Task(JoinHandle<()>);
 
@@ -453,6 +459,26 @@ impl Engine for Connector {
             say(&format!("bot {}: {line}", bot.0));
             Err(EngineError)
         })
+    }
+
+    /// The bot may be paused, or in another folder by now: what it showed is asked of the node all the same.
+    async fn fetch(&self, file: central::engine::Shown) -> Result<Fetched, EngineError> {
+        // One of another version of this program, or no path.
+        let Ok(source) = serde_json::from_str::<teller::Source>(&file.source) else {
+            return Ok(Err(FileMissing::NotFound));
+        };
+        let Some(path) = source.path else {
+            return Ok(Err(FileMissing::NotShown));
+        };
+        match self.link.file(source.thread, source.message, path).await {
+            Ok(fetched) => Ok(fetched),
+            // The bot does not show it any more, by what T3 Code has now.
+            Err(Trouble::NotLet(_)) => Ok(Err(FileMissing::NotFound)),
+            Err(trouble) => {
+                self.link.after(&trouble).await;
+                Err(EngineError)
+            }
+        }
     }
 
     fn runs(&self, app: AppBot) {

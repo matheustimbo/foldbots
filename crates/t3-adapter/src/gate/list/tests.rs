@@ -10,7 +10,7 @@ fn bots() -> Bots {
     let bots = Bots::default();
     for (instance, folder) in [(LIA, "/home/o/lia"), (TEO, "/home/o/teo")] {
         let bot = Registered {
-            folder: folder.into(),
+            place: broker::Workplace::walled(folder.as_ref()),
             program: "/run/provider".into(),
         };
         bots.put(instance, bot);
@@ -134,6 +134,63 @@ fn what_is_on_the_list_goes_on_as_it_was_asked() {
         judged(NAME, json!({ "instanceId": LIA, "name": "Lia" })),
         Ok(named)
     );
+}
+
+/// A picture is asked for by its message in a thread of the central service's, and by nothing more.
+#[test]
+fn a_picture_is_asked_for_by_its_message() {
+    let asked = || json!({ "threadId": "foldbots-t", "messageId": "m", "path": "a.png" });
+    let on = Passed::File {
+        thread: "foldbots-t".into(),
+        message: "m".into(),
+        path: "a.png".into(),
+    };
+    assert_eq!(judged(FILE, asked()), Ok(on));
+    for wrong in [
+        with(asked(), json!({ "threadId": "t" })),
+        with(asked(), json!({ "folder": "/" })),
+        with(asked(), json!({ "instanceId": TEO })),
+        without(asked(), "messageId"),
+        without(asked(), "path"),
+        without(asked(), "threadId"),
+    ] {
+        assert!(judged(FILE, wrong.clone()).is_err(), "{wrong}");
+    }
+}
+
+/// Only what a turn's own message shows, by the path that it wrote, is a picture of that turn's instance.
+#[test]
+fn a_picture_is_of_the_turn_whose_message_shows_it() {
+    let said = |id: &str, role: &str, run: Value, text: &str| json!({ "id": id, "role": role, "runId": run, "text": text });
+    let now = json!({
+        "runs": [{ "id": "r1", "providerInstanceId": LIA }, { "id": "r2", "providerInstanceId": TEO }],
+        "messages": [
+            said("bot", "assistant", json!("r1"), "Look: ![a](a.png)"),
+            said("other", "assistant", json!("r2"), "![b](b.png)"),
+            said("words", "assistant", json!("r1"), "The file a.png, and `![a](a.png)`"),
+            said("owner", "user", json!("r1"), "![a](a.png)"),
+            said("lost", "assistant", json!("gone"), "![a](a.png)"),
+            said("loose", "assistant", Value::Null, "![a](a.png)"),
+        ]
+    });
+    for (message, path, of) in [
+        ("bot", "a.png", Some(LIA)),
+        ("other", "b.png", Some(TEO)),
+        ("bot", "b.png", None),
+        ("bot", "./a.png", None),
+        ("words", "a.png", None),
+        ("owner", "a.png", None),
+        ("lost", "a.png", None),
+        ("loose", "a.png", None),
+        ("none", "a.png", None),
+    ] {
+        assert_eq!(
+            shown_by(&now, message, path).as_deref(),
+            of,
+            "{message} {path}"
+        );
+    }
+    assert_eq!(shown_by(&json!({}), "bot", "a.png"), None);
 }
 
 /// A thread is made only in a project of its bot's folder, and a session ended only in its own thread.

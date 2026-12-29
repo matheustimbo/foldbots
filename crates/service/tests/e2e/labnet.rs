@@ -3,7 +3,7 @@
 //! canned model reply.
 
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -336,7 +336,7 @@ impl Provision for RemoteEngine {
         &self,
         bot: &BotId,
         start: &ProviderStart,
-        _: &Path,
+        _: &broker::Workplace,
     ) -> Result<(), EngineError> {
         self.call("register", Some(bot), &start.program.to_string_lossy())
             .await

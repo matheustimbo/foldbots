@@ -3,6 +3,10 @@
 //! T3 Code sends a message whole each time it grows, and the owner gets only what is new of it. At
 //! each start the service says what it holds, so nothing is told twice and nothing is left out:
 //! see [`Written`].
+//!
+//! A picture that the bot shows goes apart from the words around it, with what [`Source`] says of it: see
+//! [`crate::shown`]. So the owner never reads where a file is. While the text grows, what may be the start of such a
+//! mark waits for the rest of it.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -10,13 +14,15 @@ use std::time::Duration;
 use central::Reports;
 use central::engine::{Key, RawText, Refused, Report, Written};
 use client_contract::{BotActivity, FailureReason};
+use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use super::ids;
 use super::link::Place;
 use super::story::{Fate, Story};
-use crate::ids::{MessageId, RunId};
+use crate::ids::{MessageId, RunId, ThreadId};
 use crate::model::Message;
+use crate::shown::{self, Piece};
 
 /// The most bytes in one piece, well within what the service takes.
 const PIECE: usize = 64 << 10;
@@ -27,6 +33,15 @@ const STILL_THERE: Duration = Duration::from_secs(60);
 
 /// How many times one message is looked up anew before the rest waits for the next look.
 const ROUNDS: u32 = 8;
+
+/// Where a picture of the bot's is, for the time that the central service asks for it. That one does not read this.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Source {
+    pub thread: ThreadId,
+    pub message: MessageId,
+    /// As the bot wrote it. `None` when it is no path.
+    pub path: Option<String>,
+}
 
 /// A message of the bot that the owner does not have whole.
 #[derive(Debug)]
@@ -78,6 +93,20 @@ pub(super) struct Teller<'a> {
     full: Option<RunId>,
 }
 
+impl Text {
+    /// The text as the owner reads it, as far as that is known. T3 Code can cut a text and say so before its turn is
+    /// over, so one that does not stream is taken as whole. If it grows all the same, what was told of its end may
+    /// change: see [`Teller::keep`].
+    fn pieces(&self, fate: Fate) -> Vec<Piece> {
+        shown::read(&self.text, !self.streaming || fate != Fate::Growing)
+    }
+
+    fn shown(&self) -> String {
+        let pieces = self.pieces(Fate::Growing);
+        pieces.iter().map(Piece::words).collect()
+    }
+}
+
 impl<'a> Teller<'a> {
     pub fn new(reports: &'a Reports, place: &'a Place) -> Self {
         Self {
@@ -106,15 +135,15 @@ impl<'a> Teller<'a> {
             });
             return;
         };
-        if let Stage::Open { n, told, .. } = held.stage {
-            let was = held.text.chars().take(told);
-            if !was.eq(message.text.chars().take(told)) {
-                held.stage = Stage::Changed { n };
-            }
-        }
+        let was = held.shown();
         held.run = message.run_id;
         held.text = message.text;
         held.streaming = message.streaming;
+        if let Stage::Open { n, told, .. } = held.stage
+            && !was.chars().take(told).eq(held.shown().chars().take(told))
+        {
+            held.stage = Stage::Changed { n };
+        }
     }
 
     pub async fn activity(&mut self, activity: BotActivity) {
@@ -225,7 +254,8 @@ impl<'a> Teller<'a> {
     async fn ask(&mut self, at: usize, fate: Fate) -> Result<Option<Step>, Refused> {
         let bot = &self.place.bot;
         let text = &mut self.texts[at];
-        let long = text.text.chars().count();
+        let pieces = text.pieces(fate);
+        let long: usize = pieces.iter().map(|p| p.words().chars().count()).sum();
         let mut version = text.version;
         // Whether the version before ended as failed by a report of this program.
         let mut failed = false;
@@ -289,6 +319,7 @@ impl<'a> Teller<'a> {
             return Ok(Some(Step::Over));
         };
         let text = &mut self.texts[at];
+        let shown = text.pieces(fate);
         let Stage::Open {
             told,
             here,
@@ -304,14 +335,38 @@ impl<'a> Teller<'a> {
             offset,
             text: RawText::from(piece),
         };
-        let rest: String = text.text.chars().skip(*told).collect();
-        for piece in pieces(&rest) {
-            let report = wrote(*here, piece);
-            self.reports.report(&self.place.bot, report).await?;
-            let long = piece.chars().count();
-            *told += long;
-            *here += long as u64;
-            *heard = Instant::now();
+        let mut before = 0;
+        for part in &shown {
+            let long = part.words().chars().count();
+            let had = told.saturating_sub(before).min(long);
+            before += long;
+            let rest: String = part.words().chars().skip(had).collect();
+            let shows = match part {
+                // The words of a picture go with it in one report.
+                Piece::Picture { path, .. } if had == 0 => Some(Source {
+                    thread: self.place.thread(),
+                    message: text.id.clone(),
+                    path: path.clone(),
+                }),
+                _ => None,
+            };
+            for piece in pieces(&rest) {
+                let report = match &shows {
+                    Some(source) => Report::Shows {
+                        channel: self.place.channel.clone(),
+                        message: key.clone(),
+                        offset: *here,
+                        words: RawText::from(piece),
+                        source: serde_json::to_string(source).unwrap_or_default(),
+                    },
+                    None => wrote(*here, piece),
+                };
+                self.reports.report(&self.place.bot, report).await?;
+                let long = piece.chars().count();
+                *told += long;
+                *here += long as u64;
+                *heard = Instant::now();
+            }
         }
         let end = match fate {
             Fate::Growing => {
