@@ -29,7 +29,7 @@ fn as_the_service() {
     let Some(path) = std::env::var_os(CONFIG) else {
         return;
     };
-    let code = service::run(&PathBuf::from(path), |engine, _, _| async move {
+    let code = service::run(&PathBuf::from(path), |engine, _, _, _| async move {
         let disk = engine["disk"].as_str().map(PathBuf::from).unwrap();
         let engine = LabEngine {
             hang_register: engine["hangs"] == json!(true),

@@ -5,12 +5,16 @@
 mod changing;
 #[path = "central/channels.rs"]
 mod channels;
+#[path = "central/gate.rs"]
+mod gate;
 #[path = "central/joined.rs"]
 mod joined;
 #[path = "central/moving.rs"]
 mod moving;
 #[path = "central/requests.rs"]
 mod requests;
+#[path = "central/room.rs"]
+mod room;
 #[path = "central/t3.rs"]
 mod t3;
 #[path = "central/tasks.rs"]
@@ -27,20 +31,23 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use broker::{ProviderStart, Provision};
 use central::engine::{AppBot, Delivery, Engine, EngineError};
 use central::{Bots, Clock, EngineSection, Options, Seed, Setup, Store, Timing, serve};
 use client_contract::bounds::MESSAGE_TEXT_MAX;
 use client_contract::{BotActivity, BotId, EntryRefusal, FailureReason, MessageState};
 use owner::device::{self, knock, token_of};
-use owner::{Owner, Said, Server, ch, text, whole};
+use owner::{Owner, Said, Server, ch, soon, text, whole};
 use serde_json::{Value, json};
+use service::config::Config;
 use t3::T3;
+use t3_adapter::T3Engine;
 use t3_adapter::central::Connector;
-
-const TOKEN: &str = "tok-of-the-connector-1f9a";
 
 /// The two services' files over one T3 Code, for the bots `lia` and `teo`.
 struct Lab {
+    /// The node's engine, with its gate, by which the central service speaks to T3 Code.
+    gate: Option<T3Engine>,
     dir: tempfile::TempDir,
     t3: T3,
 }
@@ -63,7 +70,8 @@ impl Lab {
     /// Both bots are registered.
     async fn new() -> Self {
         let dir = tempfile::tempdir().expect("a folder");
-        let lab = Self {
+        let mut lab = Self {
+            gate: None,
             dir,
             t3: T3::start().await,
         };
@@ -74,10 +82,6 @@ impl Lab {
         file(&lab.at("key"), "lab-key\n", 0o600);
         file(&lab.at("policy.json"), "{}", 0o644);
         file(&lab.at("owner/node-session"), "tok-of-the-node\n", 0o600);
-        file(&lab.at("owner/session"), &format!("{TOKEN}\n"), 0o600);
-        let cli = lab.at("owner/t3");
-        std::fs::copy("/usr/bin/true", &cli).expect("copied");
-        std::fs::set_permissions(&cli, PermissionsExt::from_mode(0o700)).expect("chmod");
         let bots: Vec<Value> = ["lia", "teo"].map(|bot| lab.of_node(bot)).into();
         let node = json!({
             "format": 1,
@@ -91,17 +95,50 @@ impl Lab {
             "engine": {
                 "endpoint": format!("http://127.0.0.1:{}", lab.t3.port),
                 "session": lab.at("owner/node-session"),
-                "cli": cli,
                 "base_dir": lab.at("owner/base"),
                 "model": "lab-model",
             },
         });
         file(&lab.at("node.json"), &node.to_string(), 0o600);
-        for bot in ["lia", "teo"] {
-            lab.register(bot);
-        }
+        lab.opens_the_gate().await;
         lab.config(json!({}));
         lab
+    }
+
+    /// What the node does of this: it opens its gate and registers both bots.
+    async fn opens_the_gate(&mut self) {
+        // The engine waits 10 s for T3 Code, which a busy machine takes longer for.
+        let made = soon(async {
+            loop {
+                // It asks the disk, and a test with many labs has one thread for them all.
+                let file = self.at("node.json");
+                let load = tokio::task::spawn_blocking(move || Config::load(&file));
+                let config = load.await.expect("read").expect("the node's file");
+                let ids = config.bots.iter().map(|bot| bot.id.clone()).collect();
+                let run = self.at("run");
+                match t3_adapter::node::engine(config.engine, ids, config.owner, run).await {
+                    Err(why) if why.contains("timed out") => {}
+                    made => break made,
+                }
+            }
+        });
+        let (engine, refused) = made.await.expect("the node's engine");
+        assert!(refused.is_empty(), "{refused:?}");
+        self.gate = Some(engine);
+        for bot in ["lia", "teo"] {
+            self.registers(bot, &self.at(&format!("{bot}-project")))
+                .await;
+        }
+    }
+
+    /// The node registers the bot, which works in `folder`.
+    async fn registers(&self, bot: &str, folder: &Path) {
+        let program = service::bot::program(&self.at("run"), bot);
+        let engine = self.gate.as_ref().expect("the node runs");
+        let start = ProviderStart { program };
+        let id = broker::BotId::new(bot);
+        // The same: it may have answered too late.
+        soon(async { while engine.register(&id, &start, folder).await.is_err() {} }).await;
     }
 
     fn at(&self, path: &str) -> PathBuf {
@@ -154,7 +191,7 @@ impl Lab {
     }
 
     fn section(&self) -> Value {
-        json!({ "node": self.at("node.json"), "session": self.at("owner/session") })
+        json!({ "node": self.at("node.json") })
     }
 
     /// Writes the central service's file, with these fields over the usual ones.
@@ -207,7 +244,7 @@ impl Lab {
 /// What the program said, which never holds a session token.
 /// It names ports and folders by chance, so what a test looks for in vain there is a word and no number.
 fn clean(said: String) -> String {
-    for token in [TOKEN, "tok-of-the-node", "tic-fake"] {
+    for token in ["tok-of-the-node", "tic-fake"] {
         assert!(!said.contains(token), "a token was printed: {said}");
     }
     said
@@ -387,7 +424,8 @@ async fn the_owners_project_is_used_and_the_thread_goes_back_to_full_access() {
 
 /// Each way an instance can fail to be the one the node service made for this bot. Nothing at all
 /// is sent to T3 Code then, and the message waits for the bot.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_bot_that_is_not_registered_gets_nothing_and_its_message_waits() {
     let mut cases = tokio::task::JoinSet::new();
     for case in [
@@ -965,7 +1003,8 @@ async fn a_turn_elsewhere_that_runs_after_all_is_interrupted() {
 
 /// While T3 Code does not stop it, the terminal does not say that it is over, and what it asks is not
 /// answered as if the bot had asked.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_turn_elsewhere_that_cannot_be_stopped_yet_is_not_told_as_over() {
     let mut cases = tokio::task::JoinSet::new();
     for over in [
@@ -1082,7 +1121,8 @@ async fn a_turn_elsewhere_without_an_id_that_never_began_stops_nothing() {
 
 /// It ran, and maybe to its end, while this program was off or had no connection. The owner hears of
 /// it, once, and reads none of it as the bot's.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_turn_elsewhere_that_ended_unseen_is_told_and_its_words_are_not_the_bots() {
     let mut cases = tokio::task::JoinSet::new();
     let codex = json!({ "providerInstanceId": "codex" });
@@ -1219,7 +1259,9 @@ async fn a_thread_someone_put_on_another_instance_is_put_back() {
     lab.t3.run(2, "completed");
     lab.t3.until_asked(3).await;
     let done = lab.t3.state().done.clone();
-    let kinds: Vec<_> = done.iter().filter_map(|c| c["type"].as_str()).collect();
+    let mut kinds: Vec<_> = done.iter().filter_map(|c| c["type"].as_str()).collect();
+    // Who follows the thread and who sends to it both put it right.
+    kinds.dedup();
     assert_eq!(
         kinds[kinds.len() - 3..],
         [set, "thread.runtime-mode.set", "message.dispatch"]
@@ -1291,7 +1333,8 @@ async fn a_thread_in_another_folder_gets_nothing_until_it_is_back() {
 
 /// The owner deleted the thread, or its project with it. What was open in it is cut, they are
 /// told, and what they write next goes to another thread, the same one after a restart.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn after_its_thread_is_deleted_a_bot_goes_on_in_another() {
     let mut cases = tokio::task::JoinSet::new();
     for project in [false, true] {
@@ -1729,7 +1772,8 @@ async fn connector(
 
 /// The program is killed while T3 Code works on each command it sends, before the command took effect
 /// and after. Started again, it has T3 Code do each thing once.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_kill_at_any_command_doubles_and_loses_nothing() {
     let mut cases = tokio::task::JoinSet::new();
     for kind in [
@@ -1859,7 +1903,8 @@ fn not_cut(read: &[Said]) -> String {
 
 /// The program is killed only after the owner read all there was, four times in one text, so that
 /// each start goes on from words that are in four messages. A short text, and one that takes many.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_text_cut_again_and_again_goes_on_from_all_the_owner_has() {
     let mut cases = tokio::task::JoinSet::new();
     for long in [3, MESSAGE_TEXT_MAX + 100] {
@@ -1920,25 +1965,9 @@ async fn a_bad_file_stops_the_program_and_shows_no_token() {
         section[field] = value;
         section
     };
-    file(&lab.at("owner/open"), &format!("{TOKEN}\n"), 0o644);
-    file(&lab.at("owner/two"), &format!("{TOKEN}\n{TOKEN}\n"), 0o600);
-    file(&lab.at("lia-state/session"), &format!("{TOKEN}\n"), 0o600);
     for (section, why) in [
         (Value::Null, "no `engine` section"),
         (with("more", json!(1)), "unknown field `more`"),
-        (with("session", json!(lab.at("owner/open"))), "session"),
-        (
-            with("session", json!(lab.at("owner/two"))),
-            "one token on one line",
-        ),
-        (
-            with("session", json!(lab.at("lia-state/session"))),
-            "engine.session",
-        ),
-        (
-            with("session", json!(lab.at("owner/node-session"))),
-            "the node service's own session",
-        ),
         (with("node", json!(lab.at("no.json"))), "no.json"),
     ] {
         lab.config(json!({ "engine": section }));
@@ -1953,37 +1982,4 @@ async fn a_bad_file_stops_the_program_and_shows_no_token() {
     let mut server = lab.server().await;
     let said = clean(server.ended().await);
     assert!(said.contains("it has no bot nobody"), "{said}");
-}
-
-/// A session that may do more than the connector needs is not used, nor one that may do less.
-#[tokio::test]
-async fn a_session_with_other_rights_is_not_used() {
-    let lab = Lab::new().await;
-    for scopes in [
-        &["orchestration:read"][..],
-        &[
-            "orchestration:read",
-            "orchestration:operate",
-            "settings:write",
-        ],
-        &[],
-    ] {
-        lab.t3.state().scopes = scopes.iter().map(|s| (*s).to_owned()).collect();
-        let server = lab.server().await;
-        let mut owner = Owner::open(server.addr()).await;
-        owner.until_it("lia", BotActivity::Paused).await;
-        owner.write("lia", "hello").await;
-        // T3 Code says of a session it does not know that it may do nothing.
-        server
-            .says(if scopes.is_empty() {
-                "bot lia: T3 Code does not take the session in the file that `engine.session` \
-                 names: it ended, was taken back, or is of another T3 Code. Make another, put it in \
-                 that file, and start this program again\n"
-            } else {
-                "bot lia: the session may do"
-            })
-            .await;
-        assert!(lab.t3.state().done.is_empty());
-        clean(server.stop().await);
-    }
 }

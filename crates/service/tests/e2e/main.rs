@@ -87,7 +87,7 @@ fn main() -> std::process::ExitCode {
                 addr: args[2].parse().expect("the lab engine's address"),
             };
             // The service's own exit code, whatever it is.
-            return service::run(std::path::Path::new(&args[1]), |_, _, _| async move {
+            return service::run(std::path::Path::new(&args[1]), |_, _, _, _| async move {
                 Ok((engine, Vec::new()))
             });
         }

@@ -359,7 +359,7 @@ async fn a_reply_after_a_restart_goes_on_with_the_earlier_answer() {
     lab.t3.until_asked(3).await;
     lab.t3.run(2, "running");
     owner.until_stands("lia", TaskState::Running).await;
-    lab.raise_question("q");
+    lab.raise_second_question("q");
     let question = owner.asked("lia").await;
     lab.t3.stop().await;
     owner.until_it("lia", BotActivity::Paused).await;

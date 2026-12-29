@@ -21,6 +21,7 @@ pub mod client;
 pub mod command;
 pub mod engine;
 pub mod error;
+mod gate;
 pub mod ids;
 pub mod model;
 pub mod node;

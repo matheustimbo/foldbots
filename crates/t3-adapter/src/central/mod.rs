@@ -5,16 +5,18 @@
 //! ```json
 //! "engine": {
 //!   "node": "/home/owner/.config/foldbots/node.json",
-//!   "session": "/home/owner/.config/foldbots/central-session",
 //!   "asksFirst": ["lia"]
 //! }
 //! ```
 //!
-//! `node` is the node service's file. The connector reads there each bot's folder, T3 Code's
-//! address and the model, so that nothing is written down twice, and it refuses that file for the
-//! reasons the node service does. `session` is a file of the same kind as the node's own
-//! ([`crate::node`]), with a session that may do `orchestration:read` and `orchestration:operate`
-//! and nothing else: with more, the bots stay paused.
+//! `node` is the node service's file. The connector reads there each bot's folder, the model
+//! and where the node service's gate is, so that nothing is written down twice, and it refuses that file
+//! for the reasons the node service does.
+//!
+//! **This program holds no session of T3 Code's**, and speaks to T3 Code by that gate alone (`gate.rs`),
+//! which lets through what is said to a bot and nothing else. That holds for what this program is made to ask, and not
+//! for code that runs in it: it is not confined, and can read the file of the node's session. `session` named one before. A file that
+//! still names it is read, what it names is not, and the terminal says that it can go.
 //!
 //! **A bot made from the app** is in neither file. The central service tells of it, at its start and when
 //! the owner makes one: its folder, whether it asks first, and which of the two models of the node
@@ -90,15 +92,14 @@ use client_contract::{Acts, BotActivity, BotId, ChannelId, MessageId, Strength};
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared, join_all};
 use serde::Deserialize;
-use service::config::{Config, Models, OwnerKind};
+use service::config::{Config, Models};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::Endpoint;
 use crate::command::{ModelSelection, RuntimeMode};
 use crate::engine::instance_for;
+use crate::gate;
 use crate::node;
-use crate::secret::SessionToken;
 use desk::Came;
 use doing::Doing;
 use follow::Order;
@@ -113,7 +114,8 @@ use turns::{Closed, Names, Stands, Turns};
 #[serde(deny_unknown_fields)]
 struct SectionFile {
     node: PathBuf,
-    session: PathBuf,
+    /// Of files written before the node service had a gate.
+    session: Option<PathBuf>,
     /// The bots that ask their owner before they act. The others act at once.
     #[serde(default, rename = "asksFirst")]
     asks_first: Vec<BotId>,
@@ -154,8 +156,7 @@ pub async fn engine_heard_by(
 
 /// What the files say, all of it checked.
 struct Plan {
-    endpoint: Endpoint,
-    token: SessionToken,
+    gate: PathBuf,
     /// Those of the file. `None` for one the node service refuses.
     bots: HashMap<BotId, Option<Planned>>,
     app: Option<AppHome>,
@@ -213,7 +214,7 @@ impl Plan {
         if section.is_null() {
             return Err(
                 "the configuration has no `engine` section: it names `node`, the node service's \
-                 file, and `session`, a file with a session of T3 Code"
+                 file"
                     .into(),
             );
         }
@@ -223,15 +224,12 @@ impl Plan {
         let of_node = |e: String| format!("the node service's file {file}: {e}");
         let config = Config::load(&section.node).map_err(|e| of_node(e.to_string()))?;
         let engine = node::Section::check(config.engine, &config.owner).map_err(of_node)?;
-        let session = config
-            .owner
-            .check("engine.session", &section.session, OwnerKind::Secret)?;
-        if session.path() == engine.session.path() {
-            return Err(
-                "engine.session is the node service's own session, which may change T3 Code's \
-                 settings. The connector takes one of its own"
-                    .into(),
-            );
+        if let Some(session) = &section.session {
+            say(&format!(
+                "engine.session is not read any more: this program holds no session of T3 Code's. \
+                 Take it out of the file, take the session back in T3 Code, and delete {}",
+                session.display()
+            ));
         }
         let refused: HashMap<_, _> = config
             .refused
@@ -274,13 +272,13 @@ impl Plan {
         }
         let app = config.app.as_ref();
         Ok(Self {
-            endpoint: engine.endpoint,
-            token: node::session(session.path())?,
+            gate: gate::socket_in(config.run.path()),
             bots,
             node: app.map(|app| NodeAt {
                 socket: app.socket(),
                 home: app.owners_home().to_owned(),
-                closed: vec![session.path().to_owned()],
+                // One that is still there is no bot's to read.
+                closed: section.session.into_iter().collect(),
             }),
             app: app.map(|app| AppHome {
                 home: app.owners_home().to_owned(),
@@ -292,7 +290,7 @@ impl Plan {
 
     fn connect(mut self, reports: Reports, hears: Arc<dyn Hears>) -> Connector {
         let connector = Connector {
-            link: Arc::new(Link::new(self.endpoint, self.token, hears)),
+            link: Arc::new(Link::new(self.gate, hears)),
             app: self.app,
             bots: Mutex::default(),
             reports,
@@ -704,20 +702,39 @@ impl Connector {
         // The answer to a question that no turn waits for begins one.
         self.is_free(at).await?;
         at.place.stir();
-        let words = answer::in_words(&answer);
         // Again for the same request, it is the same message.
-        let message = MessageId(format!("answer {}", request.as_str()));
+        let message = ids::answer(&request);
+        match self.hand_over(at, &request, &answer, false).await? {
+            Came::TooLate => match answer::in_words(&answer) {
+                Some(words) => self.send(at, &message, &words).await.map(drop),
+                None => Ok(()),
+            },
+            Came::AsMessage(text) => {
+                // The message first: a question put aside whose answer was lost would never come again.
+                self.send(at, &message, &text).await?;
+                self.hand_over(at, &request, &answer, true).await.map(drop)
+            }
+            Came::Done | Came::Again => Ok(()),
+        }
+    }
+
+    /// Has what follows the thread take the answer, which was `sent` as a message or not.
+    async fn hand_over(
+        &self,
+        at: &At,
+        request: &Key,
+        answer: &Answer,
+        sent: bool,
+    ) -> Result<Came, EngineError> {
         let (done, came) = oneshot::channel();
         let order = Order::Answer {
-            request,
-            answer,
+            request: request.clone(),
+            answer: answer.clone(),
+            sent,
             done,
         };
         at.orders.send(order).map_err(|_| EngineError)?;
-        match (came.await.map_err(|_| EngineError)?, words) {
-            (Came::TooLate, Some(words)) => self.send(at, &message, &words).await.map(drop),
-            _ => Ok(()),
-        }
+        came.await.map_err(|_| EngineError)
     }
 
     /// Sees that the bot is at work nowhere else, and lets go of where it was.

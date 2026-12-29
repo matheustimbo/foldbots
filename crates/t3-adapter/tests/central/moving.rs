@@ -82,6 +82,8 @@ async fn a_bot_goes_on_in_a_thread_of_its_own_in_the_other_folder() {
     with.two.talks(&mut with.owner, &pipa, "a secret").await;
     std::fs::write(with.two.lab.at("home/FoldBots/convites/work"), "mine").expect("written");
 
+    // Its words can be there before its turn is over, and a bot at work does not move.
+    with.owner.until_it(&pipa, BotActivity::Done).await;
     with.asks(goes(&pipa, site())).await;
     with.until_archived(1).await;
     with.two.until_has(&[(&pipa, "kept")]).await;
@@ -107,6 +109,7 @@ async fn a_bot_goes_on_in_a_thread_of_its_own_in_the_other_folder() {
     until_reachable(&mut with.owner).await;
     with.two.talks(&mut with.owner, &pipa, "still here?").await;
     assert_eq!(with.threads(&pipa).len(), 2);
+    with.owner.until_it(&pipa, BotActivity::Done).await;
     with.asks(goes(&pipa, fresh("Outra"))).await;
     with.until_archived(2).await;
     with.two.talks(&mut with.owner, &pipa, "and here?").await;

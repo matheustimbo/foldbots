@@ -7,7 +7,8 @@
 //! | Deny | `decline` |
 //! | Deny with a note | `decline`, with the note for the bot |
 //! | Stop the task | `cancel` for a tool, where it is offered: T3 Code refuses the tool and has the turn cut. For anything else the turn is ended, and a question that waits for no turn is put aside |
-//! | Reply | the answers, by question |
+//! | Reply, to a question the bot waits on | the answers, by question |
+//! | Reply, to one that no turn waits for | a message of the owner's on the bot's own instance, in T3 Code's words for the answers, and then the question is put aside. T3 Code would make the same message, and name no instance in it: see [`as_message`] |
 //! | Dismiss | the question is put aside |
 
 use std::collections::BTreeMap;
@@ -16,6 +17,7 @@ use central::engine::Answer as Said;
 use client_contract::{QuestionReply, RequestAnswer, is_blank};
 
 use super::refuse::Way;
+use crate::ids::QuestionId;
 use crate::requests::{
     Answer, AnswerError, ApprovalDecision, Ask, GivenAnswer, PendingRequest, Question, RequestKind,
 };
@@ -43,18 +45,40 @@ pub(super) fn way(
             .unwrap_or(Way::Stop)),
         Said::Dismiss => request.dismiss().map(Way::PutAside),
         Said::Reply(replies) => {
-            let Ask::Questions(questions) = request.ask() else {
-                return Err(AnswerError::WrongAsk);
-            };
-            let mut answers = BTreeMap::new();
-            for (question, reply) in questions.iter().zip(replies) {
-                if let Some(answer) = to_one(question, reply)? {
-                    answers.insert(question.id().clone(), answer);
-                }
-            }
-            request.answer(answers).map(Way::Respond)
+            let respond = request.answer(to_each(request, replies)?)?;
+            // What there was to say to one that no turn waits for went as a message.
+            let aside = request.dismiss().map(Way::PutAside);
+            Ok(aside.unwrap_or(Way::Respond(respond)))
         }
     }
+}
+
+/// The message that this answer goes as, when it is one to a question that no turn waits for. `None` for any
+/// other, for one that says nothing, and for one that the question does not take: [`way`] says why.
+pub(super) fn as_message(request: &PendingRequest, answer: &Said) -> Option<String> {
+    let Said::Reply(replies) = answer else {
+        return None;
+    };
+    request.dismiss().ok()?;
+    let answers = to_each(request, replies).ok()?;
+    request.answer_in_words(answers).ok()?
+}
+
+/// The answers by question, without those the owner left out.
+fn to_each(
+    request: &PendingRequest,
+    replies: &[QuestionReply],
+) -> Result<BTreeMap<QuestionId, Answer>, AnswerError> {
+    let Ask::Questions(questions) = request.ask() else {
+        return Err(AnswerError::WrongAsk);
+    };
+    let mut answers = BTreeMap::new();
+    for (question, reply) in questions.iter().zip(replies) {
+        if let Some(answer) = to_one(question, reply)? {
+            answers.insert(question.id().clone(), answer);
+        }
+    }
+    Ok(answers)
 }
 
 /// What the bot reads of an answer that came after nobody waited for it any more. `None` when the owner

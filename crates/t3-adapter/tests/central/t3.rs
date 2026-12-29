@@ -41,7 +41,10 @@ struct News {
 
 #[derive(Default)]
 pub struct State {
-    pub scopes: Vec<String>,
+    /// The session of whoever connects is not taken.
+    pub no_session: bool,
+    /// How many times someone asked to connect.
+    pub knocks: usize,
     pub instances: serde_json::Map<String, Value>,
     pub projects: Vec<Value>,
     pub threads: BTreeMap<String, Thread>,
@@ -60,6 +63,16 @@ pub struct State {
     pub garbled: Option<String>,
     /// The settings are neither read nor changed: each call for them fails.
     pub no_settings: bool,
+    /// How many times a thread was read.
+    pub reads: usize,
+    /// The calls of this name and the commands of this type are taken and get no answer.
+    pub mute: Vec<&'static str>,
+    /// How many of those came.
+    pub muted: usize,
+    /// How many parts of streams were taken.
+    pub acks: usize,
+    /// The list of projects fails.
+    pub no_projects: bool,
     /// The turn whose tool was cancelled goes on.
     pub goes_on: bool,
     /// A thread that was deleted still reads, with the time of it.
@@ -72,7 +85,7 @@ pub struct State {
     hold: Option<Hold>,
     pub holds: bool,
     /// The command that was held before it took effect.
-    held: Option<Value>,
+    pub held: Option<Value>,
     at: u64,
     /// The last moment it wrote.
     last: u64,
@@ -215,10 +228,7 @@ impl State {
 impl T3 {
     pub async fn start() -> Self {
         let (news, _) = broadcast::channel(4096);
-        let state = State {
-            scopes: vec!["orchestration:read".into(), "orchestration:operate".into()],
-            ..State::default()
-        };
+        let state = State { ..State::default() };
         let mut t3 = Self {
             port: 0,
             shared: Arc::new(Shared {
@@ -279,10 +289,24 @@ impl T3 {
 
     /// What was held before it took effect takes effect now.
     pub fn does_held(&self) {
+        self.tries_held().expect("taken");
+    }
+
+    /// The same, a second later: time for what this program was asked meanwhile to come to the gate, where it waits
+    /// behind this one. The gate tells nobody what waits there, so a test that uses this does not prove that
+    /// it did wait. What it proves holds also if that came only after. That one does wait is proven in
+    /// `gate.rs`, `no_command_acts_on_what_was_so_before_another`. The second is well within the time the gate gives
+    /// T3 Code to answer: after that the gate makes the command void, and it takes no effect any more.
+    pub async fn does_held_in_time(&self) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        self.does_held();
+    }
+
+    /// The same as [`Self::does_held`], when T3 Code may refuse it by now.
+    pub fn tries_held(&self) -> Result<Value, String> {
         let mut state = self.state();
         let held = state.held.take().expect("a command is held");
-        let done = self.shared.command(&mut state, &held);
-        done.expect("taken");
+        self.shared.command(&mut state, &held)
     }
 
     /// Answers what was held and took effect, late.
@@ -478,16 +502,18 @@ impl Shared {
     }
 
     fn answer(&self, method: &str, path: &str) -> Reply {
-        let state = self.state();
+        let mut state = self.state();
         match (method, path) {
             ("GET", "/.well-known/t3/environment") => Reply::json(json!({
                 "environmentId": "e", "serverVersion": "0.1.17",
                 "orchestrationProtocolVersion": 2
             })),
-            ("GET", "/api/auth/session") => {
-                Reply::json(json!({ "authenticated": true, "scopes": state.scopes }))
-            }
+            ("GET", "/api/projects") if state.no_projects => Reply::Body(500, Vec::new()),
             ("GET", "/api/projects") => Reply::json(json!({ "projects": state.projects })),
+            ("POST", "/api/auth/websocket-ticket/rpc") if state.no_session => {
+                state.knocks += 1;
+                Reply::Body(401, Vec::new())
+            }
             ("POST", "/api/auth/websocket-ticket/rpc") => {
                 Reply::json(json!({ "ticket": "tic-fake" }))
             }
@@ -582,6 +608,13 @@ impl Shared {
     fn call(&self, frame: &Value) -> Option<Result<Value, Value>> {
         let payload = &frame["payload"];
         let mut state = self.state();
+        if [&frame["tag"], &payload["type"]]
+            .iter()
+            .any(|name| state.mute.iter().any(|mute| **name == *mute))
+        {
+            state.muted += 1;
+            return None;
+        }
         match frame["tag"].as_str().expect("a tag") {
             "server.getSettings" | "server.updateSettings" if state.no_settings => {
                 Some(Err(json!({ "_tag": "ServerSettingsError" })))
@@ -606,16 +639,31 @@ impl Shared {
             }
             "orchestration.getThreadProjection" => {
                 let thread = payload["threadId"].as_str().expect("a thread");
+                state.reads += 1;
                 Some(match state.threads.get(thread) {
                     Some(thread) if !thread.deleted || state.shows_deleted => {
-                        let sessions = thread
-                            .session
+                        // A session is of the instance whose turn began last.
+                        let last = thread.runs.iter().rfind(|run| began(run));
+                        let of =
+                            last.map_or(&thread.about["modelSelection"]["instanceId"], |run| {
+                                &run["providerInstanceId"]
+                            });
+                        let session = |id: Value, status: &str| json!({ "id": id, "status": status, "providerInstanceId": of });
+                        let own = thread.session.iter();
+                        let own = own.map(|n| session(json!(format!("session-{n}")), "ready"));
+                        // The tests name one of their own for what asks. Nothing of it is left to end.
+                        let ways = thread
+                            .requests
                             .iter()
-                            .map(|n| json!({ "id": format!("session-{n}"), "status": "ready" }));
+                            .map(|asked| &asked["responseCapability"]);
+                        let asking = ways.map(|way| way["providerSessionId"].clone());
+                        let asking = asking.filter(|id| !id.is_null());
+                        let sessions = own.chain(asking.map(|id| session(id, "stopped")));
                         Ok(json!({
                             "thread": thread.about, "runs": thread.runs,
                             "messages": thread.messages,
-                            "providerSessions": sessions.collect::<Vec<_>>()
+                            "providerSessions": sessions.collect::<Vec<_>>(),
+                            "runtimeRequests": thread.requests
                         }))
                     }
                     held => {
@@ -963,16 +1011,21 @@ impl Shared {
             self.end_turn(state, thread, None, &Value::Null);
         }
         if begins {
+            // T3 Code 0.1.17, Orchestrator.dispatchRuntimeRequestRespond.
+            let message = format!(
+                "async-answer:{}",
+                command["requestId"].as_str().expect("a request")
+            );
             let held = &state.threads[thread];
             let n = held.runs.len() + 1;
             let run = json!({
                 "id": format!("run-{n}"), "threadId": thread, "status": "running",
-                "userMessageId": format!("answers-{n}"),
+                "userMessageId": message,
                 "providerInstanceId": held.about["modelSelection"]["instanceId"]
             });
             self.tell(state, thread, "run.updated", run);
             let words = json!({
-                "id": format!("answers-{n}"), "threadId": thread, "runId": format!("run-{n}"),
+                "id": message, "threadId": thread, "runId": format!("run-{n}"),
                 "role": "user", "text": "the answers", "createdBy": "user",
                 "creationSource": "server", "attachments": [], "streaming": false
             });
@@ -1050,11 +1103,19 @@ async fn speak(shared: Arc<Shared>, mut ws: Socket) {
             frame = receive(&mut ws) => {
                 let Some(frame) = frame else { return };
                 if frame["_tag"] != "Request" {
+                    shared.state().acks += usize::from(frame["_tag"] == "Ack");
                     continue;
                 }
                 let id = frame["id"].as_str().expect("an id").to_owned();
                 if frame["tag"] == "orchestration.subscribeThread" {
                     let thread = frame["payload"]["threadId"].as_str().expect("a thread");
+                    // As the real one does, seen on 0.1.17.
+                    if !shared.state().threads.contains_key(thread) {
+                        let none = json!([{ "_tag": "Fail", "error": { "_tag": "NoThread" } }]);
+                        let exit = json!({ "_tag": "Failure", "cause": none });
+                        send(&mut ws, json!({ "_tag": "Exit", "requestId": id, "exit": exit })).await;
+                        continue;
+                    }
                     late.push((id, thread.to_owned()));
                     show(&shared, &mut ws, &mut late, &mut follows).await;
                     continue;

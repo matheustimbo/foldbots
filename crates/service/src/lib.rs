@@ -873,8 +873,9 @@ impl<E: Engine> Node<E> {
 
 /// Runs the node from the configuration at `path` until SIGTERM or SIGINT, and reloads the policy
 /// on SIGHUP. `engine` builds the engine, in the runtime, from the configuration's `engine`
-/// section, the ids of the bots that passed its checks, and every bot's places, against which it
-/// checks its own paths ([`Owner::check`]). With the engine it gives the bots refused there
+/// section, the ids of the bots that passed its checks, every bot's places, against which it
+/// checks its own paths ([`Owner::check`]), and the node's own folder, `run`, where it may keep a folder
+/// of its own under a name that begins with a dot, as no bot's does. With the engine it gives the bots refused there
 /// ([`Owner::check_base`]). Every line it prints goes to standard error and
 /// starts with `foldbots-node:`. Returns the process's exit status: 0 after a stop by signal, 2
 /// for a configuration or start it refuses, 1 when no bot runs and none may come from the app, 130 or 143 for SIGINT or SIGTERM
@@ -882,7 +883,7 @@ impl<E: Engine> Node<E> {
 pub fn run<E, F, Fut>(path: &Path, engine: F) -> std::process::ExitCode
 where
     E: Engine + Provision,
-    F: FnOnce(serde_json::Value, Vec<BotId>, Owner) -> Fut,
+    F: FnOnce(serde_json::Value, Vec<BotId>, Owner, PathBuf) -> Fut,
     Fut: Future<Output = Result<(E, Vec<Refusal>), String>>,
 {
     use std::process::ExitCode;
@@ -931,8 +932,9 @@ where
         };
         let ids = config.bots.iter().map(|b| b.id.clone()).collect();
         let owner = config.owner.clone();
+        let run = config.run.path().to_owned();
         let starting = async {
-            let (engine, refused) = engine(config.engine.clone(), ids, owner)
+            let (engine, refused) = engine(config.engine.clone(), ids, owner, run)
                 .await
                 .map_err(|e| format!("the engine: {e}"))?;
             for refusal in refused {

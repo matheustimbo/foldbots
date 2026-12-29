@@ -56,7 +56,7 @@ fn main() -> ExitCode {
         launch::cli::main()
     }
     if let Some(path) = std::env::var_os(CONFIG) {
-        return service::run(Path::new(&path), |_, _, _| async {
+        return service::run(Path::new(&path), |_, _, _, _| async {
             Ok((LabEngine::default(), Vec::new()))
         });
     }

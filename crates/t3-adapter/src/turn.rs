@@ -26,8 +26,8 @@ use crate::ids::{
 };
 use crate::model::{Message, open_enum};
 use crate::requests::{
-    EndedRequest, FreeText, PendingRequest, RequestChange, RequestStreamItem, RequestWatch,
-    RequestWatchError,
+    CreatedAt, EndedRequest, FreeText, PendingRequest, RequestChange, RequestStreamItem,
+    RequestWatch, RequestWatchError,
 };
 
 open_enum!(
@@ -305,6 +305,11 @@ impl TurnStreamItem {
     /// The requests this item tells as ended. A new watch says nothing of those in a snapshot.
     pub(crate) fn ended_requests(&self) -> impl Iterator<Item = EndedRequest> {
         self.requests.ended()
+    }
+
+    /// The requests this item tells of that no turn waits for, ended ones too, and when each was asked.
+    pub(crate) fn asides(&self) -> impl Iterator<Item = (&RuntimeRequestId, &CreatedAt)> {
+        self.requests.asides()
     }
 
     /// The turns of the requests this item tells of, ended ones too.

@@ -248,6 +248,14 @@ business, and no device can change it. Without the line there is no button, and 
 - **Any device that is in can start an update.** Every other device then sees which one did, until someone dismisses it.
 - While the updater is not running, nobody can start one from the app. The rest works as always.
 
+## What this page does not protect you from
+
+FoldBots takes requests from your own devices alone, and checks each. But `foldbots-central` runs as you, with nothing
+around it. **Were there a mistake in it that let someone run a program of theirs in its place, that program could do on this
+computer what you can**, also read the key with which FoldBots speaks to T3 Code. The parts of FoldBots check what
+they ask of each other, which helps when one is made to ask for something wrong, and does not help against that. So let in
+only devices of your own, and leave Tailscale Funnel off.
+
 ## Afterwards
 
 | You want to | Do this |

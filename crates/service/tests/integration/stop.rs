@@ -21,7 +21,7 @@ fn stopped_once(
 ) -> (ExitCode, Duration) {
     let path = lab.root.join("node.json");
     let service = std::thread::spawn(move || {
-        service::run(&path, |_, _, _| async move { Ok((engine, Vec::new())) })
+        service::run(&path, |_, _, _, _| async move { Ok((engine, Vec::new())) })
     });
     assert!(soon(reached), "the start never got there");
     let signalled = Instant::now();
@@ -96,7 +96,7 @@ fn sigterm_while_the_engine_never_answers_stops_the_start() {
     let seen = engine.seen.clone();
     let service = std::thread::spawn(move || {
         let started = Instant::now();
-        let code = service::run(&path, |_, _, _| async move { Ok((engine, Vec::new())) });
+        let code = service::run(&path, |_, _, _, _| async move { Ok((engine, Vec::new())) });
         (code, started.elapsed())
     });
     let deadline = Instant::now() + Duration::from_secs(20);

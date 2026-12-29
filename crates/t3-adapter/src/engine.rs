@@ -1,13 +1,9 @@
 //! T3 Code as the broker's engine: the one implementation of [`broker::Engine`].
 //!
-//! - **Listing** runs `t3 thread list --project=<id> --json`, the project in the same argument so
-//!   it never reads as an option. The adapter reads `threadId`, `projectId` and `title` of each
-//!   entry and ignores the rest. An entry of another project is left out. An entry with no title
-//!   fails the listing, as a read's summary with none fails the read: T3 Code makes no thread
-//!   without one. A project T3 Code does not have fails the listing too, and so does output past
-//!   [`crate::cli::MAX_CLI_OUTPUT`]. The call's [`broker::Slot`] is held until the command's
-//!   process group is gone, so a dropped listing counts against the bot's bound while it is
-//!   stopped.
+//! - **Listing** is the first item of `orchestration.subscribeShell`, which holds every thread that T3
+//!   Code shows, those of the owner's own projects too, so it stays in this process: the adapter reads the
+//!   id, the project and the title of each, and keeps those of the project asked for. A project T3 Code
+//!   does not have fails the listing. An archived thread is not in it.
 //! - **Socket calls** carry the call's [`broker::Slot`] with their request. The slot is held until
 //!   T3 Code's answer to the request arrives, also after the broker dropped the call and the
 //!   adapter interrupted the request, or until the connection closes. T3 Code answers an
@@ -29,7 +25,8 @@
 //!   [`instance_for`] names into T3 Code's settings: the `claudeAgent` driver, on, with the
 //!   node's program as its binary. T3 Code 0.1.17 takes a change to one instance
 //!   ([`ProviderInstanceMutation`]), so the adapter sends that instance alone and no other
-//!   instance ever leaves T3 Code's own settings. A name nobody holds is *created*, which T3 Code
+//!   instance ever leaves T3 Code's own settings. It shows there under the bot's name ([`shown_as`]),
+//!   which the central service tells once it is there, and until then under its id. A name nobody holds is *created*, which T3 Code
 //!   refuses if the name was taken meanwhile. A name whose instance starts this node's program is
 //!   set again. A name whose instance starts another program is not this node's: registering
 //!   refuses and leaves it.
@@ -37,8 +34,9 @@
 //!   T3 Code has no conditional change, so an owner who puts their own instance under a bot's
 //!   name between the adapter's read and its set or removal loses it.
 //!   **Listing** the registrations reads, of every instance whose id starts with
-//!   [`INSTANCE_PREFIX`], its binary alone. The session needs `settings:write` and
-//!   `providers:manage` besides `orchestration:read` and `orchestration:operate`.
+//!   [`INSTANCE_PREFIX`], its binary alone. The session needs `providers:manage`
+//!   besides `orchestration:read` and `orchestration:operate`, and no `settings:write`: a change to an
+//!   instance asks for none, and a change to any setting but the instances is then refused.
 //! - **The tool servers** T3 Code hands a `claudeAgent` provider are its own, with a bearer token
 //!   in its headers, and the owner's. T3 Code 0.1.17 hands them on the provider's standard input,
 //!   in a `mcp_set_servers` control request after `initialize`, not in `--mcp-config`, as the
@@ -63,31 +61,35 @@
 //! adapter could cache; no such call exists in 0.1.17.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
+use std::time::Instant;
 
 use broker::{
     BotId, Engine, EngineError, EngineVersion, Launch, Message, ProviderStart, Provision, Role,
     Slot, ThreadEntry, ThreadView, ToolServerChannel,
 };
+use private_socket::SocketError;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::T3Error;
-use crate::cli::T3Cli;
 use crate::client::T3Client;
 use crate::command::{
     Command, DispatchMode, InteractionMode, MessageDispatch, ModelSelection, RuntimeMode,
     ThreadCreate,
 };
+use crate::gate::{Bots, Gate, Registered};
 use crate::ids::{CommandId, MessageId, ProjectId, ProviderInstanceId, ThreadId};
 use crate::model::{
     self, Actor, CreationSource, EnvironmentDescriptor, ProviderInstance, ProviderInstanceConfig,
-    ThreadProjection,
+    ShellSnapshot, ThreadProjection,
 };
 use crate::rpc::{
     DispatchCommand, GetSettings, GetThreadProjection, GetThreadSummary, ProviderInstanceMutation,
-    SettingsPatch, UpdateSettings,
+    SettingsPatch, SubscribeShell, UpdateSettings,
 };
+use crate::secret::SessionToken;
+use crate::{Endpoint, T3Error};
 
 /// The title of a launched thread whose bot gave none.
 pub const DEFAULT_TITLE: &str = "Delegated work";
@@ -113,27 +115,82 @@ pub const TESTED_VERSIONS: [&str; 1] = ["0.1.17"];
 /// The one orchestration protocol this adapter speaks.
 pub const ORCHESTRATION_PROTOCOL: u32 = 2;
 
-/// The most descriptors one call holds in this process: a listing's command, with its two pipes
-/// read here, and while it spawns, both ends of each, standard input's `/dev/null`, the spawn's
-/// own error pipe and the child's handle. Socket calls share one connection.
-pub const CLI_DESCRIPTORS: usize = 8;
+/// What a bot's instance is called in T3 Code, so that whoever picks one for a thread of their own sees whose
+/// it is. The owner reads it, so it is in their language. That it is a bot's comes first: a name comes from the
+/// central service, and none can push it out of sight, or stand for another instance.
+pub fn shown_as(name: &str) -> String {
+    let plain = |c: char| match c.is_alphanumeric() || c.is_ascii_punctuation() {
+        true => c,
+        false => ' ',
+    };
+    let name: String = name.chars().map(plain).take(60).collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    match name.is_empty() {
+        true => "FoldBots, só para o bot".to_owned(),
+        false => format!("FoldBots, só para o bot: {name}"),
+    }
+}
 
 pub struct T3Engine {
-    client: T3Client,
-    cli: T3Cli,
+    /// The connection every call shares. T3 Code closes it when it stops, and the next call makes another.
+    client: tokio::sync::Mutex<T3Client>,
+    /// When the last try to make another came to nothing.
+    failed: std::sync::Mutex<Option<Instant>>,
+    /// Where that one goes, and with what. `None` for an engine that was given its connection alone.
+    again: Option<(Endpoint, SessionToken)>,
     runs_as: HashMap<BotId, ModelSelection>,
+    /// The bots registered now, whom the gate lets through.
+    bots: Bots,
+    /// The central service's way to T3 Code, while this engine is there.
+    _gate: Option<Gate>,
 }
 
 impl T3Engine {
     /// `runs_as` names, for each bot, the provider instance built for its confinement and the
     /// model its launched threads use. The session in `client` needs `orchestration:read` and
-    /// `orchestration:operate`; `cli` points at the same T3 Code profile.
-    pub fn new(client: T3Client, cli: T3Cli, runs_as: HashMap<BotId, ModelSelection>) -> Self {
+    /// `orchestration:operate`.
+    pub fn new(client: T3Client, runs_as: HashMap<BotId, ModelSelection>) -> Self {
         Self {
-            client,
-            cli,
+            client: client.into(),
+            failed: std::sync::Mutex::default(),
+            again: None,
             runs_as,
+            bots: Bots::default(),
+            _gate: None,
         }
+    }
+
+    /// The same with the gate of the node whose own folder is `run`, for the bots registered here. It connects
+    /// again by itself.
+    pub(crate) fn with_gate(
+        mut self,
+        run: &Path,
+        endpoint: Endpoint,
+        session: SessionToken,
+    ) -> Result<Self, SocketError> {
+        self.again = Some((endpoint.clone(), session.clone()));
+        self._gate = Some(Gate::open(run, endpoint, session, self.bots.clone())?);
+        Ok(self)
+    }
+
+    async fn client(&self) -> Result<T3Client, EngineError> {
+        let came = Instant::now();
+        let mut client = self.client.lock().await;
+        if let Some((endpoint, session)) = self.again.as_ref().filter(|_| !client.is_open()) {
+            let failed = || self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+            // All who waited for one try have what came of it. Each with its own would wait in line.
+            if failed().is_some_and(|failed| failed >= came) {
+                return Err(EngineError);
+            }
+            match T3Client::connect(endpoint, session).await {
+                Ok(made) => *client = made,
+                Err(_) => {
+                    *failed() = Some(Instant::now());
+                    return Err(EngineError);
+                }
+            }
+        }
+        Ok(client.clone())
     }
 }
 
@@ -143,15 +200,14 @@ impl Engine for T3Engine {
         project: &broker::ProjectId,
         slot: Slot,
     ) -> Result<Vec<ThreadEntry>, EngineError> {
-        // One argument, so the id can never be read as an option of its own.
-        let project_arg = format!("--project={project}");
-        let args = ["thread", "list", project_arg.as_str(), "--json"];
-        let stdout = self
-            .cli
-            .stdout("thread list", &args, slot)
+        let client = self.client().await?;
+        let mut shell = client
+            .subscribe_holding(SubscribeShell {}, slot)
             .await
             .map_err(|_| EngineError)?;
-        entries(project, &stdout)
+        let first = shell.next().await.and_then(Result::ok);
+        let all = first.and_then(|item| item.snapshot).ok_or(EngineError)?;
+        entries(project, all)
     }
 
     async fn locate(
@@ -160,7 +216,7 @@ impl Engine for T3Engine {
         slot: Slot,
     ) -> Result<Option<broker::ProjectId>, EngineError> {
         let request = GetThreadSummary::new(ThreadId::new(thread.as_str()));
-        let Some(summary) = found(self.client.call_holding(request, slot).await)? else {
+        let Some(summary) = found(self.client().await?.call_holding(request, slot).await)? else {
             return Ok(None);
         };
         broker::ProjectId::parse(summary.thread.project_id.as_str())
@@ -174,7 +230,7 @@ impl Engine for T3Engine {
         slot: Slot,
     ) -> Result<Option<ThreadView>, EngineError> {
         let request = GetThreadProjection::messages(ThreadId::new(thread.as_str()));
-        match found(self.client.call_holding(request, slot).await)? {
+        match found(self.client().await?.call_holding(request, slot).await)? {
             Some(projection) => view(projection).map(Some),
             None => Ok(None),
         }
@@ -188,12 +244,13 @@ impl Engine for T3Engine {
     ) -> Result<broker::ThreadId, EngineError> {
         let selection = self.runs_as.get(bot).ok_or(EngineError)?;
         let thread = ThreadId::random();
+        let client = self.client().await?;
         for command in commands(selection, &thread, launch) {
             let dispatch = DispatchCommand {
                 command_id: CommandId::random(),
                 command,
             };
-            self.client
+            client
                 .call_holding(dispatch, slot.clone())
                 .await
                 .map_err(|_| EngineError)?;
@@ -208,19 +265,36 @@ impl Provision for T3Engine {
     }
 
     async fn version(&self) -> Result<EngineVersion, EngineError> {
-        self.client
+        self.client()
+            .await?
             .environment()
             .await
             .map(|environment| known(&environment))
             .map_err(|_| EngineError)
     }
 
+    /// Every call shares the one connection.
     fn descriptors_per_call(&self) -> usize {
-        CLI_DESCRIPTORS
+        0
     }
 
-    async fn register(&self, bot: &BotId, start: &ProviderStart) -> Result<(), EngineError> {
+    async fn register(
+        &self,
+        bot: &BotId,
+        start: &ProviderStart,
+        folder: &Path,
+    ) -> Result<(), EngineError> {
         let instance_id = instance_for(bot);
+        let _turn = self.bots.changes.lock().await;
+        // Whatever comes of this, what was so before is not any more.
+        self.bots.take(instance_id.as_str());
+        let held = self.instances().await?.remove(&instance_id);
+        let known = held.as_ref().and_then(|held| held["displayName"].as_str());
+        let shown = known.map_or_else(|| shown_as(bot.as_str()), str::to_owned);
+        // The owner's answer to T3 Code. Without it T3 Code asks again after each start.
+        let usage = held
+            .as_ref()
+            .and_then(|held| held.get("usageAccess").cloned());
         let instance = ProviderInstance {
             driver: BOT_DRIVER.into(),
             enabled: true,
@@ -228,20 +302,31 @@ impl Provision for T3Engine {
                 binary_path: Some(start.program.clone()),
                 ..ProviderInstanceConfig::default()
             }),
-            extra: serde_json::Map::new(),
+            extra: [("displayName".to_owned(), shown.into())]
+                .into_iter()
+                .chain(usage.map(|usage| ("usageAccess".to_owned(), usage)))
+                .collect(),
         };
-        let change = match self.instances().await?.get(&instance_id) {
+        let change = match &held {
             None => ProviderInstanceMutation::Create {
-                instance_id,
+                instance_id: instance_id.clone(),
                 instance,
             },
             Some(held) if starts(held, start) => ProviderInstanceMutation::Upsert {
-                instance_id,
+                instance_id: instance_id.clone(),
                 instance,
             },
             Some(_) => return Err(EngineError),
         };
-        self.change(change).await
+        change_one(&self.client().await?, change)
+            .await
+            .map_err(|_| EngineError)?;
+        let registered = Registered {
+            folder: folder.to_owned(),
+            program: start.program.clone(),
+        };
+        self.bots.put(instance_id.as_str(), registered);
+        Ok(())
     }
 
     async fn registered(&self) -> Result<Vec<(BotId, ProviderStart)>, EngineError> {
@@ -259,12 +344,16 @@ impl Provision for T3Engine {
 
     async fn unregister(&self, bot: &BotId, start: &ProviderStart) -> Result<(), EngineError> {
         let instance_id = instance_for(bot);
+        let _turn = self.bots.changes.lock().await;
+        self.bots.take(instance_id.as_str());
         match self.instances().await?.get(&instance_id) {
             None => Ok(()),
-            Some(held) if starts(held, start) => {
-                self.change(ProviderInstanceMutation::Remove { instance_id })
-                    .await
-            }
+            Some(held) if starts(held, start) => change_one(
+                &self.client().await?,
+                ProviderInstanceMutation::Remove { instance_id },
+            )
+            .await
+            .map_err(|_| EngineError),
             Some(_) => Err(EngineError),
         }
     }
@@ -295,30 +384,89 @@ pub(crate) fn program_of(instance: &Value) -> Option<PathBuf> {
     instance["config"]["binaryPath"].as_str().map(PathBuf::from)
 }
 
+/// Whether an instance is as the node made it, but for how it looks and the owner's answer about usage, which T3 Code
+/// asks for each instance and which changes nothing of what runs. Its environment, its folder of settings and its
+/// arguments can change what runs there as much as its program can, and so may what T3 Code gets later. A field that
+/// is there and says nothing changes nothing.
+pub(crate) fn as_made(instance: &Value, program: &Path) -> bool {
+    let looks = ["enabled", "displayName", "accentColor", "usageAccess"];
+    let empty = |value: &Value| match value {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(all) => all.is_empty(),
+        Value::Object(all) => all.is_empty(),
+        _ => false,
+    };
+    let known = |(name, value): (&String, &Value)| match name.as_str() {
+        "driver" => true,
+        "config" => value.as_object().is_some_and(|config| {
+            let mut all = config.iter();
+            all.all(|(name, value)| name == "binaryPath" || empty(value))
+        }),
+        name => looks.contains(&name) || empty(value),
+    };
+    program_of(instance).as_deref() == Some(program)
+        && instance["driver"] == BOT_DRIVER
+        && instance
+            .as_object()
+            .is_some_and(|all| all.iter().all(known))
+}
+
 /// Whether an instance starts the program the node made, which is what makes it the node's.
 fn starts(instance: &Value, start: &ProviderStart) -> bool {
     program_of(instance).as_ref() == Some(&start.program)
 }
 
+/// Changes one provider instance and names no other.
+async fn change_one(client: &T3Client, change: ProviderInstanceMutation) -> crate::Result<()> {
+    let update = UpdateSettings {
+        patch: SettingsPatch::default(),
+        provider_instance_mutation: Some(change),
+    };
+    client.call(update).await.map(|_| ())
+}
+
+/// Shows the instance of a bot under the bot's name, when it is still as the node made it. T3 Code keeps
+/// what runs there running.
+pub(crate) async fn name_instance(
+    client: &T3Client,
+    bots: &Bots,
+    instance: &str,
+    name: &str,
+) -> crate::Result<()> {
+    let _turn = bots.changes.lock().await;
+    let id = ProviderInstanceId::new(instance);
+    let Some(bot) = bots.get(instance) else {
+        return Ok(());
+    };
+    let held = client.call(GetSettings {}).await?.provider_instances;
+    let ours = held
+        .get(&id)
+        .filter(|held| as_made(held, &bot.program))
+        .and_then(|held| ProviderInstance::deserialize(held).ok());
+    let Some(mut instance) = ours else {
+        return Ok(());
+    };
+    let shown = shown_as(name);
+    if instance.extra.get("displayName").and_then(Value::as_str) == Some(&shown) {
+        return Ok(());
+    }
+    instance.extra.insert("displayName".into(), shown.into());
+    let change = ProviderInstanceMutation::Upsert {
+        instance_id: id,
+        instance,
+    };
+    change_one(client, change).await
+}
+
 impl T3Engine {
     /// Every provider instance in T3 Code's settings.
     async fn instances(&self) -> Result<BTreeMap<ProviderInstanceId, Value>, EngineError> {
-        self.client
+        self.client()
+            .await?
             .call(GetSettings {})
             .await
             .map(|settings| settings.provider_instances)
-            .map_err(|_| EngineError)
-    }
-
-    /// Changes one provider instance and names no other.
-    async fn change(&self, change: ProviderInstanceMutation) -> Result<(), EngineError> {
-        self.client
-            .call(UpdateSettings {
-                patch: SettingsPatch::default(),
-                provider_instance_mutation: Some(change),
-            })
-            .await
-            .map(|_| ())
             .map_err(|_| EngineError)
     }
 }
@@ -358,25 +506,21 @@ fn why_not_read(cause: &Value) -> Option<&Value> {
     of_the_read.then_some(&error["cause"])
 }
 
-/// One entry of `t3 thread list --json`, as T3 Code 0.1.17 prints it.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Listed {
-    thread_id: String,
-    project_id: String,
-    /// Required, as in a read's summary: T3 Code makes no thread without one.
-    title: String,
-}
-
-/// The entries of `t3 thread list --json` in `project`. An id the broker would not take, or an
-/// entry of another project, is left out.
-fn entries(project: &broker::ProjectId, stdout: &[u8]) -> Result<Vec<ThreadEntry>, EngineError> {
-    let listed: Vec<Listed> = serde_json::from_slice(stdout).map_err(|_| EngineError)?;
-    Ok(listed
+/// The threads of `project` among all. An id the broker would not take is left out.
+fn entries(
+    project: &broker::ProjectId,
+    all: ShellSnapshot,
+) -> Result<Vec<ThreadEntry>, EngineError> {
+    let of_it = |id: &ProjectId| id.as_str() == project.as_str();
+    if !all.projects.iter().any(|known| of_it(&known.id)) {
+        return Err(EngineError);
+    }
+    Ok(all
+        .threads
         .into_iter()
-        .filter(|t| t.project_id == project.as_str())
+        .filter(|t| of_it(&t.project_id))
         .filter_map(|t| {
-            let id = broker::ThreadId::parse(&t.thread_id).ok()?;
+            let id = broker::ThreadId::parse(t.id.as_str()).ok()?;
             Some(ThreadEntry { id, title: t.title })
         })
         .collect())
@@ -439,6 +583,19 @@ mod tests {
     use super::*;
     use crate::ids::ProviderInstanceId;
     use serde_json::{Value, json};
+
+    /// Whose the instance is stands first, and nothing in a name hides it.
+    #[test]
+    fn a_name_cannot_hide_that_an_instance_is_a_bots() {
+        assert_eq!(
+            shown_as("Zé da Loja-2"),
+            "FoldBots, só para o bot: Zé da Loja-2"
+        );
+        let blank = "\u{2800}".repeat(54);
+        let hidden = shown_as(&format!("Claude{blank}\u{202e}\u{200b}\n x"));
+        assert_eq!(hidden, "FoldBots, só para o bot: Claude");
+        assert_eq!(shown_as(&blank), "FoldBots, só para o bot");
+    }
 
     /// A version the contract suite ran confined bots on is tested, any other is not, a nightly of
     /// the same number and a later one among them. Another orchestration protocol is one the

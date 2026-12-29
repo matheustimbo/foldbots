@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use node::BotId;
@@ -251,7 +251,8 @@ pub trait Provision: Send + Sync + 'static {
     /// bot's calls in flight.
     fn descriptors_per_call(&self) -> usize;
 
-    /// Starts `bot`'s threads with `start` from now on, in place of the provider's own program.
+    /// Starts `bot`'s threads with `start` from now on, in place of the provider's own program. The bot
+    /// works in `folder`, and nowhere else.
     /// A registration the engine already holds under `bot`'s name that starts another program is
     /// not the caller's: it stays as it is, and the call fails. A failure leaves the engine as it
     /// was, or with no way to start the bot's provider at all.
@@ -259,6 +260,7 @@ pub trait Provision: Send + Sync + 'static {
         &self,
         bot: &BotId,
         start: &ProviderStart,
+        folder: &Path,
     ) -> impl Future<Output = Result<(), EngineError>> + Send;
 
     /// Every registration under a name [`Provision::register`] gives that the engine holds, by

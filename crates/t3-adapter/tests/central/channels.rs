@@ -612,8 +612,7 @@ async fn a_message_of_a_shared_channel_goes_again_with_its_words() {
         with.t3().until(|state| state.holds).await;
         with.background(true);
         with.asks(asks_first(&pipa)).await;
-        with.t3().until(|state| !state.refused.is_empty()).await;
-        with.t3().does_held();
+        with.t3().does_held_in_time().await;
         with.t3().run(2, "starting");
         with.t3().answers_held();
         let asked = with.t3().until_asked(3).await;

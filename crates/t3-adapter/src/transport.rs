@@ -19,8 +19,8 @@
 //! Code to stop it with `Interrupt` and forgets it. A frame for a gone id is neither delivered nor
 //! acked.
 //!
-//! A unary call carries a [`Slot`] with its request, and the slot is held for as long as T3 Code
-//! may still be working on the request: until its `Exit` arrives, whether the caller still waits
+//! A unary call, and a stream made for a bot, carries a [`Slot`] with its request, and the slot is
+//! held for as long as T3 Code may still be working on the request: until its `Exit` arrives, whether the caller still waits
 //! or dropped the call, or the connection ends. T3 Code answers an interrupted request with its
 //! `Exit` (contract: `an_interrupted_call_still_ends_with_its_exit`). An interrupted request
 //! whose `Exit` never comes gives its slot back after the client's interrupt grace, and is
@@ -36,15 +36,17 @@ use broker::Slot;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::wire::{self, ClientFrame, Exit, ServerFrame};
 
-pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+/// What a connection runs over: TCP to T3 Code, a Unix socket to the node's gate.
+pub(crate) trait Wire: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Wire for T {}
 
 /// Chunks a stream may hold that its consumer has not taken. A server that sends more ignores
 /// acks, and the connection ends with a protocol error.
@@ -78,6 +80,8 @@ enum Call {
     Stream {
         chunks: mpsc::UnboundedSender<Chunk>,
         unacked: usize,
+        /// The same as a unary call's, for a stream made for a bot.
+        slot: Option<Slot>,
     },
 }
 
@@ -103,7 +107,7 @@ enum Command {
     },
     /// The consumer took a chunk of this stream.
     Ack(u64),
-    /// The caller no longer wants this call. A unary call's slot is held until `until` at most.
+    /// The caller no longer wants this call. Its slot is held until `until` at most.
     Cancel { id: u64, until: Instant },
 }
 
@@ -117,7 +121,7 @@ pub(crate) struct Transport {
 }
 
 impl Transport {
-    pub(crate) fn spawn(socket: Socket) -> Self {
+    pub(crate) fn spawn<S: Wire>(socket: WebSocketStream<S>) -> Self {
         let (commands, inbox) = mpsc::unbounded_channel();
         let unanswered = Arc::new(AtomicU64::new(0));
         tokio::spawn(run(socket, inbox, unanswered.clone()));
@@ -132,6 +136,11 @@ impl Transport {
     /// Whether calls still go out: false once the socket closed.
     pub(crate) fn is_open(&self) -> bool {
         !self.commands.is_closed()
+    }
+
+    /// Resolves once the socket closed.
+    pub(crate) async fn closed(&self) {
+        self.commands.closed().await;
     }
 
     /// Interrupted unary calls whose `Exit` never came within the grace, since the connection
@@ -174,13 +183,21 @@ impl Transport {
         answer
     }
 
-    pub(crate) fn stream(&self, tag: &'static str, payload: Value) -> Stream {
+    /// `slot` is held until the `Exit`, also when the stream was dropped first.
+    pub(crate) fn stream(&self, tag: &'static str, payload: Value, slot: Option<Slot>) -> Stream {
         let id = self.ids.fetch_add(1, Ordering::Relaxed);
         let (chunks, receiver) = mpsc::unbounded_channel();
-        self.submit(id, tag, payload, Call::Stream { chunks, unacked: 0 });
+        let unacked = 0;
+        let call = Call::Stream {
+            chunks,
+            unacked,
+            slot,
+        };
+        self.submit(id, tag, payload, call);
         Stream {
             commands: Some(self.commands.clone()),
             id,
+            grace: self.grace,
             chunks: receiver,
         }
     }
@@ -207,6 +224,7 @@ pub(crate) struct Stream {
     /// `None` once the stream has ended, which releases the connection.
     commands: Option<mpsc::UnboundedSender<Command>>,
     id: u64,
+    grace: Duration,
     chunks: mpsc::UnboundedReceiver<Chunk>,
 }
 
@@ -228,13 +246,13 @@ impl Stream {
 impl Drop for Stream {
     fn drop(&mut self) {
         if let Some(commands) = &self.commands {
-            let until = Instant::now();
+            let until = Instant::now() + self.grace;
             let _ = commands.send(Command::Cancel { id: self.id, until });
         }
     }
 }
 
-type Sink = futures_util::stream::SplitSink<Socket, WsMessage>;
+type Sink<S> = futures_util::stream::SplitSink<WebSocketStream<S>, WsMessage>;
 
 /// The calls the task knows: those a caller waits on, and the interrupted ones whose `Exit` has
 /// not come, each with its slot and when to stop waiting.
@@ -263,8 +281,8 @@ impl Calls {
     }
 }
 
-async fn run(
-    socket: Socket,
+async fn run<S: Wire>(
+    socket: WebSocketStream<S>,
     mut inbox: mpsc::UnboundedReceiver<Command>,
     unanswered: Arc<AtomicU64>,
 ) {
@@ -306,13 +324,17 @@ async fn run(
     let _ = sink.close().await;
 }
 
-async fn write(sink: &mut Sink, frame: &ClientFrame<'_>) -> Result<(), CallError> {
+async fn write<S: Wire>(sink: &mut Sink<S>, frame: &ClientFrame<'_>) -> Result<(), CallError> {
     sink.send(WsMessage::text(wire::encode(frame)))
         .await
         .map_err(|_| CallError::Disconnected)
 }
 
-async fn obey(command: Command, calls: &mut Calls, sink: &mut Sink) -> Result<(), CallError> {
+async fn obey<S: Wire>(
+    command: Command,
+    calls: &mut Calls,
+    sink: &mut Sink<S>,
+) -> Result<(), CallError> {
     match command {
         Command::Call {
             id,
@@ -346,7 +368,11 @@ async fn obey(command: Command, calls: &mut Calls, sink: &mut Sink) -> Result<()
         }
         Command::Cancel { id, until } => {
             if let Some(call) = calls.open.remove(&id) {
-                if let Call::Unary { slot, .. } = call {
+                let slot = match call {
+                    Call::Unary { slot, .. } => Some(slot),
+                    Call::Stream { slot, .. } => slot,
+                };
+                if let Some(slot) = slot {
                     calls.interrupted.insert(id, (until, slot));
                 }
                 write(
@@ -371,7 +397,10 @@ fn deliver(text: &str, calls: &mut Calls) -> Result<(), CallError> {
                 let Some(id) = known(calls, &request_id) else {
                     continue;
                 };
-                if let Some(Call::Stream { chunks, unacked }) = calls.open.get_mut(&id) {
+                if let Some(Call::Stream {
+                    chunks, unacked, ..
+                }) = calls.open.get_mut(&id)
+                {
                     if *unacked == MAX_UNACKED {
                         return Err(CallError::Protocol(format!(
                             "T3 Code sent more than {MAX_UNACKED} chunks the client had not acked"

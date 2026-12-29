@@ -97,7 +97,7 @@
 //!   checkout.
 //! - **The owner's paths** ([`OwnerPath`], made only by [`Owner::check`]): `run`, `launcher`,
 //!   `policy`, the credential, `upstream.extra_root`, this file, every bot's `launch.tools` and
-//!   `launch.home`, and the paths of the engine's section (`cli`, `session`, `base_dir`). Each is
+//!   `launch.home`, and the paths of the engine's section (`session`, `base_dir`). Each is
 //!   named as it resolves, byte for byte; it and every folder above it belong to this user or
 //!   root and are closed to others' writes, as the launcher judges its own tools
 //!   ([`launch::tools::trusted`]); the folder that holds it is closed to others' writes even

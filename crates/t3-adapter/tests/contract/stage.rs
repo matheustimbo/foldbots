@@ -21,7 +21,7 @@ const INSTANCE: &str = "claude_lab";
 pub struct Stage {
     pub lab: Lab,
     pub client: T3Client,
-    project: ProjectId,
+    pub project: ProjectId,
 }
 
 fn selection() -> ModelSelection {
@@ -33,11 +33,16 @@ fn selection() -> ModelSelection {
 
 impl Stage {
     pub async fn start(bin: &Binary) -> Stage {
+        Stage::start_with(bin, SCRIPT).await
+    }
+
+    /// The same, with another stand-in.
+    pub async fn start_with(bin: &Binary, stand_in: &str) -> Stage {
         let lab = Lab::start(bin).await;
         let provider = lab.scripted_dir();
         let script = provider.join("claude");
         fs::create_dir_all(provider.join("home")).expect("the provider's home");
-        fs::write(&script, SCRIPT).expect("the stand-in");
+        fs::write(&script, stand_in).expect("the stand-in");
         fs::set_permissions(&script, PermissionsExt::from_mode(0o700)).expect("its mode");
         lab.allow_stand_in_instance(INSTANCE);
         let instance = ProviderInstance {

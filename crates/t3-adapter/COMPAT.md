@@ -527,10 +527,13 @@ hold back nothing there but what is listed below. The confinement the bot runs i
 
 Checked against stable 0.1.17 only (`engine_contract` in `tests/contract.rs`).
 
-- `t3 thread list --project=<id> --json` prints an array whose entries name the thread
-  `threadId` (not `id`), with `projectId` and `title` among many other fields, and lists only
-  the project's threads. `--project=<id>` and `--project <id>` read the same. A project id T3 Code
-  does not have exits 1. (`a_listing_has_the_shape_the_engine_reads`)
+- The first item of `orchestration.subscribeShell` is `{ kind: "snapshot", snapshot }`, whose `projects` and
+  `threads` are those of the whole server, each thread with its `id`, `projectId` and `title`. A thread that
+  is archived is not among them. An interrupt ends the stream with its `Exit`.
+  (`a_listing_has_the_shape_the_engine_reads`; the archived ones are read in the source)
+- `displayName` of a provider instance is only shown. A change of it through `providerInstanceMutation`
+  leaves a turn that runs on the instance alone.
+  (`who_takes_the_central_services_place_reaches_the_bot_alone`)
 - `orchestration.getThreadProjection` with `fields: []` answers the thread's summary, its
   `projectId` among it, and every list field empty, `messages` too. An unknown field name fails
   with a `Die` cause listing the known ones. (`locating_answers_the_project_and_no_message`)
@@ -547,7 +550,14 @@ Checked against stable 0.1.17 only (`engine_contract` in `tests/contract.rs`).
 What `foldbots-server` relies on, checked against stable 0.1.17 only, with a confined stand-in for
 Claude Code (`talk` in `tests/contract.rs`).
 
-- `GET /api/auth/session` with the session as a bearer token lists its `scopes`.
+- `foldbots-server` holds no session. All it says goes through the gate of `foldbots-node` (`src/gate.rs`), which
+  speaks to T3 Code with the node's own and passes what is on a closed list. What that holds against, and what it does
+  not, is at the top of that file.
+- The node's session has `orchestration:read`, `orchestration:operate` and `providers:manage`. A change to
+  provider instances, the owner's own too, needs no `settings:write`. Without that T3 Code refuses a change to any other
+  setting. (`registering_a_bot_writes_its_instance_and_keeps_the_owners`)
+- With `providers:manage` a message of just `/logout` signs the provider out (read
+  in the source). The gate refuses that one.
 - `GET /api/projects` lists every project with its folder as `workspaceRoot`. T3 Code takes one
   project for a folder, so the bot's thread goes into the one the owner made.
 - `modelSelection` on `message.dispatch` picks the instance that answers, whatever the thread's own
@@ -610,6 +620,10 @@ the new one that wait there or whose turn did not end well since the move was as
 and puts the old thread in the archive with `thread.archive`. The order matters: `queued-run.cancel` leaves the
 turn as `cancelled`, and **its message is in the thread no more**. The `completedAt` of a turn tells what the
 move cut from what was over before.
+The node's gate lets `thread.archive` through only for a thread in which nothing goes on or waits
+(`only_a_thread_that_is_over_goes_to_the_archive`), and on whatever instance it is: the owner may have picked one
+of their own there. The bot's instance has one id in all of its folders, so the gate's check of it holds for the
+threads of each.
 
 **A turn that fails because its instance went holds what waits behind it, with no `thread.stop`.**
 (`what_waited_is_answered_after_a_removal_that_came_to_nothing`) The node service stops a bot and takes
@@ -791,6 +805,81 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   was said there, since the contract has no author for it but the bot.
   (`a_turn_someone_begins_on_another_instance_is_stopped`,
   `a_turn_elsewhere_while_the_server_was_off_is_told`, `a_message_behind_a_turn_elsewhere_is_answered`)
+- **What the gate does of that.** While the thread, a turn under way there or the session that asks is on an
+  instance that is no bot's, the node's gate answers no request, puts none aside, sets no mode and lets
+  nothing go on. Each session in `providerSessions` has its `providerInstanceId`, and a request that is
+  `live` names its session. A stop, an interrupt and a turn taken back pass.
+  (`on_the_owners_own_instance_the_gate_only_stops`)
+  A bot's instance that is not as the node made it counts as no bot's: neither the one the thread is on, nor one that
+  a command names. All of it is compared but its name, its colour and whether it is on, and a field that is empty
+  counts as none. `usageAccess` is left out too, see below. The program is not enough: on 0.1.17 T3 Code keeps an instance as it was
+  given, its `environment` reaches the program, and `homePath` becomes its `CLAUDE_CONFIG_DIR`. What `launchArgs` does
+  was not seen, and it is compared too. The gate reads the settings for it before each such command. Someone can
+  still change them after that look, and T3 Code starts a turn with what the instance is when the turn begins. For a
+  turn that waits behind another, that is as late as the other ends.
+  (`nothing_begins_on_a_bots_instance_that_starts_another_program`,
+  `nothing_names_a_bots_instance_that_starts_another_program`,
+  `an_instance_with_more_than_the_node_gave_it_is_no_bots`, with the stand-in alone)
+- **`usageAccess`, on a bot's instance.** T3 Code asks the owner for each instance, a bot's too, whether it may read
+  its usage, and writes `allowed` or `denied` on it. By its client's code the welcome screen writes `allowed` on every
+  provider that is on. So this changes nothing for a bot, and a registration keeps it: without it T3 Code asks
+  again (`an_answer_about_usage_in_t3_code_stops_no_bot_and_stays`, with the stand-in; the question was seen on the
+  real 0.1.17). What T3 Code does with `allowed`, by the code of 0.1.17:
+  - It reads the transcripts in the owner's own `~/.claude/projects`. A bot's instance names no other folder, and the
+    request on the real one named that.
+  - It reads the account's id in `~/.claude.json`. When the bot's Claude Code says that it is on a subscription, it
+    also takes the owner's token from `~/.claude/.credentials.json` and asks Anthropic how much is used.
+  - It does both itself, outside the jail, with the login of the owner who said yes. No bot gets any of it, and the gate
+    tells none of it to the central service.
+  - It runs no program for it but the instance's own, to ask for the usage once more: for a bot the launcher, which
+    starts the jail. On the real one no other program was seen after a yes.
+- **What a message lets go.** A user's `message.dispatch` lets all go on that the thread holds, each turn on
+  the instance it was queued with. So the gate lets none pass while a turn there runs or waits for an
+  instance that is no bot's. The connector takes such a turn back, and the message goes after.
+  (`a_message_lets_nothing_go_that_waits_for_the_owners_own_instance`)
+- **What an answer runs on.** T3 Code makes a message of the answer to a request of kind `message`, and that
+  names no instance. Behind another turn it gets the instance of the end of the queue, and runs on whatever the
+  thread is on by then. So the gate never lets such an answer pass, only a plain "no", which begins nothing.
+  The connector sends the same words, as T3 Code writes them, as a `message.dispatch` on the bot's own instance,
+  and then puts the question aside. Both ids are made from the request's, so either may go again.
+  (`an_answer_never_waits_for_the_owners_own_instance`, `a_question_outlives_t3_code`,
+  `a_death_at_either_step_of_an_answer_doubles_and_loses_nothing`)
+- **Which request T3 Code's own message answers** its id says: `async-answer:<requestId>`, and nothing after that
+  on 0.1.17. The id of the turn is not in it, nor in the request's record. The connector takes it from the
+  request's item, and without the item from the times: the one turn that ran at the request's `createdAt`. When
+  neither says, the answer is told as of no task, which then stays open. In another form the id says nothing.
+  (`a_question_outlives_t3_code`; `an_answer_in_t3_code_ends_no_turn_but_the_one_that_asked`)
+- **A question whose answer went and that T3 Code does not put aside** is put aside later, under another id each
+  time, since T3 Code refuses for ever an id it refused.
+  (`an_answered_question_is_put_aside_once_t3_code_lets_it`)
+- **What shows of that in T3 Code.** Its own app shows the question as put aside, and the answer as a message
+  below it. FoldBots shows on every device that the owner answered. When someone answers in T3 Code's own app
+  between the two steps, the bot gets both answers.
+  (`an_end_in_t3_code_between_the_steps_takes_nothing_from_the_owner`)
+- **Between the gate's look and the command.** T3 Code answers calls of one connection side by side, and has no
+  command that depends on what a thread is at. So the gate lets one command at a time that looks first into a
+  thread, over all its callers, and the next looks once T3 Code answered.
+  (`no_command_acts_on_what_was_so_before_another`)
+- **A command without an answer.** T3 Code 0.1.17 can leave one waiting without a limit: until it is done
+  starting (`serverRuntimeStartup.enqueueCommand`), while the worktree of a thread is being made
+  (`awaitLaunchWorktree`; the bots' threads have none), and behind the others of the same thread. None that the
+  gate lets pass waits for a turn that runs: what goes to the provider is done after the answer. After 10
+  seconds the gate has the next command there find out. It sends the id of the first once more, to take back a
+  turn that is none. T3 Code does one command under an id and keeps its outcome, so it says that the first was
+  done, or it refuses the id for ever, and the first with it. Until it says one of the two, nothing that looks
+  passes in that thread, and what only stops does. The connector goes on under its next id.
+  (`an_id_that_was_spent_does_nothing_more`, `a_command_without_an_answer_does_nothing_behind_the_next`,
+  `a_command_that_was_done_without_an_answer_counts_for_the_next`)
+- **What of that is left.** T3 Code's own app, and any other client with a session, takes no turn at the gate.
+  When the owner's own instance gets something to wait in a bot's thread in the moment between a look and its
+  command, a message or `queue.resume` lets that go. No word of the central service's is in it. That moment is
+  one read of T3 Code's long, or as long as T3 Code takes to come to the command, and whoever has the central
+  service can try as often as they like. A node service that starts again does not know which commands the one
+  before it left without an answer.
+- **What the gate cannot keep from it.** The mode and the words left in the thread while it was on the
+  bot's own go along: the owner's instance starts in the thread's mode, `full-access` too, with the whole
+  conversation before the owner's message, as a "context handoff".
+  (`what_is_left_in_a_thread_goes_with_it_to_the_owners_own_instance`)
 - **What a client asks for by name**: a new title, a commit message, a branch name, a review guide,
   a fork. The connector asks for none, and nothing begins them by itself.
 
@@ -810,6 +899,41 @@ provider as a command of its own. The connector puts a word joiner (U+2060) befo
 character of such a message, so before the slash, and it is read as words. T3 Code uses the same mark in
 text it quotes, and puts it after the slash.
 
-Between the connector's look at the settings and the start of the turn, someone with `settings:write`
+Between the connector's look at the settings and the start of the turn, someone with `settings:write` or `providers:manage`
 can change what the bot's instance starts. For a message that waits behind another turn that time is
 as long as that turn. T3 Code has no command that sends only if the instance is still the same.
+
+## What a client can do with a bot's threads
+
+- **A client cannot say who a thread's parent is.** T3 Code takes `delegatedFrom`, `linkOrigin`,
+  `initialMessage` and `workflowRun` on a client's `thread.create` and drops them without a word: they
+  are for its own tools. `launchThread` has no field for a parent.
+  (`a_client_cannot_name_a_threads_parent_or_its_first_message`)
+- **A `group`** holds threads together across projects, only while the owner's setting
+  `threadGroupsEnabled` is on. It is off by default, and then the group is dropped without a word.
+  (`a_group_is_kept_only_while_the_owner_has_groups_on`)
+- **`launchThread`** makes the copy of the project, the thread and its first message under one command
+  id and a thread id of the caller's. Sent again, also after a crash, it makes nothing twice. Without a
+  message it makes no copy. **After a crash the message can stay without an answer**: a turn that had not begun
+  ends as `cancelled`, without a `startedAt`, and the launch sent again does not begin it. **The thread can
+  also stay without its copy**: `worktreePath` is null, the launch sent again makes none, and the next
+  message runs in the project's own folder. Say nothing more in such a thread.
+  (`a_launch_sent_again_after_a_crash_makes_one_copy_one_thread_and_one_message`)
+- **The author of a client's message is always `user`**, whatever `createdBy` says, and the provider is
+  told nothing else. `senderThreadId` is kept. (`a_client_cannot_say_that_a_bot_wrote_a_message`)
+- **A thread's `worktreePath`** may be any folder, and its turns run there. Neither its deletion, with
+  every cleaning rule on, nor `vcs.removeWorktree` with `force` took a folder T3 Code did not make.
+  (`a_thread_works_in_its_bots_folder_and_no_deletion_takes_the_folder`)
+- **A message brings a settled thread back.** In an archived or a deleted one it is refused.
+  (`a_message_brings_back_a_settled_thread_and_no_archived_one`)
+- **`importedNativeThread`** goes on with a Claude session T3 Code never saw, if the provider's own
+  record of it is in the instance's home, under the folder the thread works in. Without the record a
+  new session begins, and nothing says so. (`a_new_thread_goes_on_with_a_session_from_elsewhere`)
+- **A message's `context`** reaches the provider, also a kind T3 Code does not know, only where the
+  words name the record by a link, `[label](t3-context://v1/<kind>/<contextId>)`.
+  (`the_context_of_a_message_reaches_the_provider_where_the_words_name_it`)
+- **`orchestration.subscribeShell`** begins with every thread of every project. Two thousand came in one
+  item. Taking a session back closes its open connections.
+  (`a_revoked_session_loses_its_streams_and_a_listing_holds_two_thousand_threads`)
+- **`displayName`** on a provider instance is the name shown for it.
+  (`an_instance_shows_under_the_name_written_on_it`)

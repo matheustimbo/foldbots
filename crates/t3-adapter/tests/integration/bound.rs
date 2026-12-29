@@ -18,7 +18,6 @@ use futures_util::{SinkExt, StreamExt};
 use node::ToolsEndpoint;
 use serde_json::{Value, json};
 use t3_adapter::T3Client;
-use t3_adapter::cli::T3Cli;
 use t3_adapter::command::ModelSelection;
 use t3_adapter::engine::T3Engine;
 use t3_adapter::ids::ProviderInstanceId;
@@ -94,10 +93,20 @@ async fn server(serves: Serves) -> (T3Client, Seen) {
                     while let Some((takes, frame)) = work.recv().await {
                         tokio::time::sleep(takes).await;
                         let id = frame["id"].as_str().unwrap_or_default();
+                        let listing = frame["tag"] == "orchestration.subscribeShell";
                         let value = match frame["tag"].as_str() {
                             Some("orchestration.dispatchCommand") => json!({ "sequence": 1 }),
                             _ => projection(&frame["payload"]),
                         };
+                        if listing {
+                            let snapshot =
+                                json!({ "projects": [{ "id": "p-green" }], "threads": [] });
+                            let item = json!([{ "kind": "snapshot", "snapshot": snapshot }]);
+                            let first = Message::text(chunk(id, item).to_string());
+                            if sink.send(first).await.is_err() {
+                                return;
+                            }
+                        }
                         let reply = success(id, value);
                         seen.in_flight.fetch_sub(1, Ordering::SeqCst);
                         if sink.send(Message::text(reply.to_string())).await.is_err() {
@@ -174,12 +183,7 @@ fn engine(client: T3Client) -> T3Engine {
             model: "claude-haiku-5-5".into(),
         },
     )]);
-    // Reads and launches use the socket only; this `t3` is never run.
-    T3Engine::new(
-        client,
-        T3Cli::new("/nonexistent/t3", "/nonexistent"),
-        runs_as,
-    )
+    T3Engine::new(client, runs_as)
 }
 
 fn tool(name: &str, arguments: Value) -> Request {
@@ -194,6 +198,10 @@ fn tool(name: &str, arguments: Value) -> Request {
 
 fn read(thread: &str) -> Request {
     tool("thread_read", json!({ "threadId": thread }))
+}
+
+fn list() -> Request {
+    tool("thread_list", json!({ "projectId": "p-green" }))
 }
 
 fn launch() -> Request {
@@ -256,7 +264,8 @@ async fn hang_ups_never_put_more_than_the_bound_of_one_bot_in_flight() {
     let (client, seen) = server(Serves::Serially).await;
     let (broker, _dir) = broker_over(engine(client));
     let green = BotId::new("green");
-    let phases: [(&str, MakeCall, usize); 4] = [
+    let phases: [(&str, MakeCall, usize); 5] = [
+        ("a listing", list, 1),
         ("a read's locate", || read("t-green"), 1),
         ("a read's fetch", || read("t-green"), 2),
         ("a launch's first command", launch, 1),

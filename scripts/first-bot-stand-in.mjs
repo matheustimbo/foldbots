@@ -33,10 +33,20 @@ const engine = () => {
   const { PATH, HOME, SHELL } = process.env;
   note("engine-ran-with", JSON.stringify({ PATH, HOME, SHELL }));
   opens(after("--base-dir"));
+  if (args[0] === "auth" && args[2] === "list") {
+    const held = join(orders, "sessions");
+    console.log(existsSync(held) ? readFileSync(held, "utf8").trim() : "[]");
+    return;
+  }
+  if (args[0] === "auth" && args[2] === "revoke") {
+    if (told("keeps-sessions")) process.exit(1);
+    note("taken-back", `${version} ${args[3]}`);
+    return;
+  }
   if (args[0] === "auth") {
     note("rights", args.filter((_, at) => args[at - 1] === "--scope").join(" "));
     // The real one ends its token with an empty line.
-    process.stdout.write(`${secret("session")}-${args.includes("settings:write") ? "node" : "central"}\n\n`);
+    process.stdout.write(`${secret("session")}-node\n\n`);
     return;
   }
   if (existsSync(join(orders, "engine-fails"))) {

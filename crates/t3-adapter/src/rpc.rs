@@ -7,7 +7,7 @@ use crate::ids::{
 };
 use crate::model::{
     AssetUrl, AttachmentKind, CommandReceipt, Project, ProviderInstance, SearchResult, Settings,
-    ThreadOnly, ThreadProjection, ThreadStreamItem, UploadUrl,
+    ShellItem, ThreadOnly, ThreadProjection, ThreadStreamItem, UploadUrl,
 };
 use crate::requests::{
     Answer, ApprovalDecision, FreeText, PendingRequest, PendingRequests, RequestStreamItem,
@@ -180,6 +180,16 @@ impl GetThreadWork {
             fields: ["runs", "providerSessions"],
         }
     }
+}
+
+/// The threads and projects T3 Code shows in its sidebar, those of every project, and then each change.
+/// The first item holds them all.
+#[derive(Debug, Serialize)]
+pub struct SubscribeShell {}
+
+impl StreamRpc for SubscribeShell {
+    const TAG: &'static str = "orchestration.subscribeShell";
+    type Item = ShellItem;
 }
 
 impl Rpc for GetThreadWork {

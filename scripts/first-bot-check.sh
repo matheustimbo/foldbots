@@ -241,7 +241,7 @@ setup_writes_a_private_folder_and_never_the_login() {
           },
         },
       },
-      engine: { endpoint: `http://127.0.0.1:${engine}`, session: `${test}/keys/engine-node`, cli: `${one}/bin/t3`, base_dir: `${one}/engine`, model: "claude-opus-5-6" },
+      engine: { endpoint: `http://127.0.0.1:${engine}`, session: `${test}/keys/engine-node`, base_dir: `${one}/engine`, model: "claude-opus-5-6" },
     })' "$test" "$at/home" "$engine" || die "the bot is given something else"
   ! grep -rqF MADE-UP-LOGIN "$test" || die "the login was copied"
   hides MADE-UP-LOGIN
@@ -1191,14 +1191,14 @@ start_gives_the_engine_nothing_of_the_owner() {
   is 0
   run start
   is 0
-  # The server, and the two commands that make the sessions.
+  # The server, and the command that makes the session.
   local wanted tool
   wanted="$(printf '{"PATH":"%s","HOME":"%s","SHELL":"%s"}' "$test/v/1/engine-tools/bin" "$test/engine-home" "$test/v/1/engine-tools/shell")"
-  [ "$(cat "$at/orders/engine-ran-with")" = "$wanted"$'\n'"$wanted"$'\n'"$wanted" ] || die "it ran with something else: $(cat "$at/orders/engine-ran-with")"
+  [ "$(cat "$at/orders/engine-ran-with")" = "$wanted"$'\n'"$wanted" ] || die "it ran with something else: $(cat "$at/orders/engine-ran-with")"
   for tool in claude codex node npx; do [ ! -e "$test/v/1/engine-tools/bin/$tool" ] || die "$tool is within its reach"; done
-  # What each of the two services may do there, the node's first.
-  [ "$(cat "$at/orders/rights")" = "orchestration:read orchestration:operate settings:write providers:manage"$'\n'"orchestration:read orchestration:operate" ] ||
-    die "a service has other rights: $(cat "$at/orders/rights")"
+  # What the node service may do there. The page's service has no session.
+  [ "$(cat "$at/orders/rights")" = "orchestration:read orchestration:operate providers:manage" ] ||
+    die "the services have other rights: $(cat "$at/orders/rights")"
   ! grep -qE '^[[:space:]]*$' "$test/logs/engine.log" || die "an empty line is in the log"
   # Its words are kept, but for those that speak of a secret.
   grep -q 'Listening on' "$test/logs/engine.log" || die "its words are not in the log"
@@ -1328,10 +1328,8 @@ start_link_restart_stop() {
     runs "$one" || die "a piece is gone"
     [ "$(ps -o sid= -p "$one" | tr -d ' ')" = "$one" ] || die "a piece hangs on the terminal"
   done
-  for one in engine-node engine-central; do
-    [ "$(mode "$test/keys/$one")" = 600 ] || die "$one is open"
-    [ "$(wc -l <"$test/keys/$one")" = 1 ] || die "$one is not one line"
-  done
+  [ "$(mode "$test/keys/engine-node")" = 600 ] || die "the session is open"
+  [ "$(wc -l <"$test/keys/engine-node")" = 1 ] || die "the session is not one line"
   # Two starts are one.
   run start
   is 1
@@ -1351,10 +1349,10 @@ start_link_restart_stop() {
   is 0
   hides MADE-UP-
   hides MadeUpCode
-  # No secret is in a file but the two sessions, each in its own, nor on a command line.
+  # No secret is in a file but the one session, which the node service alone is told of, nor on a command line.
   local found
   found="$(grep -rlE 'MADE-UP-|MadeUpCode' "$test" | sort | tr '\n' ' ')"
-  [ "$found" = "$test/keys/engine-central $test/keys/engine-node " ] || die "a secret is in: $found"
+  [ "$found" = "$test/keys/engine-node " ] || die "a secret is in: $found"
   # The words come on standard input, or the grep would find itself.
   # shellcheck disable=SC2062 # The paths are files to read, not the pattern.
   found="$(printf '%s\n' "$(cat "$at/orders/session")" "$(cat "$at/orders/pairing")" "$(cat "$at/orders/code")" | grep -laF -f - /proc/[0-9]*/cmdline 2>/dev/null || true)"
@@ -1733,6 +1731,73 @@ update_changes_the_version_and_keeps_the_conversation() {
   ! runs "$bot" || die "the bot of the old version still works"
   [ "$(cd "$test/v" && echo *)" = "1 2 3" ] || die "these versions are there: $(ls "$test/v")"
   page_says "{\"version\":\"3\",$all_of_it"
+  run stop
+  is 0
+}
+
+# The page's service of an older version had a session of its own, and each start made one more. The new one takes
+# back all of them, and nobody else's, and the file goes. An older one that comes back makes its own again.
+update_takes_back_the_session_of_the_pages_service() {
+  talked
+  ! grep -q '"session"' "$test/v/1/central.json" || die "the page's service is told of a session"
+  local rights='"orchestration:read", "orchestration:operate"' key="$test/keys/engine-central"
+  a_session() { printf '{ "sessionId": "%s", "method": "bearer-access-token", "scopes": [%s], "subject": "%s", "client": { "deviceType": "bot" }, "lastConnectedAt": null }' "$@"; }
+  printf '[\n%s,\n%s,\n%s,\n%s,\n%s\n]\n' "$(a_session a1 "$rights" cli-issued-session)" \
+    "$(a_session b2 "$rights, \"settings:write\", \"providers:manage\"" cli-issued-session)" \
+    "$(a_session c3 "$rights" a-phone-of-the-owner)" "$(a_session d4 '"orchestration:read"' cli-issued-session)" \
+    "$(a_session e5 "$rights" cli-issued-session)" >"$at/orders/sessions"
+  echo MADE-UP-old >"$key"
+  publish 2
+  # T3 Code does not do it: the new version runs all the same, says so, and does it at its next start.
+  touch "$at/orders/keeps-sessions-2"
+  run update --yes
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
+  [ -e "$key" ] || die "nothing is left to say that it is still to do"
+  run stop
+  is 0
+  run start
+  is 0
+  says "could not be taken back"
+  rm "$at/orders/keeps-sessions-2"
+  run stop
+  is 0
+  run start
+  is 0
+  hides "could not be taken back"
+  [ "$(tr '\n' ' ' <"$at/orders/taken-back")" = "2 a1 2 e5 " ] || die "taken back: $(cat "$at/orders/taken-back")"
+  [ ! -e "$key" ] || die "the key is still there"
+  page_says "{\"version\":\"2\",$all_of_it"
+  # With no such key nothing is asked.
+  run stop
+  is 0
+  run start
+  is 0
+  [ "$(wc -l <"$at/orders/taken-back")" = 2 ] || die "it asked again"
+  run stop
+  is 0
+}
+
+# A version from before gave the node service one right more. An update makes a session without it, and the one from
+# before makes its own again when it comes back.
+update_gives_the_node_service_fewer_rights_and_back_what_it_had() {
+  talked
+  local fewer="orchestration:read orchestration:operate providers:manage"
+  local more="${fewer/providers/settings:write providers}"
+  sed -i "s/session engine-node $fewer/session engine-node $more/" "$test/v/1/first-bot.sh"
+  rights_are() { [ "$(tail -n 1 "$at/orders/rights")" = "$1" ] || die "the rights are: $(cat "$at/orders/rights")"; }
+  publish 2
+  run update --yes
+  is 0
+  rights_are "$fewer"
+  page_says "{\"version\":\"2\",$all_of_it"
+  run back --yes
+  is 0
+  rights_are "$more"
+  page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
+  run update --yes
+  is 0
+  rights_are "$fewer"
   run stop
   is 0
 }
@@ -4216,7 +4281,7 @@ setup_with_no_wall_gives_the_bot_what_the_owner_has() {
       format: 1, run: `${test}/run`, launcher: `${one}/bin/foldbots-launch`, policy: `${one}/policy.json`, wall: "none",
       bots: [{ id: "lia", provider: "claude-code", socket_dir: `${at}/exit`, launch: { project: `${at}/project`, private: `${at}/private`, state: `${at}/state`, ...launch } }],
       app: { home: `${test}/app`, never: file.app?.never, not_searched: [], models: { strongest: "claude-opus-5-6", fastest: "claude-sonnet-5-6" }, bot: { provider: "claude-code", launch } },
-      engine: { endpoint: `http://127.0.0.1:${engine}`, session: `${test}/keys/engine-node`, cli: `${one}/bin/t3`, base_dir: `${one}/engine`, model: "claude-opus-5-6" },
+      engine: { endpoint: `http://127.0.0.1:${engine}`, session: `${test}/keys/engine-node`, base_dir: `${one}/engine`, model: "claude-opus-5-6" },
     })' "$test" "$at/home" "$engine" "$at/path:$at/path/system:/usr/bin:/bin" || die "the bot is given something else"
   forbids 1 "$test" || die "a bot made in the app may have the test folder"
   ! grep -rqF -e MADE-UP-LOGIN -e MADE-UP-word "$test" || die "the login or the owner's own word was copied"

@@ -26,12 +26,14 @@ use super::say::{Said, clean, say};
 use central::engine::Turn;
 
 use super::turns::{Hears, Names};
-use crate::client::{environment, projects, session_scopes};
+use crate::T3Error;
+use crate::client::Connection;
 use crate::command::{
     AfterLimit, Command, DispatchMode, InteractionMode, MessageDispatch, ModelSelection,
     RuntimeMode, ThreadCreate,
 };
-use crate::engine::{BOT_DRIVER, known, program_of, thread_deleted, thread_not_found};
+use crate::engine::{BOT_DRIVER, known, program_of, shown_as, thread_deleted, thread_not_found};
+use crate::gate::{self, AskEnvironment, AskProjects, NameInstance};
 use crate::ids::{CommandId, MessageId, ProjectId, ProviderInstanceId, RunId, ThreadId};
 use crate::model::{Actor, CreationSource, ListedProject, Message, Role, ThreadSummary};
 use crate::requests::{held_by_the_limit, refused_before, taken_elsewhere};
@@ -39,13 +41,7 @@ use crate::rpc::{
     CreateProject, DispatchCommand, GetSettings, GetThreadSummary, GetThreadTurns, GetThreadWork,
     Rpc,
 };
-use crate::secret::SessionToken;
 use crate::turn::{ProviderSession, RunStands, RunStatus, ThreadTurns, ThreadWork};
-use crate::{Endpoint, T3Client, T3Error};
-
-/// What the session may do, and no more: with less the bots do not work, and with more the token
-/// that lies on the disk could change T3 Code's settings.
-const SCOPES: [&str; 2] = ["orchestration:operate", "orchestration:read"];
 
 /// How long T3 Code may take to answer one call.
 const CALL: Duration = Duration::from_secs(10);
@@ -69,6 +65,9 @@ const STOPPING: Duration = Duration::from_millis(200);
 /// it is not.
 const COMES_BACK: Duration = Duration::from_secs(30);
 
+/// How long after it had a bot's instance named the connector does not ask for it again.
+const NAMES_EVERY: Duration = Duration::from_secs(60);
+
 /// The reason T3 Code keeps at a turn that this program stopped for its mode. After a start of this program
 /// it is all that tells such a turn from one that somebody else stopped: with other words here, what an earlier
 /// version stopped goes unknown.
@@ -81,22 +80,27 @@ pub(super) const CUT: &str =
 pub(super) enum Trouble {
     #[error("T3 Code cannot be reached ({0})")]
     Unreachable(&'static str),
+    #[error("the node service does not answer. Is `foldbots-node` running?")]
+    NoNode,
     #[error(
-        "T3 Code does not take the session in the file that `engine.session` names: it ended, was \
-         taken back, or is of another T3 Code. Make another, put it in that file, and start this \
-         program again"
+        "T3 Code does not take the node service's session: it ended, was taken back, or is of \
+         another T3 Code. Make another, put it in the file that `engine.session` of the node \
+         service's file names, and start the node service again"
     )]
     Session,
+    #[error("the node service refused {0}. Its terminal says why")]
+    NotLet(&'static str),
+    /// The connection is as good as it was.
     #[error(
-        "the session may do {0}, and the connector takes only one that may do \
-         `orchestration:operate` and `orchestration:read` alone"
+        "T3 Code did not give the node service what it asked for ({0}). This program tries again"
     )]
-    Scopes(String),
+    NoAnswer(&'static str),
     #[error("T3 Code {0} does not work with this program")]
     Incompatible(String),
     #[error(
-        "its provider instance is not registered, or is off, or starts another program than its \
-         own. Nothing is sent to it, and what you write waits. Is `foldbots-node` running?"
+        "its provider instance is not registered, or is off, or its settings were changed in T3 \
+         Code. Nothing is sent to it, and what you write waits. Start `foldbots-node` again: it \
+         puts them back, or says why not"
     )]
     NotRegistered,
     #[error(
@@ -137,6 +141,12 @@ pub(super) enum Trouble {
     Unseen,
     #[error("T3 Code refused {0}. Its own log says why")]
     Refused(&'static str),
+    #[error(
+        "in its thread in T3 Code something runs or waits for another provider instance than its own, and \
+         would go on with what you write here. What you write waits, and goes once that is over or is \
+         taken back"
+    )]
+    Theirs,
     /// Never told: they know.
     #[error("its owner paused it")]
     Paused,
@@ -162,10 +172,15 @@ impl Trouble {
             T3Error::Rejected { cause, .. } if says(cause, taken_elsewhere) => {
                 Self::Elsewhere(what)
             }
+            T3Error::Rejected { cause, .. } if gate::refused(cause) => Self::NotLet(what),
+            T3Error::Rejected { cause, .. } if gate::no_answer(cause) => Self::NoAnswer(what),
             T3Error::Rejected { cause, .. } if says(cause, held_by_the_limit) => Self::AtTheLimit,
             T3Error::Rejected { .. } => Self::Refused(what),
+            T3Error::Defect { defect, .. } if gate::no_session(defect) => Self::Session,
+            T3Error::Defect { defect, .. } if gate::no_engine(defect) => {
+                Self::Unreachable("no connection")
+            }
             T3Error::Decode { .. } | T3Error::Defect { .. } => Self::Unreadable(what),
-            T3Error::Auth { .. } => Self::Session,
             T3Error::Timeout { .. } => Self::Unreachable("it does not answer"),
             _ => Self::Unreachable("no connection"),
         }
@@ -187,7 +202,7 @@ impl Trouble {
 
     /// Whether the connection itself may be at fault, so that another should be made.
     fn is_of_the_connection(&self) -> bool {
-        matches!(self, Self::Unreachable(_))
+        matches!(self, Self::Unreachable(_) | Self::NoNode)
     }
 }
 
@@ -256,6 +271,10 @@ pub(super) struct Place {
     /// those had been when it was last seen that none was left.
     stirs: AtomicU64,
     rested: AtomicU64,
+    /// When its instance was last named in T3 Code.
+    named: StdMutex<Option<Instant>>,
+    /// Held by whoever sets something of the thread: what follows it and what sends to it both do.
+    putting: Mutex<()>,
 }
 
 impl Place {
@@ -298,6 +317,8 @@ impl Place {
             // One may be there from before this program started.
             stirs: AtomicU64::new(1),
             rested: AtomicU64::new(0),
+            named: StdMutex::default(),
+            putting: Mutex::default(),
         }
     }
 
@@ -346,6 +367,16 @@ impl Place {
     /// Something is about to begin here.
     pub fn stir(&self) {
         self.stirs.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Whether its instance may be named now.
+    fn may_name(&self) -> bool {
+        let mut named = self.named.lock().unwrap_or_else(PoisonError::into_inner);
+        let may = named.is_none_or(|last| last.elapsed() >= NAMES_EVERY);
+        if may {
+            *named = Some(Instant::now());
+        }
+        may
     }
 
     pub fn name(&self) -> String {
@@ -516,12 +547,11 @@ impl Drop for Sending<'_> {
     }
 }
 
-/// The connection to T3 Code, made when it is first needed and again after it closed.
+/// The connection to T3 Code by the node service's gate, made when it is first needed and again after it closed.
 #[derive(Debug)]
 pub(super) struct Link {
-    endpoint: Endpoint,
-    token: SessionToken,
-    client: Mutex<Option<T3Client>>,
+    gate: PathBuf,
+    client: Mutex<Option<Connection>>,
     /// Who is told of the bots' turns.
     pub hears: Arc<dyn Hears>,
     /// An untested version was said once.
@@ -529,17 +559,17 @@ pub(super) struct Link {
 }
 
 impl Link {
-    pub fn new(endpoint: Endpoint, token: SessionToken, hears: Arc<dyn Hears>) -> Self {
+    /// By the gate at this socket.
+    pub fn new(gate: PathBuf, hears: Arc<dyn Hears>) -> Self {
         Self {
-            endpoint,
-            token,
+            gate,
             client: Mutex::default(),
             hears,
             untested: Said::default(),
         }
     }
 
-    pub async fn client(&self) -> Result<T3Client, Trouble> {
+    pub async fn client(&self) -> Result<Connection, Trouble> {
         let mut held = self.client.lock().await;
         if let Some(client) = held.as_ref().filter(|client| client.is_open()) {
             return Ok(client.clone());
@@ -550,9 +580,11 @@ impl Link {
         Ok(held.insert(client).clone())
     }
 
-    async fn connect(&self) -> Result<T3Client, Trouble> {
+    async fn connect(&self) -> Result<Connection, Trouble> {
         let trouble = |error| Trouble::of("the connection", &error);
-        let environment = environment(&self.endpoint).await.map_err(trouble)?;
+        let client = gate::connect(&self.gate, CALL).await;
+        let client = client.map_err(|_| Trouble::NoNode)?;
+        let environment = client.call(AskEnvironment {}).await.map_err(trouble)?;
         match known(&environment) {
             EngineVersion::Tested(_) => {}
             EngineVersion::Untested(version) => self.untested.once(format!(
@@ -563,20 +595,7 @@ impl Link {
                 return Err(Trouble::Incompatible(clean(&version)));
             }
         }
-        let mut scopes = session_scopes(&self.endpoint, &self.token)
-            .await
-            .map_err(trouble)?;
-        scopes.sort();
-        if scopes.is_empty() {
-            // So T3 Code tells of a session it does not know.
-            return Err(Trouble::Session);
-        }
-        if scopes != SCOPES {
-            return Err(Trouble::Scopes(clean(&scopes.join(", "))));
-        }
-        T3Client::connect_with_timeout(&self.endpoint, &self.token, CALL)
-            .await
-            .map_err(trouble)
+        Ok(client)
     }
 
     /// Lets the connection go after a trouble that may be its own.
@@ -587,24 +606,36 @@ impl Link {
     }
 
     /// Whether the bot's own instance is there, on, and starts the bot confined.
-    pub async fn is_registered(&self, client: &T3Client, place: &Place) -> Result<bool, Trouble> {
+    pub async fn is_registered(&self, client: &Connection, place: &Place) -> Result<bool, Trouble> {
         let settings = client.call(GetSettings {}).await;
         let settings = settings.map_err(|error| Trouble::of("its settings", &error))?;
         let instance = settings
             .provider_instances
             .get(&place.selection.instance_id);
-        Ok(instance.is_some_and(|instance| {
+        let ours = |instance: &&Value| {
             instance["enabled"] == true
                 && instance["driver"] == BOT_DRIVER
                 && program_of(instance).as_ref() == Some(&place.program)
-        }))
+        };
+        let Some(instance) = instance.filter(ours) else {
+            return Ok(false);
+        };
+        if instance["displayName"] != shown_as(&place.name()) && place.may_name() {
+            let name = NameInstance {
+                instance_id: place.selection.instance_id.clone(),
+                name: place.name(),
+            };
+            // How it is called stands in nobody's way.
+            client.call(name).await.ok();
+        }
+        Ok(true)
     }
 
     /// Whether what T3 Code begins by itself in the thread now runs as the bot, confined, and in the
     /// bot's own mode.
     pub async fn runs_here(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         id: &ThreadId,
     ) -> Result<bool, Trouble> {
@@ -618,7 +649,14 @@ impl Link {
         Ok(matches!(held, Held::Here(thread) if own(&thread)))
     }
 
-    pub async fn thread(&self, client: &T3Client, id: &ThreadId) -> Result<Held, Trouble> {
+    /// Whether nothing runs or waits in the thread.
+    pub async fn is_idle(&self, client: &Connection, id: &ThreadId) -> Result<bool, Trouble> {
+        let now = self.work(client, id).await?;
+        let mut runs = now.iter().flat_map(|now| &now.runs);
+        Ok(runs.all(|run| run.status.ended()))
+    }
+
+    pub async fn thread(&self, client: &Connection, id: &ThreadId) -> Result<Held, Trouble> {
         match client.call(GetThreadSummary::new(id.clone())).await {
             Ok(answer) if answer.thread.deleted_at.is_some() => Ok(Held::Deleted),
             Ok(answer) => Ok(Held::Here(Box::new(answer.thread))),
@@ -630,7 +668,7 @@ impl Link {
 
     /// Looks for the thread the bot goes on in, among those after the one it was in last. Without
     /// one the bot stays at the last that was deleted, and the next message makes another.
-    pub async fn find(&self, client: &T3Client, place: &Place) -> Result<(), Trouble> {
+    pub async fn find(&self, client: &Connection, place: &Place) -> Result<(), Trouble> {
         let from = place.nth();
         for n in from..from + AHEAD {
             match self.thread(client, &place.nth_thread(n)).await? {
@@ -694,6 +732,10 @@ impl Link {
         place.stir();
         let sent = self.dispatch(&client, place, id, command, "the message");
         match sent.await {
+            // The gate refuses for other reasons too. Where nothing runs or waits, it was one of those.
+            Err(Trouble::NotLet(_)) if !self.is_idle(&client, &place.thread()).await? => {
+                Err(Trouble::Theirs)
+            }
             // T3 Code took it there, and must not get it again. The bot may have had no turn for it.
             Err(Trouble::Elsewhere(_)) => {
                 let line = "T3 Code took a message you wrote in the thread that was then deleted, \
@@ -738,7 +780,7 @@ impl Link {
 
     /// Waits until this program may send something to the bot: its own instance is there, and this program
     /// sees what it does.
-    async fn ready(&self, place: &Place) -> Result<T3Client, Trouble> {
+    async fn ready(&self, place: &Place) -> Result<Connection, Trouble> {
         let client = self.client().await?;
         if !self.is_registered(&client, place).await? {
             return Err(Trouble::NotRegistered);
@@ -757,14 +799,14 @@ impl Link {
     /// something goes there, so it is here that one the owner paused meanwhile gets nothing.
     async fn make_fit(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: ThreadSummary,
     ) -> Result<(), Trouble> {
         if thread.archived_at.is_some() {
             return Err(Trouble::Archived);
         }
-        self.check_folder(place, &thread).await?;
+        self.check_folder(client, place, &thread).await?;
         self.put_right(client, place, thread).await
     }
 
@@ -911,7 +953,11 @@ impl Link {
     }
 
     /// How the turns of the thread stand, or `None` for one that is not there.
-    async fn work(&self, client: &T3Client, id: &ThreadId) -> Result<Option<ThreadWork>, Trouble> {
+    async fn work(
+        &self,
+        client: &Connection,
+        id: &ThreadId,
+    ) -> Result<Option<ThreadWork>, Trouble> {
         match client.call(GetThreadWork::new(id.clone())).await {
             Ok(work) => Ok(Some(work)),
             Err(T3Error::Rejected { cause, .. })
@@ -924,7 +970,7 @@ impl Link {
     }
 
     /// Whether a turn is under way in the thread, as T3 Code has it now.
-    pub async fn is_at_work(&self, client: &T3Client, id: &ThreadId) -> Result<bool, Trouble> {
+    pub async fn is_at_work(&self, client: &Connection, id: &ThreadId) -> Result<bool, Trouble> {
         let now = self.work(client, id).await?;
         let mut runs = now.iter().flat_map(|now| &now.runs);
         Ok(runs.any(|run| !run.status.ended() && run.status != RunStatus::Queued))
@@ -933,7 +979,7 @@ impl Link {
     /// Whether T3 Code has a message that begins this turn, in this thread.
     pub async fn has(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: &ThreadId,
         turn: &Turn,
@@ -952,7 +998,7 @@ impl Link {
     /// goes under the next id when it comes.
     pub async fn had(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         turn: &Turn,
     ) -> Result<bool, Trouble> {
@@ -974,7 +1020,7 @@ impl Link {
 
     async fn detach(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         sessions: &[ProviderSession],
     ) -> Result<(), Trouble> {
@@ -993,7 +1039,7 @@ impl Link {
     /// Stops all that the bot does in its thread, and has T3 Code hold what waits there.
     pub async fn hush(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         id: &ThreadId,
     ) -> Result<(), Trouble> {
@@ -1004,7 +1050,7 @@ impl Link {
     /// was stopped since. `false` when it refuses.
     pub async fn halt(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         id: &ThreadId,
     ) -> Result<bool, Trouble> {
@@ -1016,7 +1062,7 @@ impl Link {
     /// is the last turn. `false` when it refuses, as where it cannot go on with it.
     pub async fn stay_after_limit(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: &ThreadId,
         run: &RunId,
@@ -1039,7 +1085,7 @@ impl Link {
     /// ending the turn.
     async fn stop_now(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         id: &ThreadId,
         reason: Option<&'static str>,
@@ -1062,7 +1108,7 @@ impl Link {
     /// `of` names the occasion. For one it had before, T3 Code does nothing and says it is done.
     pub async fn interrupt(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: &ThreadId,
         run: &RunId,
@@ -1080,7 +1126,7 @@ impl Link {
     /// Stops all of the thread, for a turn that has no id to end it by. `of` names the occasion.
     pub async fn stop(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: &ThreadId,
         of: &str,
@@ -1099,7 +1145,7 @@ impl Link {
     /// refuses. [`CUT`] is then at the turn it ended, which can be the next one.
     pub async fn cut(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: &ThreadId,
     ) -> Result<bool, Trouble> {
@@ -1110,7 +1156,7 @@ impl Link {
     /// what it holds go on behind it.
     pub async fn send_again(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: &ThreadId,
         message: &Message,
@@ -1127,7 +1173,7 @@ impl Link {
     /// Lets go on what the [`cut`](Self::cut) for this turn holds.
     pub async fn go_on_behind(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: &ThreadId,
         run: &RunId,
@@ -1144,7 +1190,7 @@ impl Link {
     /// Takes a turn back that waits to begin. `false` when T3 Code refuses, as for one that began.
     pub async fn take_back(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: &ThreadId,
         run: &RunId,
@@ -1160,7 +1206,7 @@ impl Link {
 
     /// The thread the bot is in, made when there is none. One that T3 Code says was made and does
     /// not have was deleted, and the bot goes on in the next.
-    async fn current(&self, client: &T3Client, place: &Place) -> Result<ThreadSummary, Trouble> {
+    async fn current(&self, client: &Connection, place: &Place) -> Result<ThreadSummary, Trouble> {
         for _ in 0..ATTEMPTS {
             let nth = place.nth();
             let id = place.nth_thread(nth);
@@ -1183,7 +1229,7 @@ impl Link {
 
     async fn make_thread(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: &ThreadId,
     ) -> Result<(), Trouble> {
@@ -1206,22 +1252,25 @@ impl Link {
             .await
     }
 
-    async fn projects(&self) -> Result<Vec<ListedProject>, Trouble> {
-        let listed = projects(&self.endpoint, &self.token).await;
-        listed.map_err(|error| Trouble::of("to list the projects", &error))
+    /// The projects of the bots' folders: the node service tells of no other.
+    async fn projects(&self, client: &Connection) -> Result<Vec<ListedProject>, Trouble> {
+        let listed = client.call(AskProjects {}).await;
+        listed
+            .map(|listed| listed.projects)
+            .map_err(|error| Trouble::of("to list the projects", &error))
     }
 
     /// The project of the bot's folder. T3 Code has one project for a folder, and the owner may
     /// have made it.
     async fn project(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: &ThreadId,
     ) -> Result<ProjectId, Trouble> {
         let first = ids::command(Does::MakeProject, thread.as_str());
         for _ in 0..ATTEMPTS {
-            let mut listed = self.projects().await?.into_iter();
+            let mut listed = self.projects(client).await?.into_iter();
             let of_the_folder = listed.find(|project| {
                 project.deleted_at.is_none() && project.workspace_root == place.folder
             });
@@ -1246,8 +1295,13 @@ impl Link {
 
     /// Sees that the thread works in the bot's folder. The launcher refuses every turn elsewhere,
     /// and the owner would never have an answer.
-    async fn check_folder(&self, place: &Place, thread: &ThreadSummary) -> Result<(), Trouble> {
-        let mut listed = self.projects().await?.into_iter();
+    async fn check_folder(
+        &self,
+        client: &Connection,
+        place: &Place,
+        thread: &ThreadSummary,
+    ) -> Result<(), Trouble> {
+        let mut listed = self.projects(client).await?.into_iter();
         let project = listed.find(|project| project.id == thread.project_id);
         let folder = |folder: &PathBuf| *folder == place.folder;
         let here = project.is_some_and(|project| folder(&project.workspace_root))
@@ -1263,7 +1317,7 @@ impl Link {
     /// the owner edited it: the mode it had must not go over the one it has now.
     async fn put_right(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         mut thread: ThreadSummary,
     ) -> Result<(), Trouble> {
@@ -1304,7 +1358,7 @@ impl Link {
     /// Puts the thread back on the bot's own instance.
     pub async fn put_instance(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: &ThreadSummary,
     ) -> Result<(), Trouble> {
@@ -1320,7 +1374,7 @@ impl Link {
     /// Puts the thread in the mode the owner gave the bot.
     pub async fn put_mode(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: &ThreadSummary,
     ) -> Result<(), Trouble> {
@@ -1332,18 +1386,33 @@ impl Link {
             .await
     }
 
-    /// Sets something of the thread as it is since it last changed. An id T3 Code took once does
-    /// nothing again, so the next try goes under another.
+    /// Sets something of the thread as it is since it last changed, unless it was set since the caller
+    /// looked. An id T3 Code took once does nothing again, so the next try goes under another.
     async fn put(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         thread: &ThreadSummary,
         does: Does,
         command: Command,
         what: &'static str,
     ) -> Result<(), Trouble> {
-        let since = format!("{} {}", thread.id.as_str(), thread.updated_at);
+        let _turn = place.putting.lock().await;
+        let now = match self.thread(client, &thread.id).await? {
+            Held::Here(now) => now,
+            // The caller finds that out by itself.
+            _ => Box::new(thread.clone()),
+        };
+        let is_so = match does {
+            Does::SetSelection => place.owns(Some(&now.model_selection.instance_id)),
+            Does::SetMode => place.in_its_mode(&now),
+            Does::KeepTitle => now.title_renamed,
+            _ => false,
+        };
+        if is_so {
+            return Ok(());
+        }
+        let since = format!("{} {}", now.id.as_str(), now.updated_at);
         let first = ids::command(does, &since);
         let make = |command_id, _| DispatchCommand {
             command_id,
@@ -1354,14 +1423,15 @@ impl Link {
                 place.attempts().insert(first, n + 1);
                 Ok(())
             }
-            Err(Trouble::Refused(what)) => Err(Trouble::Busy(what)),
+            // The gate lets no mode be set while what waits there is for another instance.
+            Err(Trouble::Refused(what) | Trouble::NotLet(what)) => Err(Trouble::Busy(what)),
             Err(trouble) => Err(trouble),
         }
     }
 
     async fn dispatch(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         first: CommandId,
         command: Command,
@@ -1381,7 +1451,7 @@ impl Link {
     /// again: T3 Code may have taken the command and failed only to say so.
     async fn chain<R: Rpc>(
         &self,
-        client: &T3Client,
+        client: &Connection,
         place: &Place,
         first: &CommandId,
         what: &'static str,
@@ -1475,7 +1545,7 @@ fn words(text: &str) -> String {
 }
 
 /// The thing now, and not at any other time: for a command that does no harm once more.
-fn once(of: &str) -> String {
+pub(super) fn once(of: &str) -> String {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     format!("{of} {}", now.unwrap_or_default().as_nanos())
 }
@@ -1519,8 +1589,6 @@ fn says(cause: &Value, this: impl Fn(&Value) -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use central::engine::{Refused, Report, Turn};
-    use futures_util::future::BoxFuture;
     use serde_json::json;
 
     /// It goes to the other folder under the id the owner's message has there, by whichever way it comes.
@@ -1593,33 +1661,5 @@ mod tests {
             let read = sent.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
             assert!(!read.starts_with('/'), "{text:?}");
         }
-    }
-
-    #[derive(Debug)]
-    struct Nobody;
-
-    impl Hears for Nobody {
-        fn report<'a>(&'a self, _: &'a BotId, _: Report) -> BoxFuture<'a, Result<(), Refused>> {
-            unreachable!("nothing is told")
-        }
-
-        fn open_turns<'a>(
-            &'a self,
-            _: &'a BotId,
-            _: &'a ChannelId,
-        ) -> BoxFuture<'a, Result<Vec<Turn>, Refused>> {
-            unreachable!("nothing is asked")
-        }
-    }
-
-    #[test]
-    fn the_link_shows_no_token() {
-        let endpoint = Endpoint::parse("http://127.0.0.1:1").expect("an endpoint");
-        let link = Link::new(
-            endpoint,
-            SessionToken::new("tok-secret-1"),
-            Arc::new(Nobody),
-        );
-        assert!(!format!("{link:?}").contains("tok-secret-1"));
     }
 }

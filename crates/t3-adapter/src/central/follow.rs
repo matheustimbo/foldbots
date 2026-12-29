@@ -59,12 +59,13 @@ use super::sight::{Sight, SubscribeSight};
 use super::story::{Note, Stands, Story, Stranger};
 use super::teller::Teller;
 use super::turns::{self, Chain, Turns};
+use crate::T3Error;
+use crate::client::Connection;
 use crate::client::Subscription;
 use crate::ids::{RunId, ThreadId};
 use crate::model::ThreadSummary;
 use crate::requests::ResponseCapability;
 use crate::turn::{FailureClass, RunStatus, TurnWatch};
-use crate::{T3Client, T3Error};
 
 /// How often the connector looks again at what no stream tells: whether the bot is registered, a
 /// thread that may have come to be, and a report the service did not take.
@@ -89,6 +90,8 @@ pub(super) enum Order {
     Answer {
         request: Key,
         answer: Answer,
+        /// It went as a message.
+        sent: bool,
         done: oneshot::Sender<Came>,
     },
     /// This turn is to end.
@@ -109,7 +112,7 @@ fn is_sent(place: &Place, turn: &Turn) -> bool {
 /// did not get yet is not among them: it goes to the next thread.
 async fn cut_lost_turns(
     link: &Link,
-    client: &T3Client,
+    client: &Connection,
     place: &Place,
     turns: &mut Turns,
     deleted: &ThreadId,
@@ -200,6 +203,7 @@ pub(super) async fn look(link: &Link, place: &Place) -> Result<Story, Trouble> {
         let unreadable = || Trouble::Unreadable("the thread");
         story.sees(&sight);
         let turns = sight.turns.as_ref().ok_or_else(unreadable)?;
+        story.asks(&id, place.generation, turns);
         let changes = TurnWatch::new(id).apply(turns).map_err(|_| unreadable())?;
         for change in changes {
             story.take(change);
@@ -363,7 +367,7 @@ fn broken(error: T3Error) -> Trouble {
 struct Thread<'a> {
     link: &'a Link,
     place: &'a Place,
-    client: &'a T3Client,
+    client: &'a Connection,
     reports: &'a Reports,
     id: &'a ThreadId,
     /// The thread itself, as it last stood.
@@ -432,6 +436,7 @@ impl<'a> Thread<'a> {
                 for ended in turns.ended_requests() {
                     self.desk.ended(self.id, ended);
                 }
+                self.story.asks(self.id, self.place.generation, turns);
             }
             let unreadable = Trouble::Unreadable("the thread");
             let changes = match &sight.turns {
@@ -688,12 +693,13 @@ impl<'a> Thread<'a> {
             Order::Answer {
                 request,
                 answer,
+                sent,
                 done,
             } => {
                 let at = self.at();
                 match self
                     .desk
-                    .answer(&at, &request, &answer, &self.story)
+                    .answer(&at, &request, &answer, sent, &self.story)
                     .await?
                 {
                     Came::Again => {}

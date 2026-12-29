@@ -74,15 +74,11 @@ impl Lab {
     /// A section whose paths are all in a folder of the owner's.
     fn section(&self) -> Value {
         let owner = self.root.join("owner");
-        let cli = owner.join("t3");
-        std::fs::copy("/usr/bin/true", &cli).unwrap();
-        std::fs::set_permissions(&cli, PermissionsExt::from_mode(0o700)).unwrap();
         file(&owner.join("session"), "lab-session\n", 0o600);
         private(&owner.join("base"));
         json!({
             "endpoint": "http://127.0.0.1:3773",
             "session": owner.join("session"),
-            "cli": cli,
             "base_dir": owner.join("base"),
             "model": "lab-model",
         })
@@ -106,7 +102,7 @@ fn refused_alone(section: Value, config: &Config) -> String {
     refused[0].reason.clone()
 }
 
-/// The engine's program, session or base folder in a bot's place stops the node; the control,
+/// The engine's session or base folder in a bot's place stops the node; the control,
 /// in a folder of the owner's, passes.
 #[test]
 fn the_engines_paths_in_a_bots_place_are_refused() {
@@ -114,17 +110,6 @@ fn the_engines_paths_in_a_bots_place_are_refused() {
     let config = lab.config();
     let good = lab.section();
     assert_eq!(refused(good.clone(), &config), "accepted");
-
-    let planted = lab.root.join("a-project/t3");
-    std::fs::copy("/usr/bin/true", &planted).unwrap();
-    std::fs::set_permissions(&planted, PermissionsExt::from_mode(0o700)).unwrap();
-    let mut section = good.clone();
-    section["cli"] = json!(planted);
-    let said = refused(section, &config);
-    assert!(
-        said.contains("engine.cli") && said.contains("a-project"),
-        "{said}"
-    );
 
     let session_in_state = lab.root.join("a-state/session");
     file(&session_in_state, "lab-session\n", 0o600);

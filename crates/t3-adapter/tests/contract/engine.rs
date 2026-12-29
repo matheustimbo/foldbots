@@ -11,12 +11,8 @@ use t3_adapter::rpc::{CreateProject, GetThreadSummary};
 
 use super::*;
 
-fn engine(lab: &Lab, client: T3Client) -> T3Engine {
-    T3Engine::new(
-        client,
-        lab.cli(),
-        HashMap::from([(BotId::new("green"), model())]),
-    )
+fn engine(client: T3Client) -> T3Engine {
+    T3Engine::new(client, HashMap::from([(BotId::new("green"), model())]))
 }
 
 fn port_project(project: &ProjectId) -> broker::ProjectId {
@@ -56,8 +52,8 @@ async fn raw_summary(client: &T3Client, thread: &ThreadId) -> RawThread {
         .expect("the summary")
 }
 
-/// `t3 thread list --project=<id> --json` lists the project's threads, and only those, in the
-/// shape the engine reads.
+/// The first item of `orchestration.subscribeShell` holds the project's threads in the shape the
+/// engine reads, and the engine lists those alone. T3 Code answers the interrupt that ends it.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn a_listing_has_the_shape_the_engine_reads() {
@@ -78,7 +74,8 @@ async fn a_listing_has_the_shape_the_engine_reads() {
             .await
             .expect("a second project");
         let elsewhere = new_thread(&client, &other.id).await;
-        let engine = engine(&lab, lab.operator().await);
+        let reader = lab.operator().await;
+        let engine = engine(reader.clone());
 
         let listed = engine
             .threads(&port_project(&project), Slot::untracked())
@@ -90,12 +87,14 @@ async fn a_listing_has_the_shape_the_engine_reads() {
         expected.sort_unstable();
         assert_sent!(ids, expected, "the listed thread ids");
         assert!(!ids.contains(&elsewhere.as_str()));
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(reader.unanswered_interrupts(), 0);
         assert!(
             listed.iter().all(|t| t.title == "Lab thread"),
             "the listed titles are not the threads' titles"
         );
 
-        // A project T3 Code does not have: the command fails, and so does the listing.
+        // A project T3 Code does not have is not one with no thread: the listing fails.
         let nowhere = port_project(&ProjectId::random());
         assert!(
             engine.threads(&nowhere, Slot::untracked()).await.is_err(),
@@ -155,7 +154,7 @@ async fn a_missing_thread_is_not_found() {
             "the error's root cause"
         );
 
-        let engine = engine(&lab, client);
+        let engine = engine(client);
         let missing = port_thread(&missing);
         assert!(matches!(
             engine.locate(&missing, Slot::untracked()).await,
@@ -193,7 +192,7 @@ async fn locating_answers_the_project_and_no_message() {
             .await
             .expect("the summary reads");
 
-        let engine = engine(&lab, client);
+        let engine = engine(client);
         let located = engine
             .locate(&port_thread(&thread), Slot::untracked())
             .await;
@@ -223,7 +222,7 @@ async fn a_launch_creates_the_thread_and_its_first_message() {
         let lab = Lab::start(&bin).await;
         let client = lab.operator().await;
         let (project, _) = project_and_thread(&lab, &client).await;
-        let engine = engine(&lab, lab.operator().await);
+        let engine = engine(lab.operator().await);
         let prompt = marker("launched");
         let launch = Launch {
             project: port_project(&project),
@@ -312,14 +311,33 @@ const OWNERS: &str = r#"{"driver":"claudeAgent","enabled":true,"config":{"zeta":
 /// decoder into `serde_json::Value` would write it back as a float.
 const OWNERS_HELD: &str = r#""claudeAgent_owner":{"driver":"claudeAgent","enabled":true,"config":{"zeta":null,"homePath":7,"count":98765432109876540000,"binaryPath":-1,"customModels":["lab-model-b",null,"lab-model-a"],"alpha":{"z":1,"a":null}}}"#;
 
+/// A change to a setting that this project never makes.
+#[derive(serde::Serialize)]
+struct OtherSetting(serde_json::Value);
+
+impl t3_adapter::rpc::Rpc for OtherSetting {
+    const TAG: &'static str = "server.updateSettings";
+    type Response = serde_json::Value;
+}
+
+/// The rights of the node's session.
 const REGISTER: &[Scope] = &[
     Scope::OrchestrationRead,
     Scope::OrchestrationOperate,
-    Scope::SettingsWrite,
     Scope::ProvidersManage,
 ];
 
 /// A plain instance that starts `program`.
+/// The same under the name T3 Code shows it by.
+fn shown(
+    mut instance: t3_adapter::model::ProviderInstance,
+    name: &str,
+) -> t3_adapter::model::ProviderInstance {
+    let name = t3_adapter::engine::shown_as(name);
+    instance.extra.insert("displayName".into(), name.into());
+    instance
+}
+
 fn starting(program: &std::path::Path) -> t3_adapter::model::ProviderInstance {
     t3_adapter::model::ProviderInstance {
         driver: "claudeAgent".into(),
@@ -433,13 +451,21 @@ async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
             "T3 Code does not hold the owner's instance as this test expects"
         );
 
-        let engine = engine(&lab, lab.client(REGISTER).await);
+        let client = lab.client(REGISTER).await;
+        // Its rights are for the instances, and for no other setting.
+        let other = serde_json::json!({ "patch": { "threadGroupsEnabled": true } });
+        let changed = client.call(OtherSetting(other)).await;
+        assert!(changed.is_err(), "it changed a setting");
+        let engine = engine(client);
         let green = BotId::new("green");
         let start = ProviderStart {
             program: lab.dir().join("run/green/provider"),
         };
         for again in ["first", "again"] {
-            engine.register(&green, &start).await.expect("register");
+            engine
+                .register(&green, &start, lab.dir())
+                .await
+                .expect("register");
             assert!(holds_the_owners(&lab).await, "the owner's, {again}");
         }
         let reader = lab.client(&[Scope::OrchestrationRead]).await;
@@ -449,7 +475,7 @@ async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
             .expect("server.getSettings");
         assert_sent!(
             typed(&read, &t3_adapter::engine::instance_for(&green)),
-            Some(starting(&start.program)),
+            Some(shown(starting(&start.program), "green")),
             "the bot's instance"
         );
 
@@ -457,7 +483,10 @@ async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
             program: lab.dir().join("elsewhere/green/provider"),
         };
         assert!(
-            engine.register(&green, &elsewhere).await.is_err(),
+            engine
+                .register(&green, &elsewhere, lab.dir())
+                .await
+                .is_err(),
             "a registration over an instance that starts another program"
         );
         assert!(
@@ -498,14 +527,7 @@ async fn the_channel_t3_code_hands_its_tool_servers_by_is_the_one_named() {
     use t3_adapter::command::ModelSelection;
     each_binary(|bin| async move {
         let lab = Lab::start(&bin).await;
-        let client = lab
-            .client(&[
-                Scope::OrchestrationRead,
-                Scope::OrchestrationOperate,
-                Scope::SettingsWrite,
-                Scope::ProvidersManage,
-            ])
-            .await;
+        let client = lab.client(REGISTER).await;
         let seen = lab.dir().join("stand-in");
         std::fs::create_dir_all(&seen).expect("a folder");
         let program = seen.join("provider");
@@ -536,9 +558,9 @@ async fn the_channel_t3_code_hands_its_tool_servers_by_is_the_one_named() {
             model: "claude-opus-5-5".into(),
         };
         lab.allow_stand_in_instance(selection.instance_id.as_str());
-        let engine = T3Engine::new(client, lab.cli(), HashMap::from([(green.clone(), selection)]));
+        let engine = T3Engine::new(client, HashMap::from([(green.clone(), selection)]));
         engine
-            .register(&green, &ProviderStart { program: program.clone() })
+            .register(&green, &ProviderStart { program: program.clone() }, lab.dir())
             .await
             .expect("register");
         let operator = lab.operator().await;

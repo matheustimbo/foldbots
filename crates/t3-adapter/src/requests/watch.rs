@@ -6,8 +6,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::{
-    EndedRequest, GivenAnswer, PendingRequest, RequestRecord, RequestStatus, TurnItem, one_per_id,
-    pending,
+    CreatedAt, EndedRequest, GivenAnswer, PendingRequest, RequestRecord, RequestStatus,
+    ResponseCapability, TurnItem, one_per_id, pending,
 };
 use crate::ids::{RunId, RuntimeRequestId, ThreadId};
 
@@ -118,6 +118,19 @@ impl RequestStreamItem {
             _ => &[],
         };
         records.iter().filter_map(RequestRecord::ended)
+    }
+
+    /// The requests this item tells of that no turn waits for, ended ones too, and when each was asked.
+    pub(crate) fn asides(&self) -> impl Iterator<Item = (&RuntimeRequestId, &CreatedAt)> {
+        let records = match &self.0 {
+            Part::Snapshot { records, .. } => &records[..],
+            Part::Record { record, .. } => std::slice::from_ref(record),
+            _ => &[],
+        };
+        let aside =
+            |record: &&RequestRecord| record.response_capability == ResponseCapability::Message;
+        let told = records.iter().filter(aside);
+        told.map(|record| (&record.id, &record.created_at))
     }
 
     /// The turns of the requests this item tells of, ended ones too.

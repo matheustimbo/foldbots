@@ -1,5 +1,4 @@
-//! `T3Engine`, the broker's engine, against a fake T3 Code socket and a stand-in `t3` command:
-//! what it asks and how it reads the answers. The answers are in the shapes the contract suite
+//! `T3Engine`, the broker's engine, against a fake T3 Code socket: what it asks and how it reads the answers. The answers are in the shapes the contract suite
 //! pins against real servers (`engine_contract` in `contract.rs`).
 
 use crate::fake;
@@ -7,13 +6,11 @@ use crate::fake;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use broker::{BotId, Engine, EngineError, Launch, ProjectId, Role, Slot, ThreadId};
 use fake::*;
 use serde_json::{Value, json};
 use t3_adapter::T3Client;
-use t3_adapter::cli::{MAX_CLI_OUTPUT, T3Cli};
 use t3_adapter::command::ModelSelection;
 use t3_adapter::engine::T3Engine;
 use t3_adapter::ids::ProviderInstanceId;
@@ -52,6 +49,7 @@ async fn socket(answer: Answer) -> (T3Client, Asked) {
                     .unwrap_or_else(PoisonError::into_inner)
                     .push((tag.clone(), payload.clone()));
                 let reply = match answer(&tag, &payload) {
+                    Ok(items) if tag == "orchestration.subscribeShell" => chunk(&id, items),
                     Ok(value) => success(&id, value),
                     Err(cause) => json!({ "_tag": "Exit", "requestId": id,
                                           "exit": { "_tag": "Failure", "cause": cause } }),
@@ -67,46 +65,13 @@ async fn socket(answer: Answer) -> (T3Client, Asked) {
     (client, asked)
 }
 
-/// A stand-in `t3` that writes its arguments to `args`, one per line, and prints `out`.
-fn stand_in(dir: &Path) -> T3Cli {
-    let script = dir.join("t3");
-    std::fs::write(
-        &script,
-        "#!/bin/sh\n[ \"$1\" != probe ] || exit 0\n\
-         for a in \"$@\"; do echo \"$a\"; done > \"$ARGS_FILE\"\n\
-         cat \"$OUT_FILE\"\necho noise >&2\nexit \"$(cat \"$CODE_FILE\" 2>/dev/null || echo 0)\"\n",
-    )
-    .expect("script");
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .expect("mode");
-    // A test thread that forks while this one writes the script keeps it open for writing until
-    // the child execs, and running it fails with ETXTBSY until then.
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    while let Err(error) = std::process::Command::new(&script).arg("probe").status() {
-        assert!(
-            error.kind() == std::io::ErrorKind::ExecutableFileBusy
-                && std::time::Instant::now() < deadline,
-            "the stand-in does not run: {error}"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    T3Cli::new(&script, dir)
-        .var("ARGS_FILE", dir.join("args"))
-        .var("OUT_FILE", dir.join("out"))
-        .var("CODE_FILE", dir.join("code"))
-}
-
 struct Lab {
-    _dir: tempfile::TempDir,
-    root: PathBuf,
     engine: T3Engine,
     asked: Asked,
 }
 
 impl Lab {
     async fn new(answer: Answer) -> Self {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path().to_owned();
         let (client, asked) = socket(answer).await;
         let runs_as = HashMap::from([(
             BotId::new("green"),
@@ -115,25 +80,8 @@ impl Lab {
                 model: "claude-haiku-5-5".into(),
             },
         )]);
-        let engine = T3Engine::new(client, stand_in(&root), runs_as);
-        Self {
-            _dir: dir,
-            root,
-            engine,
-            asked,
-        }
-    }
-
-    fn prints(&self, out: &[u8]) {
-        std::fs::write(self.root.join("out"), out).expect("out");
-    }
-
-    fn args(&self) -> Vec<String> {
-        std::fs::read_to_string(self.root.join("args"))
-            .expect("args")
-            .lines()
-            .map(str::to_owned)
-            .collect()
+        let engine = T3Engine::new(client, runs_as);
+        Self { engine, asked }
     }
 }
 
@@ -173,91 +121,67 @@ fn summary(thread: &str, project: &str) -> Value {
             "modelSelection": { "instanceId": "i" }, "updatedAt": "2026-12-22T00:00:00Z" })
 }
 
+/// What the fake T3 Code sends first on `orchestration.subscribeShell`: every project and thread.
+fn shell(threads: &Value) -> Value {
+    json!([{ "kind": "snapshot", "snapshot": {
+        "projects": [{ "id": "p-green", "title": "Green" }, { "id": "p-blue", "title": "Blue" }],
+        "threads": threads,
+    } }])
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_listing_reads_the_shape_t3_code_prints() {
-    let lab = Lab::new(unused).await;
-    lab.prints(
-        json!([
-            { "threadId": "t-1", "projectId": "p-green", "title": "One", "status": "idle" },
-            { "threadId": "../x", "projectId": "p-green", "title": "Not an id" },
-            { "threadId": "t-elsewhere", "projectId": "p-blue", "title": "Another project" },
-        ])
-        .to_string()
-        .as_bytes(),
-    );
-    let listed = lab
-        .engine
-        .threads(&project("p-green"), Slot::untracked())
-        .await
-        .expect("listed");
+async fn a_listing_reads_the_shape_t3_code_sends() {
+    let lab = Lab::new(|tag, _| match tag {
+        "orchestration.subscribeShell" => Ok(shell(&json!([
+            { "id": "t-1", "projectId": "p-green", "title": "One", "status": "idle" },
+            { "id": "../x", "projectId": "p-green", "title": "Not an id" },
+            { "id": "t-elsewhere", "projectId": "p-blue", "title": "Another project" },
+        ]))),
+        _ => unused(tag, &Value::Null),
+    })
+    .await;
+    let of = async |id: &str| lab.engine.threads(&project(id), Slot::untracked()).await;
+    let listed = of("p-green").await.expect("listed");
     let shown: Vec<_> = listed
         .iter()
         .map(|t| (t.id.as_str(), t.title.as_str()))
         .collect();
     assert_eq!(shown, [("t-1", "One")]);
     assert_eq!(
-        lab.args(),
-        [
-            "thread",
-            "list",
-            "--project=p-green",
-            "--json",
-            "--base-dir"
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .chain([lab.root.display().to_string()])
-        .collect::<Vec<_>>()
+        lab.asked.all(),
+        [("orchestration.subscribeShell".to_owned(), json!({}))]
     );
-    assert!(lab.asked.all().is_empty(), "a listing uses no socket call");
-
-    // T3 Code makes no thread without a title (contract: `a_listing_has_the_shape_the_engine_
-    // reads`), as a read's summary requires one: an entry without one is not T3 Code's shape.
-    for entry in [
-        json!({ "threadId": "t-2", "projectId": "p-green", "title": null }),
-        json!({ "threadId": "t-3", "projectId": "p-green" }),
-    ] {
-        lab.prints(json!([entry]).to_string().as_bytes());
-        assert_eq!(
-            lab.engine
-                .threads(&project("p-green"), Slot::untracked())
-                .await,
-            Err(EngineError),
-            "{entry}"
-        );
-    }
-    lab.prints(br#"[{ "projectId": "p-green", "title": "no id" }]"#);
-    assert_eq!(
-        lab.engine
-            .threads(&project("p-green"), Slot::untracked())
-            .await,
-        Err(EngineError)
-    );
-    lab.prints(b"{}");
-    assert_eq!(
-        lab.engine
-            .threads(&project("p-green"), Slot::untracked())
-            .await,
-        Err(EngineError)
-    );
+    // A project T3 Code does not have is not one with no thread.
+    assert_eq!(of("p-nowhere").await, Err(EngineError));
 }
 
+/// T3 Code makes no thread without a title (contract: `a_listing_has_the_shape_the_engine_reads`),
+/// as a read's summary requires one: an entry without one is not T3 Code's shape.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_listing_past_the_output_bound_fails() {
-    let lab = Lab::new(unused).await;
-    let mut out = b"[]".to_vec();
-    out.resize(MAX_CLI_OUTPUT, b' ');
-    lab.prints(&out);
-    assert_eq!(
-        lab.engine.threads(&project("p"), Slot::untracked()).await,
-        Ok(Vec::new())
-    );
-    out.push(b' ');
-    lab.prints(&out);
-    assert_eq!(
-        lab.engine.threads(&project("p"), Slot::untracked()).await,
-        Err(EngineError)
-    );
+async fn a_listing_of_another_shape_fails() {
+    let answers: [Answer; 5] = [
+        |_, _| {
+            Ok(shell(
+                &json!([{ "id": "t", "projectId": "p-green", "title": null }]),
+            ))
+        },
+        |_, _| Ok(shell(&json!([{ "id": "t", "projectId": "p-green" }]))),
+        |_, _| {
+            Ok(shell(
+                &json!([{ "projectId": "p-green", "title": "no id" }]),
+            ))
+        },
+        |_, _| Ok(json!([{ "kind": "other" }])),
+        unused,
+    ];
+    for (n, answer) in answers.into_iter().enumerate() {
+        let lab = Lab::new(answer).await;
+        let listed = lab
+            .engine
+            .threads(&project("p-green"), Slot::untracked())
+            .await;
+        assert_eq!(listed, Err(EngineError), "answer {n}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -434,117 +358,11 @@ async fn a_launch_whose_thread_is_not_created_sends_no_message() {
     assert_eq!(lab.asked.all().len(), 1);
 }
 
-/// The `t3` processes in `pids` that are still alive.
-fn alive(pids: &Path) -> usize {
-    std::fs::read_to_string(pids)
-        .unwrap_or_default()
-        .lines()
-        .filter(|pid| {
-            std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .ok()
-                .and_then(|stat| stat.rsplit(") ").next().map(|rest| !rest.starts_with('Z')))
-                .unwrap_or(false)
-        })
-        .count()
-}
-
-fn started(pids: &Path) -> usize {
-    std::fs::read_to_string(pids)
-        .unwrap_or_default()
-        .lines()
-        .count()
-}
-
-/// A bot that hangs up on listing after listing, against a `t3` that ignores SIGTERM, never has
-/// more `t3` processes alive than the broker's bound: a hung-up call's process counts until it
-/// is gone.
-#[tokio::test(flavor = "multi_thread")]
-async fn hang_ups_never_leave_more_t3_processes_than_the_bound() {
-    use node::ToolsEndpoint;
-    let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
-    let script = root.join("t3");
-    std::fs::write(
-        &script,
-        "#!/bin/sh\n[ \"$1\" != probe ] || exit 0\ntrap '' TERM\n\
-         echo $$ >> \"$PIDS_FILE\"\nexec /usr/bin/sleep 300\n",
-    )
-    .expect("script");
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .expect("mode");
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    while let Err(error) = std::process::Command::new(&script).arg("probe").status() {
-        assert!(
-            error.kind() == std::io::ErrorKind::ExecutableFileBusy
-                && std::time::Instant::now() < deadline,
-            "the stand-in does not run: {error}"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let pids = root.join("pids");
-    let cli = T3Cli::new(&script, root).var("PIDS_FILE", &pids);
-    let (client, _) = socket(unused).await;
-    let engine = T3Engine::new(client, cli, HashMap::new());
-    let policy = root.join("policy.json");
-    std::fs::write(
-        &policy,
-        r#"{"format":1,"revision":1,"bots":{"green":{"launch_budget":0,
-            "projects":{"p-green":["read"]}}}}"#,
-    )
-    .expect("policy");
-    let (broker, loaded) =
-        broker::Broker::open(&policy, engine, broker::Timing::default()).expect("timing");
-    loaded.expect("policy loads");
-    let green = BotId::new("green");
-    let listing = || {
-        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                           "params": { "name": "thread_list", "arguments": {} } });
-        http::Request::post("/mcp")
-            .header("content-type", "application/json")
-            .header("accept", "application/json")
-            .body(bytes::Bytes::from(body.to_string()))
-            .expect("request")
-    };
-
-    let mut most = 0;
-    for _ in 0..16 {
-        let before = started(&pids);
-        let call = broker.call(&green, listing());
-        // Hang up once the call's `t3` has started, or take the refusal of a call that never
-        // started one.
-        tokio::select! {
-            _ = call => {}
-            () = async {
-                while started(&pids) == before {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            } => {}
-        }
-        most = most.max(alive(&pids));
-    }
-    // Every process goes, SIGKILL after the grace, before the test ends.
-    let gone = std::time::Instant::now() + Duration::from_secs(10);
-    while alive(&pids) > 0 && std::time::Instant::now() < gone {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(alive(&pids), 0, "a stopped t3 is still alive");
-    assert!(
-        most <= broker::MAX_ENGINE_CALLS_PER_BOT,
-        "{most} t3 processes alive at once"
-    );
-    let busy = broker
-        .decisions()
-        .iter()
-        .filter(|d| d.verdict == broker::Verdict::Refused(broker::Reason::Busy))
-        .count();
-    assert!(busy > 0, "the bound never held a call back");
-}
-
 /// T3 Code's settings as it writes them: an owner's instance in an odd key order, with `null`
 /// fields, a 20-digit integer, a field of a type the adapter's own type would refuse (`enabled`
 /// as a string) and spacing of its own; a bot's instance a node registered earlier; and one named
 /// for a bot with no binary.
-const SETTINGS: &str = r#"{"providerInstances":{"claudeAgent_owner":{"zeta":null,"enabled":"yes","driver":"claudeAgent", "count":12345678901234567890123,"config":{"launchArgs":{"nested":[true,null,1.5]},"binaryPath":"/usr/bin/claude","homePath":null}},"claudeAgent_foldbots_blue":{"driver":"claudeAgent","enabled":true,"config":{"binaryPath":"/srv/run/blue/provider"}},"claudeAgent_foldbots_nobinary":{"driver":"claudeAgent","enabled":true}},"other":1}"#;
+const SETTINGS: &str = r#"{"providerInstances":{"claudeAgent_owner":{"zeta":null,"enabled":"yes","driver":"claudeAgent", "count":12345678901234567890123,"config":{"launchArgs":{"nested":[true,null,1.5]},"binaryPath":"/usr/bin/claude","homePath":null}},"claudeAgent_foldbots_blue":{"driver":"claudeAgent","enabled":true,"displayName":"FoldBots, só para o bot: Azul","config":{"binaryPath":"/srv/run/blue/provider"}},"claudeAgent_foldbots_nobinary":{"driver":"claudeAgent","enabled":true}},"other":1}"#;
 
 /// A socket that answers `server.getSettings` with `settings`, written as is, and records each
 /// `server.updateSettings` request as the text the adapter sent. `refuse` fails each write.
@@ -592,11 +410,9 @@ async fn settings_socket(settings: &'static str, refuse: bool) -> (T3Client, Ask
 }
 
 /// An engine over [`settings_socket`], with the text of each settings write it sends.
-async fn settings_lab(refuse: bool) -> (T3Engine, Asked, tempfile::TempDir) {
-    let dir = tempfile::tempdir().expect("tempdir");
+async fn settings_lab(refuse: bool) -> (T3Engine, Asked) {
     let (client, writes) = settings_socket(SETTINGS, refuse).await;
-    let engine = T3Engine::new(client, stand_in(dir.path()), HashMap::new());
-    (engine, writes, dir)
+    (T3Engine::new(client, HashMap::new()), writes)
 }
 
 /// The text of each settings write.
@@ -618,9 +434,10 @@ fn the_write(asked: &Asked) -> Value {
     frame["payload"].clone()
 }
 
-/// The bot's instance as the engine writes it.
-fn written(program: &str) -> Value {
-    json!({ "driver": "claudeAgent", "enabled": true, "config": { "binaryPath": program } })
+/// The instance of a bot as the engine writes it, shown under `name`.
+fn written(program: &str, name: &str) -> Value {
+    json!({ "driver": "claudeAgent", "enabled": true, "config": { "binaryPath": program },
+            "displayName": name })
 }
 
 fn start(program: &str) -> broker::ProviderStart {
@@ -635,9 +452,13 @@ fn start(program: &str) -> broker::ProviderStart {
 #[tokio::test(flavor = "multi_thread")]
 async fn registering_sends_the_bots_instance_alone() {
     use broker::Provision;
-    let (engine, asked, _dir) = settings_lab(false).await;
+    let (engine, asked) = settings_lab(false).await;
     engine
-        .register(&BotId::new("green"), &start("/srv/run/green/provider"))
+        .register(
+            &BotId::new("green"),
+            &start("/srv/run/green/provider"),
+            Path::new("/srv/project"),
+        )
         .await
         .expect("registered");
     assert_eq!(
@@ -645,13 +466,13 @@ async fn registering_sends_the_bots_instance_alone() {
         json!({ "patch": {}, "providerInstanceMutation": {
             "operation": "create",
             "instanceId": "claudeAgent_foldbots_green",
-            "instance": written("/srv/run/green/provider") } })
+            "instance": written("/srv/run/green/provider", "FoldBots, só para o bot: green") } })
     );
 }
 
 /// An instance under the bot's name that starts another program, or names none, is not this
 /// node's: registering fails, writes nothing, and the instance stays. The node's own instance
-/// is replaced.
+/// is replaced, and keeps the name the owner's app gave it.
 #[tokio::test(flavor = "multi_thread")]
 async fn registering_never_overwrites_an_instance_it_cannot_prove_its_own() {
     use broker::Provision;
@@ -659,17 +480,23 @@ async fn registering_never_overwrites_an_instance_it_cannot_prove_its_own() {
         ("blue", "/srv/other-run/blue/provider"),
         ("nobinary", "/srv/run/nobinary/provider"),
     ] {
-        let (engine, asked, _dir) = settings_lab(false).await;
+        let (engine, asked) = settings_lab(false).await;
         assert_eq!(
-            engine.register(&BotId::new(bot), &start(program)).await,
+            engine
+                .register(&BotId::new(bot), &start(program), Path::new("/srv/project"))
+                .await,
             Err(EngineError),
             "{bot}"
         );
         assert!(writes(&asked).is_empty(), "{bot} wrote");
     }
-    let (engine, asked, _dir) = settings_lab(false).await;
+    let (engine, asked) = settings_lab(false).await;
     engine
-        .register(&BotId::new("blue"), &start("/srv/run/blue/provider"))
+        .register(
+            &BotId::new("blue"),
+            &start("/srv/run/blue/provider"),
+            Path::new("/srv/project"),
+        )
         .await
         .expect("its own, again");
     assert_eq!(
@@ -677,7 +504,7 @@ async fn registering_never_overwrites_an_instance_it_cannot_prove_its_own() {
         json!({ "patch": {}, "providerInstanceMutation": {
             "operation": "upsert",
             "instanceId": "claudeAgent_foldbots_blue",
-            "instance": written("/srv/run/blue/provider") } })
+            "instance": written("/srv/run/blue/provider", "FoldBots, só para o bot: Azul") } })
     );
 }
 
@@ -686,7 +513,7 @@ async fn registering_never_overwrites_an_instance_it_cannot_prove_its_own() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_registrations_are_the_bots_instances_with_their_program() {
     use broker::Provision;
-    let (engine, _asked, _dir) = settings_lab(false).await;
+    let (engine, _asked) = settings_lab(false).await;
     let listed = engine.registered().await.expect("listed");
     let shown: Vec<(&str, &Path)> = listed
         .iter()
@@ -706,7 +533,7 @@ async fn the_registrations_are_the_bots_instances_with_their_program() {
 #[tokio::test(flavor = "multi_thread")]
 async fn withdrawing_removes_the_bots_own_instance_alone() {
     use broker::Provision;
-    let (engine, asked, _dir) = settings_lab(false).await;
+    let (engine, asked) = settings_lab(false).await;
     engine
         .unregister(&BotId::new("blue"), &start("/srv/run/blue/provider"))
         .await
@@ -717,7 +544,7 @@ async fn withdrawing_removes_the_bots_own_instance_alone() {
             "operation": "remove", "instanceId": "claudeAgent_foldbots_blue" } })
     );
 
-    let (engine, asked, _dir) = settings_lab(false).await;
+    let (engine, asked) = settings_lab(false).await;
     assert_eq!(
         engine
             .unregister(&BotId::new("blue"), &start("/srv/other/blue/provider"))
@@ -735,10 +562,14 @@ async fn withdrawing_removes_the_bots_own_instance_alone() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_write_fails_registration_and_withdrawal() {
     use broker::Provision;
-    let (engine, _asked, _dir) = settings_lab(true).await;
+    let (engine, _asked) = settings_lab(true).await;
     assert_eq!(
         engine
-            .register(&BotId::new("green"), &start("/srv/run/green/provider"))
+            .register(
+                &BotId::new("green"),
+                &start("/srv/run/green/provider"),
+                Path::new("/srv/project")
+            )
             .await,
         Err(EngineError)
     );

@@ -11,6 +11,8 @@
 //! | The message that has the bot go on with a task, and the command that sends it | the message that began the task, the bot, and the number of the try |
 //! | The commands that put the thread's instance, mode and title right | the thread, and when it last changed |
 //! | The owner's answer to a request, and this program's refusal of one | the thread, and T3 Code's id of the request |
+//! | The message that an answer goes as, and the command that sends it | the same |
+//! | What puts a question aside whose answer went, once T3 Code refused that too often | the same, and the moment: once more does no harm |
 //! | The end of a turn, for a request it waits for | the thread, and T3 Code's id of the request |
 //! | The end of a turn, for any other reason | T3 Code's id of the turn |
 //! | The stop of a thread, for a turn without an id | the thread, and when it last changed |
@@ -138,6 +140,21 @@ pub(super) fn request(thread: &ThreadId, id: &RuntimeRequestId) -> Key {
     Key::parse(&id).unwrap_or_else(|_| unreachable!("32 hexadecimal digits are a key"))
 }
 
+/// The message that the owner's answer to this request goes as, where it does not go as an answer.
+pub(super) fn answer(request: &Key) -> OwnerMessage {
+    OwnerMessage(format!("answer {}", request.as_str()))
+}
+
+/// What T3 Code begins the id of the message with that it makes itself of an answer to a question that no turn
+/// waits for. Its id of the request follows, and nothing after that.
+const ASYNC_ANSWER: &str = "async-answer:";
+
+/// The request that a message answers which T3 Code made itself.
+pub(super) fn answered_there(message: &MessageId) -> Option<RuntimeRequestId> {
+    let request = message.as_str().strip_prefix(ASYNC_ANSWER)?;
+    Some(RuntimeRequestId::new(request))
+}
+
 /// What a command does, as part of its id: two commands for one thing never share one.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Does {
@@ -262,6 +279,8 @@ mod tests {
         let asked =
             |thread: &str, id: &str| request(&ThreadId::new(thread), &RuntimeRequestId::new(id));
         assert_eq!(asked("t", "r").as_str(), "6e1015bb913844948969037c5994c9a5");
+        let sent = message(&answer(&asked("t", "r")), 1);
+        assert_eq!(sent.as_str(), "foldbots-2035824896f3887b023ae22af75d0ae2");
         // T3 Code may name a request in two threads alike.
         assert_ne!(asked("t", "r"), asked("t2", "r"));
         assert_ne!(asked("t", "r"), asked("t", "r2"));

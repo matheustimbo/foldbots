@@ -177,8 +177,9 @@ pub struct Two {
 
 impl Two {
     pub async fn new() -> Self {
-        let lab = Lab::new().await;
-        // The node registers its bots by itself.
+        let mut lab = Lab::new().await;
+        // The node registers its bots by itself, and has its own gate.
+        lab.gate = None;
         lab.t3.state().instances.clear();
         for folder in [
             "home",
@@ -227,7 +228,7 @@ impl Two {
     fn central(&self, over: Value) {
         let at = |path| self.lab.at(path);
         let mut all = json!({
-            "engine": { "node": at("seen.json"), "session": at("owner/session") }
+            "engine": { "node": at("seen.json") }
         });
         for (field, value) in over.as_object().expect("fields") {
             all[field] = value.clone();
@@ -428,10 +429,9 @@ async fn a_bot_made_from_the_app_answers_its_first_message_beside_those_of_the_f
         .find(|p| p["projectId"] == thread["projectId"]);
     let project = project.expect("a project of its own");
     assert_eq!(project["workspaceRoot"], record["now"]["folder"]);
-    assert_eq!(
-        two.lab.t3.state().instances[&instance(pipa)],
-        two.lab.registered(pipa)
-    );
+    let mut own = two.lab.registered(pipa);
+    own["displayName"] = json!("FoldBots, só para o bot: Pipa");
+    assert_eq!(two.lab.t3.state().instances[&instance(pipa)], own);
 
     // The node was told what is forbidden before anything else, and nothing was asked but this.
     assert_eq!(two.between.kinds(), ["forbid", "list", "make", "keep"]);
@@ -688,7 +688,6 @@ async fn a_node_started_again_is_told_what_is_forbidden_before_it_makes_a_bot() 
         "central/store",
         "central/store/central.db",
         "central/central.json",
-        "owner/session",
     ]
     .map(|own| two.lab.at(own))
     .into();
@@ -1246,7 +1245,7 @@ async fn a_record_the_node_cannot_read_is_told_on_the_terminal_alone() {
 /// Today's files: nothing is offered of the computer, nothing is said of it, and the bots work as they did.
 #[tokio::test]
 async fn a_node_without_the_section_leaves_everything_as_it_is_today() {
-    let two = Two::new().await;
+    let mut two = Two::new().await;
     for name in ["node.json", "seen.json"] {
         let path = two.lab.at(name);
         let mut file: Value =
@@ -1254,9 +1253,7 @@ async fn a_node_without_the_section_leaves_everything_as_it_is_today() {
         file.as_object_mut().expect("fields").remove("app");
         super::file(&path, &file.to_string(), 0o600);
     }
-    for bot in ["lia", "teo"] {
-        two.lab.register(bot);
-    }
+    two.lab.opens_the_gate().await;
     let server = two.lab.server().await;
     let mut owner = Owner::open(server.addr()).await;
     let state = owner.client.state().await;
@@ -1295,10 +1292,11 @@ pub fn told(over: impl FnOnce(&mut AppBot)) -> AppBot {
 /// nothing, one that is paused gets nothing, and the other bot hears none of it.
 #[tokio::test]
 async fn a_bot_goes_on_by_the_last_word_of_it() {
-    let two = Two::new().await;
-    for bot in ["lia", "teo"] {
-        two.lab.register(bot);
-    }
+    let mut two = Two::new().await;
+    two.lab.opens_the_gate().await;
+    // Where the service says that the bot works.
+    let folder = two.lab.at("home/Projetos");
+    two.lab.registers("lia", &folder).await;
     let inside = Inside::over(&two.lab, "seen.json").await;
     let mut owner = Owner::open(inside.central.addr()).await;
     let channel = vec![ch(&owner.channel("lia").await)];

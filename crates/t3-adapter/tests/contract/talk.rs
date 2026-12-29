@@ -56,6 +56,12 @@ raw!(RawCommand, "orchestration.dispatchCommand");
 raw!(RawProject, "projects.mutate");
 raw!(RawThread, "orchestration.getThreadProjection");
 
+#[path = "gate.rs"]
+mod gate;
+// Behind the macro, which it uses.
+#[path = "threads.rs"]
+mod threads;
+
 fn outside() -> Value {
     json!({ "instanceId": OUTSIDE, "model": MODEL })
 }
@@ -124,7 +130,7 @@ struct Talk {
     lab: Lab,
     bot: Bot,
     node: Option<Child>,
-    /// The token `foldbots-server` holds.
+    /// The one session of T3 Code, which `foldbots-node` holds.
     token: String,
     /// The test itself gave the instance outside something to hear.
     outside_may_hear: bool,
@@ -147,10 +153,8 @@ impl Talk {
         let of_node = [
             Scope::OrchestrationRead,
             Scope::OrchestrationOperate,
-            Scope::SettingsWrite,
             Scope::ProvidersManage,
         ];
-        let of_server = [Scope::OrchestrationRead, Scope::OrchestrationOperate];
         let at = |path: &str| lab.dir().join(path);
         for folder in ["run", "owner", "stand-in", "central"] {
             private(&at(folder));
@@ -172,7 +176,13 @@ impl Talk {
         private(&at("outside/home"));
         write(&at("outside/claude"), &recorder(), 0o755);
         lab.allow_stand_in_instance(OUTSIDE);
-        let admin = lab.client(&of_node).await;
+        // The owner, who may change every setting.
+        let owners = [
+            Scope::OrchestrationRead,
+            Scope::SettingsWrite,
+            Scope::ProvidersManage,
+        ];
+        let admin = lab.client(&owners).await;
         for change in [
             json!({ "patch": {}, "providerInstanceMutation": {
                 "operation": "upsert", "instanceId": OUTSIDE,
@@ -189,8 +199,6 @@ impl Talk {
         let reach = json!({ "launch_budget": 0, "projects": { bot.project.as_str(): ["read"] } });
         let policy = json!({ "format": 1, "revision": 1, "bots": { BOT: reach } });
         write(&at("policy.json"), &policy.to_string(), 0o600);
-        let cli = format!("#!/bin/sh\nexec '{}' \"$@\"\n", lab.bin.path.display());
-        write(&at("owner/t3"), &cli, 0o700);
         let node_token = lab.session_text(&of_node).await;
         write(&at("owner/node-session"), &node_token, 0o600);
         let node = json!({
@@ -206,15 +214,12 @@ impl Talk {
             "engine": {
                 "endpoint": lab.endpoint().url().as_str(),
                 "session": at("owner/node-session"),
-                "cli": at("owner/t3"),
                 "base_dir": lab.profile(),
                 "model": MODEL,
             },
         });
         write(&at("node.json"), &node.to_string(), 0o600);
 
-        let token = lab.session_text(&of_server).await;
-        write(&at("owner/central-session"), &token, 0o600);
         let central = json!({
             "store": at("central/store/central.db"),
             "listen": "127.0.0.1:0",
@@ -227,7 +232,7 @@ impl Talk {
                     "mouth": "smile", "cheek": "spot", "temperament": "calm"
                 }
             }],
-            "engine": { "node": at("node.json"), "session": at("owner/central-session") },
+            "engine": { "node": at("node.json") },
         });
         write(&at("central/central.json"), &central.to_string(), 0o600);
         private(&at("central/store"));
@@ -236,7 +241,7 @@ impl Talk {
             lab,
             bot,
             node: None,
-            token,
+            token: node_token,
             outside_may_hear: false,
         }
     }
@@ -724,7 +729,7 @@ async fn a_conversation_goes_on_after_t3_code_was_killed() {
 }
 
 /// The node service is killed while the bot writes, and starts again. The turn in the air goes on to
-/// its end or is told as cut, and the next message is answered.
+/// its end meanwhile, unseen in the app, which has all of it once the node service is back.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn a_conversation_goes_on_after_the_node_service_was_killed() {
@@ -734,7 +739,10 @@ async fn a_conversation_goes_on_after_the_node_service_was_killed() {
         talk.play(&mut owner, "talk", &steps).await;
         owner.until_reads(BOT, growing_like(&first)).await;
         talk.kill_node().await;
+        // The way to T3 Code went with it.
+        owner.until_it(BOT, BotActivity::Paused).await;
         talk.cue("two");
+        talk.start_node().await;
         let read = owner
             .until_reads(BOT, |read| read[0].state != MessageState::Writing)
             .await;
@@ -743,7 +751,6 @@ async fn a_conversation_goes_on_after_the_node_service_was_killed() {
             read[0].state
         );
         assert_eq!(read, [Said::whole(&all)]);
-        talk.start_node().await;
         let answer = [says("n", "Still here."), ends(None)];
         talk.play(&mut owner, "again", &answer).await;
         owner
@@ -754,7 +761,7 @@ async fn a_conversation_goes_on_after_the_node_service_was_killed() {
     .await;
 }
 
-/// Before the node service registered the bot, T3 Code gets nothing of what the owner writes.
+/// Before the node service runs and registered the bot, T3 Code gets nothing of what the owner writes.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn a_message_waits_for_a_bot_that_is_not_registered() {
@@ -765,7 +772,7 @@ async fn a_message_waits_for_a_bot_that_is_not_registered() {
         owner.until_it(BOT, BotActivity::Paused).await;
         let answer = [says("n", "Here."), ends(None)];
         talk.play(&mut owner, "wait", &answer).await;
-        server.says("its provider instance is not registered").await;
+        server.says("the node service does not answer").await;
         tokio::time::sleep(Duration::from_secs(3)).await;
         let client = talk.lab.operator().await;
         let found = client
