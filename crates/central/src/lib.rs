@@ -601,8 +601,8 @@
 //! time of an answer (`answered_within`), because a phone may be slow.
 //!
 //! **Where one waits.** In the table `uploads`, for 24 hours (`upload_life`) and with its device, whichever ends first. 32 wait at
-//! once (`uploads_waiting`), and with one more the oldest goes. They count for what the files may take. Nobody can ask for one there, not even the
-//! device that sent it.
+//! once (`uploads_waiting`), and one more takes the place of the oldest, if that one waited for an hour
+//! (`upload_kept`). They count for what the files may take. Nobody can ask for one there, not even the device that sent it.
 //!
 //! **How it gets into a message.** The transaction that writes the message moves the bytes, so a kill leaves a message with all
 //! its pictures, or the pictures waiting and no message. The text gets a 📷 for each at its end, which stands for it
@@ -799,7 +799,7 @@
 //! | `POST /pair` | Lets a device in, with `web` or without. The statuses are the contract's (`EntryRefusal`) |
 //! | `POST /session` | 204 for an authorised device, 401 with the reason for another |
 //! | `POST /file` | [A file a bot shows](#the-files-a-bot-shows): 200 with the bytes. 401 as `/session`, 404 when it is not there, did not come or went, and 503 while 4 are on their way (`downloads`) |
-//! | `POST /upload` | [A picture of the owner's](#the-pictures-of-the-owner): 200 with its reference. 401 without a credential, before the body is read. 413 past 512 KiB, 415 for what is no picture, 507 when 32 wait or the files have no room, and 503 while 2 are on their way (`uploads`) or the version changes |
+//! | `POST /upload` | [A picture of the owner's](#the-pictures-of-the-owner): 200 with its reference. 401 without a credential, before the body is read. 413 past 512 KiB, 415 for what is no picture, 507 when 32 wait that came within the hour or the files have no room, and 503 while 2 are on their way (`uploads`) or the version changes |
 //! | One of these four, from an origin that may not connect | 403 |
 //! | One of the first three, with a body past 1 KiB (`entry_body`) | 413 |
 //! | `/pair` or `/session`, with a right code or credential, while 16 such wait for the store (`entries`), or when the store fails | 503. It says nothing of the device |

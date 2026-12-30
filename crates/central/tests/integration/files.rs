@@ -563,7 +563,9 @@ async fn unused_uploads_have_a_count_and_a_lifetime() {
     for _ in 2..32 {
         assert_eq!(upload(&world, "web", &bytes).await.status, 200);
     }
-    // What a device left behind keeps no other out: the oldest goes.
+    // Each may be of a message that is about to go. After an hour, what a device left behind keeps no other out.
+    assert_eq!(upload(&world, "phone", &bytes).await.status, 507);
+    world.pass(Duration::from_secs(3601));
     let own = uploaded(&world, "phone", &bytes).await;
     assert_eq!(
         web.ask(with("", vec![first])).await,

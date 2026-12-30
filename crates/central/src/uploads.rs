@@ -27,9 +27,15 @@ pub fn save(
         return Ok(None);
     }
     if count >= limits.uploads_waiting as i64 {
-        // What a send that failed left behind keeps nobody out. Whose it was sends it again.
-        let oldest = "DELETE FROM uploads WHERE rowid = (SELECT min(rowid) FROM uploads)";
-        tx.sql.execute(oldest, [])?;
+        // What a send that failed left behind keeps nobody out for long. A newer one may be of a message about to go.
+        let left = tx
+            .age
+            .saturating_sub(crate::clock::millis(limits.upload_kept));
+        let oldest =
+            "DELETE FROM uploads WHERE rowid = (SELECT min(rowid) FROM uploads) AND since <= ?1";
+        if tx.sql.execute(oldest, [left])? == 0 {
+            return Ok(None);
+        }
     }
     let reference = AttachmentRef {
         attachment_id: AttachmentId(new_id("file")),

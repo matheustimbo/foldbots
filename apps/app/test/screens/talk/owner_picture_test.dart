@@ -70,7 +70,10 @@ void main() {
       await tester.tap(find.descendant(of: find.byType(Composer), matching: find.byType(EditableText)));
       await tester.pump();
       await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
-      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV);
+      await tester.pumpAndSettle();
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
       await tester.pumpAndSettle();
       final field = tester.widget<EditableText>(

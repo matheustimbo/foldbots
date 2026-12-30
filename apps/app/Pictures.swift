@@ -78,9 +78,11 @@ private func readPhoto(_ url: URL) throws -> FlutterStandardTypedData {
 private let filesOnly: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
 
 /// Whether a paste is of pictures and not of text. A text that was copied with a picture of it, as from a table, is text.
+/// With an address too it is a picture that a browser copied, and the text is that address.
 private func hasPictures(_ pasteboard: NSPasteboard) -> Bool {
   pasteboard.canReadObject(forClasses: [NSURL.self], options: filesOnly)
-    || pasteboard.availableType(from: [.png]) != nil && pasteboard.availableType(from: [.string]) == nil
+    || pasteboard.availableType(from: [.png]) != nil
+      && (pasteboard.availableType(from: [.string]) == nil || pasteboard.availableType(from: [.URL]) != nil)
 }
 #endif
 

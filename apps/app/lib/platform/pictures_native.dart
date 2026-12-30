@@ -25,13 +25,14 @@ Future<void> _paste(void Function(Future<List<Uint8List>> Function()) receive) a
 VoidCallback listen(void Function(Future<List<Uint8List>> Function()) receive, bool Function() focused) {
   if (defaultTargetPlatform != TargetPlatform.macOS) return () {};
   KeyEventResult key(KeyEvent event) {
-    if (event is! KeyDownEvent ||
+    if (event is KeyUpEvent ||
         event.logicalKey != LogicalKeyboardKey.keyV ||
         !HardwareKeyboard.instance.isMetaPressed ||
         !focused()) {
       return KeyEventResult.ignored;
     }
-    unawaited(_paste(receive));
+    // Held down, it pastes once: the field would paste the text of what is a picture.
+    if (event is KeyDownEvent) unawaited(_paste(receive));
     return KeyEventResult.handled;
   }
 

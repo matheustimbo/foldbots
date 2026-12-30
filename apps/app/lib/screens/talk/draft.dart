@@ -36,8 +36,9 @@ final class Photo {
   AttachmentRef? _sent;
   DateTime? _at;
 
-  /// The service keeps one for a day. One that waited half of it is sent again.
-  AttachmentRef? get sent => _at != null && DateTime.now().difference(_at!) < const Duration(hours: 12) ? _sent : null;
+  /// The service keeps one for an hour at least. One that waited half of it is sent again.
+  AttachmentRef? get sent =>
+      _at != null && DateTime.now().difference(_at!) < const Duration(minutes: 30) ? _sent : null;
   set sent(AttachmentRef? sent) {
     _sent = sent;
     _at = DateTime.now();

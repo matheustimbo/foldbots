@@ -113,17 +113,18 @@ class ComposerState extends State<Composer> {
     final text = talk.draft.text;
     final who = _who(talk.state);
     setState(() => _busy = true);
+    final sent = <AttachmentRef>[];
     try {
       for (final (i, image) in _photos.indexed) {
         setState(() => _note = '${_p.uploading} ${i + 1}/${_photos.length}…');
-        image.sent ??= await talk.client.upload(image.bytes);
+        sent.add(image.sent ??= await talk.client.upload(image.bytes));
         if (!mounted || talk != _talk) return;
       }
       if (text != talk.draft.text || talk.draft.to is! ToTalk || who != _who(talk.state)) {
         _note = _p.changed;
         return;
       }
-      _send(_post);
+      _send((text) => _post(text, sent));
     } on Object {
       if (mounted) _note = _p.uploadFailed;
     } finally {
@@ -206,14 +207,14 @@ class ComposerState extends State<Composer> {
     if (wasInLine && _who(_talk.state) == null) _talk.field.requestFocus();
   }
 
-  Sent _post(String text) {
+  Sent _post(String text, [List<AttachmentRef> pictures = const []]) {
     final shown = _who(_talk.state);
     _answerers.catchUp();
     final who = _who(_talk.state);
     if (who?.isLost ?? false) return Held(channelEditorWords.who.notSent);
     // The owner has not seen yet who would get it.
     if (who != shown) return Held(channelEditorWords.who.changedElsewhere);
-    final sent = _talk.post(text, to: who?.to, attachments: [for (final photo in _photos) ?photo.sent]);
+    final sent = _talk.post(text, to: who?.to, attachments: pictures);
     if (sent is Went) {
       _photos.clear();
       _line.currentState?.close();

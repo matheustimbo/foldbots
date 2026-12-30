@@ -98,4 +98,22 @@ expect(leaves(file("cut.jpg", Data(small.prefix(20)))) == nil, "the start of a p
 expect(leaves(file("other.png", grey(8, 8, .tiff))) == nil, "a kind that is not on the list does not leave")
 expect(leaves(made) == nil, "a folder does not leave")
 
+/// Whether a paste is of pictures, with that on a pasteboard of its own.
+private func pastes(_ items: [NSPasteboard.PasteboardType: Data]) -> Bool {
+  let pasteboard = NSPasteboard.withUniqueName()
+  defer { pasteboard.releaseGlobally() }
+  pasteboard.declareTypes(Array(items.keys), owner: nil)
+  for (type, data) in items { pasteboard.setData(data, forType: type) }
+  return hasPictures(pasteboard)
+}
+
+private let words = Data("https://example.org/a.png".utf8)
+private let picture = grey(8, 8, .png)
+expect(pastes([.png: picture]), "a copied picture is pasted as a picture")
+expect(pastes([.png: picture, .URL: words, .string: words]), "so is one that a browser copied with its address")
+expect(!pastes([.png: picture, .string: words]), "a text with a picture of it is pasted as text")
+expect(!pastes([.URL: words, .string: words]), "a copied link is pasted as text")
+expect(pastes([.fileURL: Data(photos.appendingPathComponent("plain.jpg").absoluteString.utf8), .string: words]),
+       "a copied file is pasted as a picture")
+
 exit(failed ? 1 : 0)
