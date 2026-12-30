@@ -288,8 +288,9 @@ void main() {
     sees(tester, 'Só Tomé');
     await writeAndSend(tester, 'Oi');
     expect(lastTo(client), [botNamed('Tomé')]);
-    // With the keyboard, which has where to go when the line does.
+    // With the keyboard, which has where to go when the line does. The button for a picture is between the two.
     await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);

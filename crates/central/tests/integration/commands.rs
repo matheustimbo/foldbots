@@ -1099,7 +1099,7 @@ async fn a_version_two_client_is_served_as_before() {
 }
 
 /// A service with no computer to ask, as the program is today, says that it speaks version 5 and lists
-/// nothing that a client could make. Every command that takes an ability gets `notOffered`, as the contract
+/// nothing that a client could make of a bot. Every command that takes an ability gets `notOffered`, as the contract
 /// says of one that is not listed, on a connection that stays.
 #[tokio::test]
 async fn a_service_with_no_computer_offers_nothing_of_version_five() {
@@ -1110,7 +1110,8 @@ async fn a_service_with_no_computer_offers_nothing_of_version_five() {
     };
     assert_eq!(w.contract_version, 5);
     let state = client.state().await;
-    assert_eq!(state.abilities, Some(list(vec![])));
+    // The owner's pictures need no computer.
+    assert_eq!(state.abilities, Some(list(vec![Ability::Attachments])));
     assert_eq!(state.computer, None);
     assert_eq!(state.had_bots, Some(true));
     let before = client.state().await.position;

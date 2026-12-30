@@ -105,6 +105,7 @@ final class OpenTalk {
     offered: _offered,
     answered: (requestId) => answeredHere(state, ended(state), requestId),
   );
+  List<Photo> get photos => memory.photos.putIfAbsent(channelId, () => []);
   final field = FocusNode(debugLabel: 'the field of a conversation');
   final title = FocusNode(debugLabel: 'the title of a conversation', skipTraversal: true);
   final logFocus = FocusNode(debugLabel: 'the log of a conversation');
@@ -203,7 +204,7 @@ final class OpenTalk {
   }
 
   /// Only the bots in [to] answer. Null: all of them.
-  Sent post(String text, {List<BotId>? to}) {
+  Sent post(String text, {List<BotId>? to, List<AttachmentRef> attachments = const []}) {
     if (isChanging(state)) {
       toaster.say(t.update.cannotSend);
       return const Held('');
@@ -216,7 +217,7 @@ final class OpenTalk {
     log.toEnd();
     var parts = 0;
     motion.sends(() {
-      final ids = client.postMessage(channelId, text, to: to);
+      final ids = client.postMessage(channelId, text, to: to, attachments: attachments);
       parts = ids.length;
       return ids.lastOrNull;
     });

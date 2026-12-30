@@ -530,6 +530,7 @@ impl<'a> Tx<'a> {
         if self.facts.routines {
             abilities.push(Ability::Routines);
         }
+        abilities.push(Ability::Attachments);
         let state = StateRead {
             position: Uint64(position),
             space: SpaceProfile {

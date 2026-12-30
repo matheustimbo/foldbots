@@ -1,21 +1,89 @@
 @TestOn('browser')
 library;
 
+import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
+import 'dart:typed_data';
 
 import 'package:app/platform/device_web.dart';
+import 'package:app/platform/pictures_web.dart';
 import 'package:app/platform/service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 // The app's own client is driven here, not the one that keeps nothing.
 // ignore: implementation_imports
 import 'package:foldbots_client/src/client.dart' show DrivenClient;
+import 'package:web/web.dart' as web;
 
 import '../screens/update_kit.dart';
 
 /// What only a browser can say of this device. `tool/check.sh` runs it in Chrome.
 void main() {
+  test('the browser removes an EXIF GPS directory before upload', () async {
+    final canvas = web.HTMLCanvasElement()
+      ..width = 8
+      ..height = 8;
+    final jpeg = base64Decode(canvas.toDataURL('image/jpeg').split(',').last);
+    // Little-endian TIFF with a GPS IFD pointer and a north latitude reference.
+    final exif = [
+      ...ascii.encode('Exif'),
+      0,
+      0,
+      73,
+      73,
+      42,
+      0,
+      8,
+      0,
+      0,
+      0,
+      1,
+      0,
+      37,
+      136,
+      4,
+      0,
+      1,
+      0,
+      0,
+      0,
+      26,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      2,
+      0,
+      2,
+      0,
+      0,
+      0,
+      78,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+    ];
+    final photo = Uint8List.fromList([255, 216, 255, 225, 0, exif.length + 2, ...exif, ...jpeg.skip(2)]);
+    final file = web.File([photo.toJS].toJS, 'location.jpg', web.FilePropertyBag(type: 'image/jpeg'));
+    final prepared = await preparePicture(file);
+    expect(prepared.take(2), [255, 216]);
+    expect(latin1.decode(prepared), isNot(contains('Exif')));
+    final svg = web.File(['<svg/>'.toJS].toJS, 'not-a-photo.jpg', web.FilePropertyBag(type: 'image/jpeg'));
+    await expectLater(preparePicture(svg), throwsFormatException);
+  });
+
   test('the browser asks before it leaves the page only while something holds it', () {
     // A browser asks when someone who hears this event says no to it.
     bool asks() => !_window.dispatchEvent(_Event('beforeunload', _EventInit(cancelable: true)));

@@ -35,6 +35,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/014.sql"),
     include_str!("schema/015.sql"),
     include_str!("schema/016.sql"),
+    include_str!("schema/017.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -1123,6 +1124,8 @@ mod tests {
                 ),
                 (13, "SELECT turn, began FROM tasks JOIN turns"),
                 (15, "SELECT for_task FROM turns"),
+                (16, "SELECT picture FROM files JOIN file_bytes"),
+                (17, "SELECT reference FROM uploads"),
             ] {
                 let made = sql.prepare(made).is_ok();
                 assert_eq!(made, version >= step, "step {at}: half a step stayed");

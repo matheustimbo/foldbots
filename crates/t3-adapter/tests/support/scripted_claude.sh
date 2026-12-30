@@ -110,6 +110,7 @@ take() {
     *'"type":"control_cancel_request"'*) note '{"cancel":true}' ;;
     *'"type":"user"'*)
       note '{"user":true}'
+      case "$line" in *'"type":"image"'*'"media_type":"image/png"'*'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'*) note '{"png":true}' ;; esac
       # T3 Code put something of its own at the end, for a link it found in the message.
       case "$line" in *'<assistant_citations>'* | *'<t3_context '*) note '{"opened":true}' ;; esac
       # It made a block of its own of a skill it found named in the message.

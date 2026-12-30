@@ -90,7 +90,7 @@ use central::engine::{
     TurnEnd,
 };
 use central::node::NodeAt;
-use central::{Prepared, Reports, Setup};
+use central::{Pictures, Prepared, Reports, Setup};
 use client_contract::{Acts, BotActivity, BotId, ChannelId, FileMissing, MessageId, Strength};
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared, join_all};
@@ -654,13 +654,18 @@ impl Connector {
             } => {
                 let at = self.at(&bot, &channel)?;
                 let turn = Turn::first(message.clone());
+                let images = self
+                    .reports
+                    .pictures(&message)
+                    .await
+                    .map_err(|_| EngineError)?;
                 let Some(shared) = shared else {
-                    return self.begin(&at, turn, &message, &text).await;
+                    return self.begin(&at, turn, &message, &text, &images).await;
                 };
                 at.place.is_among(&shared.name);
                 let text = hear::words(&shared, &text);
                 let message = ids::to_one(&message, &bot);
-                self.begin(&at, turn, &message, &text).await
+                self.begin(&at, turn, &message, &text, &images).await
             }
             Body::Answer {
                 channel,
@@ -674,7 +679,7 @@ impl Connector {
                 let at = self.at(&bot, &task.channel)?;
                 let text = hear::go_on(&task);
                 let message = ids::new_try(&task.turn, &bot);
-                self.begin(&at, task.turn, &message, &text).await
+                self.begin(&at, task.turn, &message, &text, &[]).await
             }
             Body::Stop { channel, turn } => {
                 let at = self.at(&bot, &channel)?;
@@ -702,13 +707,14 @@ impl Connector {
         turn: Turn,
         message: &MessageId,
         text: &str,
+        images: &[Vec<u8>],
     ) -> Result<(), EngineError> {
         // Until T3 Code answered, or this is given up.
         let _sending = at.place.sends(ids::message(message, at.place.generation));
         // Before it goes: its run may be read before T3 Code answered.
         let generation = at.place.generation;
         at.place.turns().add(&turn, &at.place.bot, generation);
-        if self.send(at, message, text).await? {
+        if self.send(at, message, text, images).await? {
             return Ok(());
         }
         // The thread it went to is no more, and what came of it there cannot be read.
@@ -716,9 +722,15 @@ impl Connector {
     }
 
     /// `false` when T3 Code had it already in a thread that was deleted.
-    async fn send(&self, at: &At, message: &MessageId, text: &str) -> Result<bool, EngineError> {
+    async fn send(
+        &self,
+        at: &At,
+        message: &MessageId,
+        text: &str,
+        images: &[Vec<u8>],
+    ) -> Result<bool, EngineError> {
         self.is_free(at).await?;
-        let sent = self.link.send(&at.place, message, text).await;
+        let sent = self.link.send(&at.place, message, text, images).await;
         let here = *sent.as_ref().unwrap_or(&true);
         self.after(&at.place, sent.map(drop)).await?;
         Ok(here)
@@ -732,12 +744,12 @@ impl Connector {
         let message = ids::answer(&request);
         match self.hand_over(at, &request, &answer, false).await? {
             Came::TooLate => match answer::in_words(&answer) {
-                Some(words) => self.send(at, &message, &words).await.map(drop),
+                Some(words) => self.send(at, &message, &words, &[]).await.map(drop),
                 None => Ok(()),
             },
             Came::AsMessage(text) => {
                 // The message first: a question put aside whose answer was lost would never come again.
-                self.send(at, &message, &text).await?;
+                self.send(at, &message, &text, &[]).await?;
                 self.hand_over(at, &request, &answer, true).await.map(drop)
             }
             Came::Done | Came::Again => Ok(()),
@@ -983,7 +995,15 @@ impl Connector {
             if let Some(turn) = turn {
                 place.turns().add(turn, bot, place.generation);
             }
-            let sent = self.link.send_moved(place, id, &text).await;
+            let images = match turn {
+                Some(turn) if !message.attachments.is_empty() => self
+                    .reports
+                    .pictures(&turn.message)
+                    .await
+                    .map_err(|_| EngineError)?,
+                _ => Pictures::default(),
+            };
+            let sent = self.link.send_moved(place, id, &text, &images).await;
             let here = *sent.as_ref().unwrap_or(&true);
             self.after(place, sent.map(drop)).await?;
             if let Some(turn) = turn.filter(|_| !here) {

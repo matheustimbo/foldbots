@@ -363,7 +363,7 @@ The test must show that:
 | `CopyBox` | A text to take elsewhere |
 | `Dots` | Something goes on. In a button they take the colour of its words |
 | `MessageText` | The text of a message. A bot's is read as Markdown |
-| `ShownPicture` | A picture that a bot shows: on its way, there, or why it cannot be. A press opens it large, and only there one that moves does. It is not Flutter's `Image`, whose cache would keep the bytes |
+| `ShownPicture` | A picture in a message, a bot's or the owner's: on its way, there, or why it cannot be. A press opens it large, and only there one that moves does. It is not Flutter's `Image`, whose cache would keep the bytes |
 | `SelectableWords` | Around a conversation: its text can be selected and copied |
 | `RingScope`, `showsRing(focusNode)` | The focus ring, for who goes by the keyboard. The app has the scope, and `Press` asks already |
 | `ScrollBox` | What may be wider than its place |
@@ -413,6 +413,26 @@ could reach out:
 The reader follows `apps/web/src/ui/marks.ts`. After a change there, run `node test/text/marks.mjs` and make the tests
 pass. `node test/text/addresses.mjs` does the same for addresses. While a message is being written, only its last two blocks
 are read and built again.
+
+### Pictures that the owner sends
+
+The button beside the field gives pictures of the device: on an iPhone or iPad the photo library or a file, on a Mac and in a
+browser a file. A Mac and a browser take them from the clipboard too, and a browser when they are dropped on the page. The
+React app sends none.
+
+- **`Pictures.swift`** does it on iOS and macOS, for both `Runner` projects, and `lib/platform/pictures_web.dart` in a browser. Each
+  bounds the bytes and the pixels before it decodes, draws the picture on new ground, and writes a JPEG of at
+  most 512 KiB. So neither the place where a photo was taken nor anything else that its file says leaves the device, and HEIC
+  is no more. An animated picture loses its movement. `test/platform/device_web_test.dart` shows it in Chrome for a photo
+  with a place in it. `tool/pictures_check.sh` shows it for `Pictures.swift`, for a JPEG and a HEIC, on a Mac: CI runs it for a pull
+  request that touches either. The iPhone runs the same code, and no test runs it there.
+- **It asks for no right to the photo library.** The system's own picker runs outside the app and gives only what the owner chose, so
+  `Info.plist` has no words for it. The Mac app has `com.apple.security.files.user-selected.read-only`, for the files they
+  choose.
+- **A picture that never comes**, as one in the cloud, is waited for two minutes. The text can be sent while a browser asks for
+  the file, because not every browser says that the owner chose none.
+- **What was not sent yet** waits in `TalkMemory`, by conversation, beside the text: 32 pictures of all conversations, 16 MiB. The service gets the pictures as the owner presses to
+  send, one after another, and the message once it has all. One that fails leaves all of it in the field.
 
 ### In a list, never
 

@@ -21,7 +21,7 @@ Future<void> main() async {
   timeDilation = const int.fromEnvironment('slow', defaultValue: 1).toDouble();
   final scene = scenes[name]!;
   final client = FakeClient(scene());
-  if (name == 'pictures') {
+  if (name == 'pictures' || name == 'owner-pictures') {
     for (final MapEntry(key: id, value: (width, height)) in pictureSizes.entries) {
       client.fileBytes[FileId(id)] = await painted(width, height);
     }

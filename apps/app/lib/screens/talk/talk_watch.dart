@@ -30,8 +30,10 @@ class _TalkWatchState extends State<TalkWatch> {
 
   void _forget() {
     final state = _shown.state;
-    if (_memory.drafts.isEmpty || state.status != ConnectionStatus.live) return;
-    _memory.drafts.removeWhere((channelId, _) => talkIn(state, channelId) == null);
+    if (_memory.drafts.isEmpty && _memory.photos.isEmpty || state.status != ConnectionStatus.live) return;
+    bool isGone(ChannelId channelId) => talkIn(state, channelId) == null;
+    _memory.drafts.removeWhere((channelId, _) => isGone(channelId));
+    _memory.photos.removeWhere((channelId, _) => isGone(channelId));
   }
 
   @override

@@ -14,6 +14,7 @@ dependencies:
   foldies_flutter:
     path: ../../packages/foldies_flutter
   url_launcher: ^6.3.3
+  web: ^1.1.2
 dev_dependencies:
   flutter_test:
     sdk: flutter

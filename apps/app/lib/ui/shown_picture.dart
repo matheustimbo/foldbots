@@ -54,6 +54,35 @@ class ShownPicture extends StatelessWidget {
   };
 }
 
+/// A picture of the owner's whose message is on its way. It opens once the message is there.
+class SentPicture extends StatelessWidget {
+  const SentPicture(this.bytes, {required this.words, super.key});
+
+  /// Null when they are held no more.
+  final Uint8List? bytes;
+  final String words;
+
+  @override
+  Widget build(BuildContext context) => switch (bytes) {
+    null => _Instead(words: words, says: t.conversation.sending),
+    final bytes => ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: _least, minHeight: _least, maxWidth: _wide, maxHeight: _tall),
+      child: ClipRRect(
+        borderRadius: const BorderRadius.all(Radius.circular(Sizes.balloonRadius)),
+        child: Semantics(
+          image: true,
+          label: words,
+          child: Pixels(
+            bytes,
+            side: (_wide * MediaQuery.devicePixelRatioOf(context)).ceil(),
+            instead: _Instead(words: words, says: t.conversation.picture.broken, isLost: true),
+          ),
+        ),
+      ),
+    ),
+  };
+}
+
 /// In the place of a picture that is not there: its words, and why.
 class _Instead extends StatelessWidget {
   const _Instead({required this.words, required this.says, this.isLost = false, this.onRetry});
@@ -242,7 +271,7 @@ class _ReadyState extends State<_Ready> {
                   color: talk.balloon,
                   child: bytes == null
                       ? Center(child: _Coming(widget.words))
-                      : _Pixels(
+                      : Pixels(
                           bytes,
                           side: min(side, _longest),
                           onDrawn: _drawn,
@@ -287,22 +316,36 @@ const _movingMost = 250000000;
 /// It is not Flutter's [Image]. That keeps what it draws in a cache of the whole app, which counts the pixels and not
 /// the bytes that they came from: many small pictures of many bytes would stay there. Here all of it goes with the
 /// widget, and only the client keeps the bytes, up to its own bound.
-class _Pixels extends StatefulWidget {
-  const _Pixels(this.bytes, {required this.side, this.moves = false, this.onDrawn, this.onBroken});
+class Pixels extends StatefulWidget {
+  const Pixels(
+    this.bytes, {
+    required this.side,
+    this.fit = BoxFit.contain,
+    this.moves = false,
+    this.instead,
+    this.onDrawn,
+    this.onBroken,
+    super.key,
+  });
   final Uint8List bytes;
   final int side;
+  final BoxFit fit;
   final bool moves;
+
+  /// In its place when it cannot be drawn.
+  final Widget? instead;
   final ValueChanged<Size>? onDrawn;
   final VoidCallback? onBroken;
 
   @override
-  State<_Pixels> createState() => _PixelsState();
+  State<Pixels> createState() => _PixelsState();
 }
 
-class _PixelsState extends State<_Pixels> {
+class _PixelsState extends State<Pixels> {
   /// The size on screen may change by a pixel at a time, and each size is decoded anew: only a much larger one is worth it.
   late int _side = widget.side;
   ui.Image? _image;
+  bool _isBroken = false;
 
   /// Of the reading that counts. Another one ends when it finds another here.
   Object? _reading;
@@ -316,7 +359,7 @@ class _PixelsState extends State<_Pixels> {
   }
 
   @override
-  void didUpdateWidget(_Pixels old) {
+  void didUpdateWidget(Pixels old) {
     super.didUpdateWidget(old);
     final isSame = identical(old.bytes, widget.bytes) && old.moves == widget.moves;
     if (isSame && widget.side <= _side * 1.5) return;
@@ -367,7 +410,10 @@ class _PixelsState extends State<_Pixels> {
       }
     } on Object {
       // The engine has no one kind of error for what it cannot decode.
-      if (_reading == reading && _image == null) widget.onBroken?.call();
+      if (_reading == reading && _image == null) {
+        setState(() => _isBroken = true);
+        widget.onBroken?.call();
+      }
     } finally {
       codec?.dispose();
     }
@@ -394,7 +440,10 @@ class _PixelsState extends State<_Pixels> {
   }
 
   @override
-  Widget build(BuildContext context) => RawImage(image: _image, fit: BoxFit.contain);
+  Widget build(BuildContext context) => switch (widget.instead) {
+    final instead? when _isBroken => instead,
+    _ => RawImage(image: _image, fit: widget.fit),
+  };
 }
 
 /// One picture over the whole window. A pinch, a wheel or the keys make it larger; Escape, the device's back and the
@@ -466,7 +515,7 @@ class _LargeState extends State<_Large> {
                         child: InteractiveViewer(
                           transformationController: _zoom,
                           maxScale: _most,
-                          child: _Pixels(widget.bytes, side: side, moves: !Motion.isReduced(context)),
+                          child: Pixels(widget.bytes, side: side, moves: !Motion.isReduced(context)),
                         ),
                       ),
                     ),

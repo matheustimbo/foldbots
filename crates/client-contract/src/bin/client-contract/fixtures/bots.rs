@@ -332,6 +332,7 @@ fn abilities() -> Vec<Ability> {
         Ability::AsksFirst,
         Ability::PublishOnItsOwn,
         Ability::Updates,
+        Ability::Attachments,
     ]
 }
 

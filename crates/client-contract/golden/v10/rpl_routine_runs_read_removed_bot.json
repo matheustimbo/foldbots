@@ -1,0 +1,73 @@
+{
+  "commandId": "cmd_read_routine_runs_older-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "routineRunsRead",
+    "position": "200",
+    "routineId": "routine_1",
+    "runs": [
+      {
+        "runId": "run_14",
+        "routineId": "routine_1",
+        "botId": "bot_gota",
+        "dueAt": "2026-12-14T11:00:00Z",
+        "cause": "schedule",
+        "progress": {
+          "kind": "began",
+          "taskId": "task_14",
+          "channelId": "ch_pipa",
+          "messageId": "m_14",
+          "startedAt": "2026-12-14T11:00:00Z",
+          "state": {
+            "state": "finished"
+          },
+          "outcome": {
+            "how": "done"
+          },
+          "endedAt": "2026-12-14T14:00:00Z",
+          "workedSeconds": 184,
+          "result": "Resumo na conversa"
+        }
+      },
+      {
+        "runId": "run_15",
+        "routineId": "routine_1",
+        "botId": "bot_pipa",
+        "dueAt": "2026-12-15T11:00:00Z",
+        "cause": "schedule",
+        "progress": {
+          "kind": "began",
+          "taskId": "task_15",
+          "channelId": "ch_pipa",
+          "messageId": "m_15",
+          "startedAt": "2026-12-15T11:00:00Z",
+          "state": {
+            "state": "finished"
+          },
+          "outcome": {
+            "how": "done"
+          },
+          "endedAt": "2026-12-15T14:00:00Z",
+          "workedSeconds": 184,
+          "result": "Resumo na conversa"
+        }
+      }
+    ],
+    "hasOlder": false,
+    "removedBots": [
+      {
+        "botId": "bot_gota",
+        "name": "Gota",
+        "job": "Release",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        }
+      }
+    ]
+  }
+}

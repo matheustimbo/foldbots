@@ -624,6 +624,37 @@ class FoldClient {
 
   // The owner's commands
 
+  /// Sends a picture for a message that is about to go, and gives what names it there. The caller already took out of
+  /// it what a photo says of itself, and made it no larger than [uploadBytesMax]. Fails with a [FileTrouble].
+  Future<AttachmentRef> upload(Uint8List bytes) async {
+    final entry = _entry;
+    if (entry == null || bytes.isEmpty || bytes.length > uploadBytesMax) {
+      throw FileTrouble.notNow;
+    }
+    final asking = Abort();
+    final cancel = _setTimer(asking.give, fileTimeoutMs);
+    try {
+      final EntryOptions(:door, :credential) = entry;
+      final answer = await door.post(
+        DoorPath.upload,
+        jsonEncode({'key': credential.key.value, 'bytes': base64Encode(bytes)}),
+        token: credential.token,
+        abort: asking,
+      );
+      if (answer.status != 200) throw FileTrouble.notNow;
+      final ref = AttachmentRef.fromJson(jsonDecode(answer.body));
+      if (ref.sizeBytes != BigInt.from(bytes.length)) throw FileTrouble.notNow;
+      // The file in the message has this id, so its bytes need not come back.
+      _files.put(FileId(ref.attachmentId.value), bytes);
+      return ref;
+    } on Object {
+      // No answer, or one that says no: either way the message does not go, and the owner may try again.
+      throw FileTrouble.notNow;
+    } finally {
+      cancel();
+    }
+  }
+
   /// Posts a message as the owner. A text past the contract's bound goes as several, in order: none
   /// leaves before the ones ahead of it were accepted, and when one stops the rest stop with it. Only
   /// the bots in [to] answer; null, all of the channel do.
@@ -631,12 +662,16 @@ class FoldClient {
     ChannelId channelId,
     String text, {
     List<BotId>? to,
+    List<AttachmentRef> attachments = const [],
   }) => _make([
-    for (final piece in splitText(wellFormed(text)))
+    for (final (index, piece) in splitText(
+      wellFormed(text),
+      limit: textMax - (attachments.isEmpty ? 0 : attachments.length + 1),
+    ).indexed)
       PostMessage(
         channelId: channelId,
         text: piece,
-        attachments: const [],
+        attachments: index == 0 ? List.unmodifiable(attachments) : const [],
         to: to,
       ),
   ]);
@@ -755,11 +790,12 @@ class FoldClient {
     if (refusedFull.isNotEmpty) {
       dismiss(textId);
       _make([
-        for (final Outgoing(:channelId, :text, :to) in refusedFull)
+        for (final Outgoing(:channelId, :text, :to, :attachments)
+            in refusedFull)
           PostMessage(
             channelId: channelId,
             text: text,
-            attachments: const [],
+            attachments: attachments,
             to: to,
           ),
       ]);

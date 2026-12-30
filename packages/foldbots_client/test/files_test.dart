@@ -1,5 +1,6 @@
 // The files that bots show: which are read, what stays on screen, and how their bytes come.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:foldbots_client/foldbots_client.dart';
@@ -50,6 +51,20 @@ void _answer(
 );
 
 void main() {
+  test('an image can be sent without a caption and survives a busy retry', () {
+    final client = _client([]);
+    final image = AttachmentRef(
+      attachmentId: const AttachmentId('image'),
+      mediaType: 'image/png',
+      sizeBytes: BigInt.one,
+      sha256: '0' * 64,
+    );
+    final id = client.postMessage(_ada, '', attachments: [image]).single;
+    expect(client.commandsOf<PostMessage>().single.attachments, [image]);
+    client.reject(id, CommandRejectionKnown.busy);
+    client.retry(id);
+    expect(client.commandsOf<PostMessage>().last.attachments, [image]);
+  });
   group('the files of messages', () {
     test(
       'are read for the conversation on screen, the newest first and a few at '
@@ -140,8 +155,13 @@ void main() {
 
     Future<(FoldClient, FakeDevice, Clock)> open({
       bool isBrowser = false,
+      FakeDoor? door,
     }) async {
-      final device = FakeDevice(FakeDoor(), isIn: true, isBrowser: isBrowser);
+      final device = FakeDevice(
+        door ?? FakeDoor(),
+        isIn: true,
+        isBrowser: isBrowser,
+      );
       final clock = Clock();
       final client = FoldClient(
         FakeService(awaySpace()),
@@ -177,6 +197,48 @@ void main() {
         expect(asked.token, isNotNull);
       },
     );
+
+    test('of a picture of the owner go with the credential of this device, and '
+        'are here for its message', () async {
+      final door = FakeDoor();
+      final (client, device, _) = await open(door: door);
+      final ref = AttachmentRef(
+        attachmentId: const AttachmentId('file_1'),
+        mediaType: 'image/jpeg',
+        sizeBytes: BigInt.from(bytes.length),
+        sha256: '0' * 64,
+      );
+      door.answersOnly((status: 200, body: jsonEncode(ref.toJson())));
+      final sent = await client.upload(bytes);
+      expect(sent.attachmentId, ref.attachmentId);
+      final asked = device.asked.last;
+      expect(asked.path, DoorPath.upload);
+      expect(asked.token, isNotNull);
+      expect(jsonDecode(asked.body), {
+        'key': device.key.value,
+        'bytes': 'AQID',
+      });
+      expect(client.fileHere(const FileId('file_1')), bytes);
+      expect(device.filesAsked, isEmpty);
+    });
+
+    test('of a picture that does not go say so, whatever the reason', () async {
+      final door = FakeDoor();
+      final (client, device, _) = await open(door: door);
+      for (final answer in [
+        null,
+        (status: 503, body: ''),
+        (status: 507, body: ''),
+        (status: 200, body: '{}'),
+      ]) {
+        door.answersOnly(answer);
+        await expectLater(client.upload(bytes), throwsA(FileTrouble.notNow));
+      }
+      final before = device.asked.length;
+      final large = Uint8List(uploadBytesMax + 1);
+      await expectLater(client.upload(large), throwsA(FileTrouble.notNow));
+      expect(device.asked, hasLength(before));
+    });
 
     test(
       'are asked for again when the service is busy, with longer waits',

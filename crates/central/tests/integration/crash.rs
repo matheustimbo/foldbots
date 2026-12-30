@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
 use support::client::*;
-use support::device::{Call, Machine, assert_refused, pair_body, paired, posted};
+use support::device::{Call, Machine, assert_refused, key_of, pair_body, paired, posted, token_of};
 use support::http::try_say;
 use support::process::{Install, Process};
 use support::*;
@@ -673,6 +673,93 @@ async fn a_kill_at_any_step_leaves_each_task_done_once_and_with_an_end() {
     .await;
     println!("{crashed} kill points of tasks");
     assert!(crashed >= 200, "only {crashed} kill points");
+}
+
+/// The pictures of the owner's message in a crash: the start of a PNG, and a byte that tells them apart.
+fn own_picture(which: u8) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x03\x08\x02\0\0\0".to_vec();
+    png.push(which);
+    png
+}
+
+impl Owner {
+    /// Sends a picture until the service says that it has it.
+    async fn upload(&mut self, bytes: &[u8]) -> AttachmentRef {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let bearer = format!("Authorization: Bearer {}\r\n", token_of("owner"));
+        let body = json!({ "key": key_of("owner"), "bytes": STANDARD.encode(bytes) }).to_string();
+        loop {
+            if let Some(addr) = self.service.addr {
+                let request = posted(addr, "/upload", &bearer, &body);
+                if let Some(answer) = try_say(addr, request.as_bytes()).await {
+                    assert_eq!(answer.status, 200);
+                    return serde_json::from_slice(&answer.body).expect("a reference");
+                }
+            }
+            self.recover().await;
+        }
+    }
+
+    /// Two pictures in one message, after which the bot answers.
+    async fn run_uploads(&mut self) {
+        let mut attachments = vec![];
+        for which in [1, 2] {
+            attachments.push(self.upload(&own_picture(which)).await);
+        }
+        let Command::PostMessage(mut message) = post("ch_bento", "hello") else {
+            unreachable!()
+        };
+        message.attachments = list(attachments);
+        self.command(Command::PostMessage(message)).await;
+        self.replies(2).await;
+    }
+
+    async fn judge_uploads(mut self, at: &str) -> bool {
+        self.stop().await;
+        assert!(self.crashes <= 1, "{at}: it crashed on its own");
+        let store = self.install.store();
+        for (what, sql, expected) in [
+            (
+                "one message with two pictures, in their order, each with its own bytes",
+                "SELECT count(*) FROM messages JOIN files ON message_ord = messages.ord
+                 JOIN file_bytes ON file_bytes.ord = files.ord
+                 WHERE command_id IS NOT NULL AND files.state = 'ready'
+                   AND substr(text, at + 1, files.length) = '📷'
+                   AND substr(bytes, -1) = CASE at WHEN 6 THEN x'01' ELSE x'02' END",
+                2,
+            ),
+            ("no other file", "SELECT count(*) FROM files", 2),
+            ("no other bytes", "SELECT count(*) FROM file_bytes", 2),
+            (
+                "none both sent and waiting",
+                "SELECT count(*) FROM uploads WHERE id IN (SELECT file_id FROM files)",
+                0,
+            ),
+            // The one whose answer was lost, and which goes after a day.
+            (
+                "more waiting than one crash leaves",
+                "SELECT count(*) > 1 FROM uploads",
+                0,
+            ),
+        ] {
+            assert_eq!(count(&store, sql), expected, "{at}: {what}");
+        }
+        self.judge_told(at);
+        self.crashes == 1
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "hundreds of processes: run it with `mise run central`"]
+async fn a_kill_at_any_step_leaves_the_owners_pictures_in_their_message_once() {
+    let crashed = until_none(|step| async move {
+        let mut owner = Owner::new(&step.to_string(), None).await;
+        owner.run_uploads().await;
+        owner.judge_uploads(&format!("step {step}")).await
+    })
+    .await;
+    println!("{crashed} kill points of the owner's pictures");
+    assert!(crashed >= 30, "only {crashed} kill points");
 }
 
 #[tokio::test(flavor = "multi_thread")]

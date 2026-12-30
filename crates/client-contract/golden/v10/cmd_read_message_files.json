@@ -1,0 +1,8 @@
+{
+  "commandId": "cmd_read_message_files-0f3a9c2e7b5d",
+  "command": {
+    "type": "readMessageFiles",
+    "channelId": "ch_bento",
+    "messageId": "m_9"
+  }
+}

@@ -5,7 +5,9 @@ use crate::support;
 use central::engine::{Refused, Report};
 use central::{Limits, Timing};
 use client_contract::CommandRejection as Why;
-use client_contract::bounds::{FILE_BYTES_MAX, MESSAGE_FILES_MAX, MESSAGE_TEXT_MAX};
+use client_contract::bounds::{
+    ATTACHMENTS_MAX, FILE_BYTES_MAX, MESSAGE_FILES_MAX, MESSAGE_TEXT_MAX, UPLOAD_BYTES_MAX,
+};
 use client_contract::*;
 use std::time::Duration;
 use support::client::*;
@@ -36,7 +38,7 @@ async fn world() -> World {
 }
 
 /// The start of a PNG of this size, and then as much as makes it `bytes` long. Nothing here decodes one.
-fn png(width: u32, height: u32, bytes: usize) -> Vec<u8> {
+pub fn png(width: u32, height: u32, bytes: usize) -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
     png.extend(width.to_be_bytes());
     png.extend(height.to_be_bytes());
@@ -443,7 +445,17 @@ async fn the_files_of_a_removed_bot_go_and_its_messages_say_so() {
     let Reply::MessageFilesRead(before) = client.ask(read.clone()).await else {
         panic!("no files")
     };
+    let uploaded = upload(&world, "web", &png(4, 5, 60)).await;
+    let reference: AttachmentRef = serde_json::from_slice(&uploaded.body).expect("an upload");
+    let id = FileId(reference.attachment_id.0.clone());
+    let Command::PostMessage(mut command) = post(&own.0, "a photo") else {
+        unreachable!()
+    };
+    command.attachments = List::new(vec![reference]).expect("one");
+    assert_eq!(client.ask(Command::PostMessage(command)).await, ACCEPTED);
+    assert_eq!(download(&world, "web", &id).await.status, 200);
     let removed = client.ask(crate::changing::remove(&made.bot_id)).await;
+    assert_eq!(download(&world, "web", &id).await.status, 404);
     assert_eq!(removed, ACCEPTED);
     let Reply::MessageFilesRead(after) = client.ask(read).await else {
         panic!("no files")
@@ -492,4 +504,227 @@ async fn the_files_of_a_removed_channel_go_with_it() {
     assert_eq!(answer.status, 404);
     until_none(&mut world, "SELECT count(*) FROM files").await;
     assert_eq!(world.count(BYTES), 0);
+}
+
+pub async fn upload(world: &World, name: &str, bytes: &[u8]) -> Answered {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let bearer = format!("Authorization: Bearer {}\r\n", token_of(name));
+    let body =
+        serde_json::json!({"key": key_of(name), "bytes": STANDARD.encode(bytes)}).to_string();
+    ask_for(world.addr(), "/upload", &bearer, &body).await
+}
+
+#[tokio::test]
+async fn an_upload_is_private_until_posted_and_can_be_used_only_once() {
+    let world = world().await;
+    let mut web = world.client("web").await;
+    let mut phone = world.client("phone").await;
+    let bytes = png(4, 5, 200);
+    assert_eq!(upload(&world, "nobody", &bytes).await.status, 401);
+    assert_eq!(upload(&world, "web", b"<svg/>").await.status, 415);
+    assert_eq!(upload(&world, "web", &png(20000, 1, 0)).await.status, 413);
+    let answer = upload(&world, "web", &bytes).await;
+    assert_eq!(answer.status, 200);
+    let reference: AttachmentRef =
+        serde_json::from_slice(&answer.body).expect("the upload reference");
+    let id = FileId(reference.attachment_id.0.clone());
+    assert_eq!(download(&world, "phone", &id).await.status, 404);
+    let Command::PostMessage(mut send) = post("ch_bento", "") else {
+        unreachable!()
+    };
+    send.attachments =
+        List::new(vec![reference.clone(), reference.clone()]).expect("within the list bound");
+    assert_eq!(
+        web.ask(Command::PostMessage(send.clone())).await,
+        rejected(Why::Invalid)
+    );
+    send.attachments = List::new(vec![reference]).expect("within the list bound");
+    let command = Command::PostMessage(send);
+    assert_eq!(phone.ask(command.clone()).await, rejected(Why::NotFound));
+    assert_eq!(web.ask(command.clone()).await, ACCEPTED);
+    assert_eq!(web.ask(command).await, rejected(Why::NotFound));
+    let page = phone.page("ch_bento", None).await;
+    let message = page.messages.last().expect("the posted picture");
+    assert_eq!(message.file_count, Some(1));
+    assert_eq!(
+        files_of(&mut phone, &message.message_id).await[0].file_id,
+        id
+    );
+    assert_eq!(download(&world, "phone", &id).await.body, bytes);
+}
+
+#[tokio::test]
+async fn unused_uploads_have_a_count_and_a_lifetime() {
+    let world = world().await;
+    let mut web = world.client("web").await;
+    let bytes = png(2, 2, 100);
+    let first = uploaded(&world, "web", &bytes).await;
+    let second = uploaded(&world, "web", &bytes).await;
+    for _ in 2..32 {
+        assert_eq!(upload(&world, "web", &bytes).await.status, 200);
+    }
+    // Each may be of a message that is about to go. After an hour, what a device left behind keeps no other out.
+    assert_eq!(upload(&world, "phone", &bytes).await.status, 507);
+    world.pass(Duration::from_secs(3601));
+    let own = uploaded(&world, "phone", &bytes).await;
+    assert_eq!(
+        web.ask(with("", vec![first])).await,
+        rejected(Why::NotFound)
+    );
+    assert_eq!(web.ask(with("", vec![second])).await, ACCEPTED);
+    let mut phone = world.client("phone").await;
+    assert_eq!(phone.ask(with("", vec![own])).await, ACCEPTED);
+    world.pass(Duration::from_secs(86401));
+    let _ = web.page("ch_bento", None).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(upload(&world, "web", &bytes).await.status, 200);
+}
+
+/// A message of the owner's with these pictures.
+fn with(text: &str, attachments: Vec<AttachmentRef>) -> Command {
+    let Command::PostMessage(mut message) = post("ch_bento", text) else {
+        unreachable!()
+    };
+    message.attachments = list(attachments);
+    Command::PostMessage(message)
+}
+
+async fn uploaded(world: &World, name: &str, bytes: &[u8]) -> AttachmentRef {
+    let answer = upload(world, name, bytes).await;
+    assert_eq!(answer.status, 200);
+    serde_json::from_slice(&answer.body).expect("a reference")
+}
+
+/// The head of a request for `/upload` whose body never comes.
+async fn begun(world: &World, more: &str) -> tokio::net::TcpStream {
+    use tokio::io::AsyncWriteExt;
+    let head = format!("{more}Content-Length: 100000\r\n");
+    let head = support::http::request(world.addr(), "POST", "/upload", &head);
+    let mut stream = tokio::net::TcpStream::connect(world.addr())
+        .await
+        .expect("connected");
+    stream.write_all(head.as_bytes()).await.expect("sent");
+    stream
+}
+
+/// Its body is long, and only the devices of the owner may make the service wait for one.
+#[tokio::test]
+async fn who_has_no_credential_is_refused_before_the_body_and_keeps_no_picture_out() {
+    let world = world().await;
+    let forged = format!("Authorization: Bearer {}\r\n", token_of("nobody"));
+    let mut strangers = vec![];
+    for more in ["", &forged, "", &forged] {
+        strangers.push(begun(&world, more).await);
+    }
+    uploaded(&world, "web", &png(2, 2, 100)).await;
+    for stranger in &mut strangers {
+        let answer = soon(support::http::head(stranger)).await;
+        assert_eq!(answer.status, 401);
+    }
+    // Those of a device wait for the rest, and take the places there are.
+    let known = format!("Authorization: Bearer {}\r\n", token_of("web"));
+    let slow = [begun(&world, &known).await, begun(&world, &known).await];
+    soon(async {
+        while upload(&world, "web", &png(2, 2, 100)).await.status != 503 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    drop(slow);
+    soon(async {
+        while upload(&world, "web", &png(2, 2, 100)).await.status != 200 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+/// The credential of a device with the key of another is none, as at every door.
+#[tokio::test]
+async fn an_upload_takes_the_key_too() {
+    let mut world = world().await;
+    let bearer = format!("Authorization: Bearer {}\r\n", token_of("web"));
+    let body = serde_json::json!({ "key": key_of("phone"), "bytes": "aaaa" }).to_string();
+    let answer = ask_for(world.addr(), "/upload", &bearer, &body).await;
+    assert_eq!(answer.status, 401);
+    until_none(&mut world, "SELECT count(*) FROM uploads").await;
+}
+
+#[tokio::test]
+async fn a_message_carries_as_many_of_the_largest_pictures_as_it_may() {
+    let mut world = world().await;
+    let mut web = world.client("web").await;
+    let largest = png(2000, 1000, UPLOAD_BYTES_MAX);
+    let over = png(2000, 1000, UPLOAD_BYTES_MAX + 1);
+    assert_eq!(upload(&world, "web", &over).await.status, 413);
+    let mut all = vec![];
+    for _ in 0..ATTACHMENTS_MAX {
+        all.push(uploaded(&world, "web", &largest).await);
+    }
+    // What the service adds for them has to fit too, and a refusal spends none.
+    let long = "a".repeat(MESSAGE_TEXT_MAX - ATTACHMENTS_MAX);
+    assert_eq!(
+        web.ask(with(&long, all.clone())).await,
+        rejected(Why::Invalid)
+    );
+    assert_eq!(web.ask(with(&long[1..], all.clone())).await, ACCEPTED);
+    let page = web.page("ch_bento", None).await;
+    let message = page.messages.last().expect("the message").clone();
+    assert_eq!(message.text.as_str().chars().count(), MESSAGE_TEXT_MAX);
+    let files = files_of(&mut web, &message.message_id).await;
+    let shown: Vec<_> = files.iter().map(|f| &f.file_id.0).collect();
+    let sent: Vec<_> = all.iter().map(|a| &a.attachment_id.0).collect();
+    assert_eq!(shown, sent);
+    until_none(&mut world, "SELECT count(*) FROM uploads").await;
+}
+
+/// All bots of a space may be told of one message at once, and each would hold its pictures until the engine took them.
+#[tokio::test]
+async fn the_pictures_of_few_messages_are_in_memory_at_once() {
+    let world = world().await;
+    let mut web = world.client("web").await;
+    let picture = png(2, 2, 100);
+    let one = uploaded(&world, "web", &picture).await;
+    assert_eq!(web.ask(with("", vec![one])).await, ACCEPTED);
+    assert_eq!(web.ask(post("ch_bento", "none")).await, ACCEPTED);
+    let page = web.page("ch_bento", None).await;
+    let id = |back: usize| page.messages[page.messages.len() - back].message_id.clone();
+    let (has, none) = (id(2), id(1));
+    let reports = world.reports();
+    let first = reports.pictures(&has).await.expect("read");
+    assert_eq!(first[..], [picture]);
+    let second = reports.pictures(&has).await.expect("read");
+    let soon_after = Duration::from_millis(300);
+    let third = tokio::time::timeout(soon_after, reports.pictures(&has)).await;
+    assert!(third.is_err(), "a third is in memory");
+    // A message without any waits for nobody.
+    let empty = tokio::time::timeout(soon_after, reports.pictures(&none)).await;
+    assert!(empty.expect("no wait").expect("read").is_empty());
+    drop(first);
+    let third = soon(reports.pictures(&has)).await.expect("read");
+    assert_eq!(third.len(), 1);
+    drop((second, third));
+}
+
+#[tokio::test]
+async fn the_pictures_that_a_removed_device_did_not_send_go_with_it() {
+    let mut world = world().await;
+    let mut web = world.client("web").await;
+    let phone = world.client("phone").await;
+    uploaded(&world, "phone", &png(2, 2, 100)).await;
+    let own = uploaded(&world, "web", &png(2, 2, 100)).await;
+    let state = web.state().await;
+    let devices = state.devices.expect("a list");
+    let of_phone = devices.iter().find(|d| d.name.as_str() == "phone");
+    let client_id = of_phone.expect("the phone").client_id.clone();
+    let remove = Command::RemoveDevice(RemoveDevice { client_id });
+    assert!(matches!(web.ask(remove).await, Reply::DevicesRemoved(_)));
+    drop(phone);
+    let gone = upload(&world, "phone", &png(2, 2, 100)).await;
+    support::device::assert_refused(&gone, 401, EntryRefusal::DeviceRemoved);
+    world.stop().await;
+    assert_eq!(world.count("SELECT count(*) FROM uploads"), 1);
+    world.start().await;
+    let mut web = world.client("web").await;
+    assert_eq!(web.ask(with("", vec![own])).await, ACCEPTED);
 }

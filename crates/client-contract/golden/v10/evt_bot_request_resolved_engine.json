@@ -1,0 +1,13 @@
+{
+  "seq": "137",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "botRequestResolved",
+    "requestId": "req_run",
+    "channelId": "ch_bento",
+    "resolution": {
+      "by": "engine",
+      "answer": "approveForSession"
+    }
+  }
+}

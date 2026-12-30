@@ -147,6 +147,7 @@ const takes = (command) => {
     case "dismissRoutineNotice":
       return ["routines"];
     case "postMessage":
+      if (command.attachments.length > 0) return ["attachments"];
       return command.to?.length > 0 ? [] : null;
     default:
       return null;

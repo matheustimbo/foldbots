@@ -33,6 +33,9 @@ pub const ATTACHMENTS_MAX: usize = 8;
 pub const MESSAGE_FILES_MAX: usize = 8;
 /// Bytes of one file. The service keeps none that is larger, and a client reads no more of an answer.
 pub const FILE_BYTES_MAX: usize = 10 << 20;
+/// Bytes of one picture that a client sends with `POST /upload`. A client makes a larger one smaller first. So all
+/// that one message may carry, [`ATTACHMENTS_MAX`] of these, passes on to a bot at once.
+pub const UPLOAD_BYTES_MAX: usize = 512 << 10;
 /// Pixels on one side of a picture, and in all of it. What draws one holds 4 bytes for each.
 pub const PICTURE_SIDE_MAX: u32 = 16_384;
 pub const PICTURE_PIXELS_MAX: u64 = 40_000_000;

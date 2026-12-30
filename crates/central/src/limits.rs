@@ -93,6 +93,17 @@ pub struct Limits {
     pub files_at_once: usize,
     /// Files on their way to devices at once. One more is refused with 503, and its device asks again.
     pub downloads: usize,
+    /// Pictures on their way from devices at once. One more is refused with 503, and its device sends it again.
+    pub uploads: usize,
+    /// Pictures the service keeps that no message has yet, of all devices. One more takes the place of the oldest,
+    /// if that one waited for `upload_kept`, and else is refused with 507.
+    pub uploads_waiting: usize,
+    /// How long such a picture waits for its message, counted while the service runs. Then it is deleted.
+    pub upload_life: Duration,
+    /// How long no other takes its place. The app sends it again when it waited half as long.
+    pub upload_kept: Duration,
+    /// Messages of the owner's whose pictures the engine holds at once. One more waits.
+    pub pictures: usize,
     /// How long a link that authorises a device is good, by the steady clock or the wall clock, whichever
     /// says so first.
     pub link_life: Duration,
@@ -185,6 +196,11 @@ impl Default for Limits {
             files_bytes: 1 << 30,
             files_at_once: 2,
             downloads: 4,
+            uploads: 2,
+            uploads_waiting: 32,
+            upload_life: DAY,
+            upload_kept: HOUR,
+            pictures: 2,
             link_life: Duration::from_secs(5 * 60),
             links_remembered: 8,
             links_remembered_for: HOUR,

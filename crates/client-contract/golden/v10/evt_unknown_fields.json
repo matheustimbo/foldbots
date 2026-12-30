@@ -1,0 +1,13 @@
+{
+  "seq": "15",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messageDelta",
+    "messageId": "m_2",
+    "delta": "!",
+    "x-unknown-event-field": {
+      "bold": true
+    }
+  },
+  "x-unknown-envelope-field": "abc"
+}

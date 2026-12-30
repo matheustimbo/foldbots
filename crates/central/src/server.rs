@@ -25,10 +25,11 @@ use crate::space::digest;
 use crate::store::{Store, StoreError};
 use crate::updater::Updater;
 use crate::web::Web;
-use client_contract::bounds::FRAME_BYTES_MAX;
+use client_contract::bounds::{FRAME_BYTES_MAX, UPLOAD_BYTES_MAX};
 use client_contract::{
     Ability, BotId, CLIENT_KEY_PREFIX, ClientId, CloseReason, Command, CommandEnvelope,
-    EntryRefusal, FileRequest, PairAnswer, PairRequest, SUBPROTOCOL, SessionRequest, is_blank,
+    EntryRefusal, FileMissing, FileRequest, PairAnswer, PairRequest, SUBPROTOCOL, SessionRequest,
+    is_blank,
 };
 use futures_util::future::FusedFuture;
 use futures_util::stream::{SplitSink, SplitStream};
@@ -309,6 +310,7 @@ pub(crate) async fn serve_on<E: Engine>(
         connections: Arc::new(Semaphore::new(shared.limits.connections)),
         refusals: Arc::new(Semaphore::new(shared.limits.refusals)),
         entries: Semaphore::new(shared.limits.entries),
+        uploads: Arc::new(Semaphore::new(shared.limits.uploads)),
         downloads: Arc::new(Semaphore::new(shared.limits.downloads)),
         by_client: Mutex::new(HashMap::new()),
         next_id: AtomicU64::new(0),
@@ -413,6 +415,7 @@ struct Door {
     entries: Semaphore,
     /// Files on their way to devices.
     downloads: Arc<Semaphore>,
+    uploads: Arc<Semaphore>,
     /// Open connections of each device.
     by_client: Mutex<HashMap<ClientId, usize>>,
     next_id: AtomicU64,
@@ -471,6 +474,7 @@ impl Door {
                 }
                 Route::Pair => self.pair(&head.headers, called, body, stage).await,
                 Route::Session => self.session(&head.headers, called, body, stage).await,
+                Route::Upload => self.upload(&head.headers, called, body, stage).await,
                 Route::Shown => self.shown(&head.headers, called, body, stage).await,
                 Route::NotAllowed(allowed) => Ok(http::not_allowed(allowed)),
                 Route::Unknown => Err((StatusCode::NOT_FOUND, "there is nothing here")),
@@ -569,6 +573,84 @@ impl Door {
             // not to go back over the new one.
             Err(EntryRefusal::NotPaired) => Ok(entry::busy()),
             Err(why) => Ok(entry::refuse(why)),
+        }
+    }
+
+    /// Takes a picture for a message that the owner is about to send. Its body is far longer than the others', and a
+    /// phone may be long at it. So who carries no credential of a device is refused before it is read, takes none of the
+    /// places for one, and has no more time for it than for any request.
+    async fn upload(
+        &self,
+        headers: &HeaderMap,
+        called: Called<'_>,
+        body: Incoming,
+        stage: &watch::Sender<Stage>,
+    ) -> Result<Response<Answer>, Refused> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        #[derive(serde::Deserialize)]
+        struct Upload {
+            key: client_contract::ClientKey,
+            bytes: String,
+        }
+        self.page(headers, called)?;
+        let carried = entry::carried(headers, called);
+        if let Err(why) = (self.shared.roll).may_know(&carried, self.clock.steady()) {
+            return Ok(entry::refuse(why));
+        }
+        let Ok(place) = self.uploads.clone().try_acquire_owned() else {
+            return Ok(entry::busy());
+        };
+        // From here on it has the time of an answer, and not of a request.
+        stage.send_replace(Stage::Arrived);
+        let most = UPLOAD_BYTES_MAX.div_ceil(3) * 4 + self.shared.limits.entry_body;
+        let body = entry::read(body, most).await?;
+        let Ok(upload) = serde_json::from_str::<Upload>(&body) else {
+            return Ok(entry::refuse(EntryRefusal::Invalid));
+        };
+        drop(body);
+        let key = digest(upload.key.0.as_bytes());
+        let known = || self.shared.roll.best(&carried, &key, called);
+        let refuse = |why: EntryRefusal| {
+            let now = self.clock.steady();
+            let replaced = || (self.shared.roll).was_replaced(&carried, &key, called, now);
+            if why == EntryRefusal::NotPaired && replaced() {
+                entry::busy()
+            } else {
+                entry::refuse(why)
+            }
+        };
+        let device = match known() {
+            Ok((device, _)) => device,
+            Err(why) => return Ok(refuse(why)),
+        };
+        let Ok(bytes) = STANDARD.decode(upload.bytes) else {
+            return Ok(entry::refuse(EntryRefusal::Invalid));
+        };
+        let large = (StatusCode::PAYLOAD_TOO_LARGE, "the picture is too large");
+        if bytes.len() > UPLOAD_BYTES_MAX {
+            return Err(large);
+        }
+        let picture = crate::picture::read(&bytes).map_err(|why| match why {
+            FileMissing::TooLarge => large,
+            _ => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "this is no picture that the service takes",
+            ),
+        })?;
+        let kept = self
+            .ask(|answer| Job::Upload(place, device, picture, bytes, answer))
+            .await;
+        // Judged again: the device may have been removed before its turn.
+        if let Err(why) = known() {
+            return Ok(refuse(why));
+        }
+        match kept {
+            Some(Some(reference)) => Ok(http::json(StatusCode::OK, &reference)),
+            Some(None) => Err((
+                StatusCode::INSUFFICIENT_STORAGE,
+                "there is no room for one more picture",
+            )),
+            None => Ok(entry::busy()),
         }
     }
 

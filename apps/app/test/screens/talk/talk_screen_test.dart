@@ -160,7 +160,7 @@ void main() {
     testWidgets('and the keyboard goes through the header, the log and the field, in that order', (tester) async {
       await openTalk(tester, bento());
       final went = <String?>[];
-      for (var i = 0; i < 5; i++) {
+      for (var i = 0; i < 6; i++) {
         await key(tester, LogicalKeyboardKey.tab);
         went.add(FocusManager.instance.primaryFocus?.debugLabel);
       }

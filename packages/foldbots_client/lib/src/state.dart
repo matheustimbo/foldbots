@@ -27,6 +27,7 @@ final class Answer {
 /// contract's bound goes as several, which share a [textId]: the id of the first.
 final class Outgoing {
   const Outgoing({
+    this.attachments = const [],
     required this.commandId,
     required this.textId,
     required this.channelId,
@@ -43,7 +44,10 @@ final class Outgoing {
   final List<BotId>? to;
   final Delivery status;
 
+  final List<AttachmentRef> attachments;
+
   Outgoing now(Delivery status) => Outgoing(
+    attachments: attachments,
     commandId: commandId,
     textId: textId,
     channelId: channelId,

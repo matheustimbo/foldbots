@@ -150,7 +150,7 @@ app of the account, as the table below says, so prefer the other.
 
 | Part | What it does |
 |---|---|
-| `.github/workflows/apple.yml` | A pull request that touches the iOS app or the Mac app builds it, with no secret |
+| `.github/workflows/apple.yml` | A pull request that touches the iOS app or the Mac app builds it, with no secret. It also runs what needs a Mac and no build |
 | `.github/workflows/apple-build.yml` | That build: unsigned, on a Mac of GitHub. The same for TestFlight |
 | `.github/workflows/testflight.yml` | After CI passed on `main`, or by hand: whether it is due, the build, the signing, the sending. For each app apart |
 | `apps/app/tool/store_build.sh` | The build itself, of `ios` or `mac` |

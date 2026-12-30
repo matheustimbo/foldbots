@@ -233,3 +233,19 @@ async fn after_a_limit(bin: &Binary, on: bool) {
     assert_eq!(went_on, on, "whether a turn follows, with the setting {on}");
     stage.finish().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn the_provider_receives_the_owners_picture_as_an_image_block() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    each_binary(|bin| async move {
+        let stage = Stage::start(&bin).await;
+        let mut scene = stage.scene(RuntimeMode::FullAccess).await;
+        let bytes = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=").expect("PNG");
+        let image = stage.client.upload_attachment("image.png","image/png",bytes).await.expect("uploaded");
+        let message = stage.with_files(&scene,"Describe this.",vec![image]).await;
+        scene.run(&message, RunStatus::Completed).await;
+        assert!(stage.lab.scripted_received().iter().any(|v| v["png"] == true));
+        stage.finish().await;
+    }).await;
+}

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
   "title": "FoldBots client contract",
-  "x-contract-version": 9,
+  "x-contract-version": 10,
   "x-roots": [
     "CommandEnvelope",
     "ServiceFrame",
@@ -881,7 +881,7 @@
             "$ref": "#/$defs/AttachmentRef"
           },
           "maxItems": 8,
-          "description": "Uploaded beforehand. The message carries only references."
+          "description": "Pictures, each sent before with `POST /upload` by this same device, whose answer is the reference to put here\nas it came. Each goes in one message only. One that the service does not have for this device, or no longer, is\n`notFound`, and one named twice is `invalid`. Then nothing is written, and none of them is spent. With one, `text`\nmay be blank. Takes the ability `attachments`; a service without it answers `notFound`.\n\nThe message shows them as files (see [`MessageFile`](crate::MessageFile)): the service ends its text with a\ncharacter of its own for each, which leaves that much less room in `text`, and one more for a line break."
         },
         "to": {
           "type": [
@@ -6114,7 +6114,7 @@
         "length",
         "state"
       ],
-      "description": "A file that a bot shows in its message. From version 9.\n\nWords of the message stand for it: the `length` code points of its text from `at` on, which say what it shows. A\nclient that shows the file puts it in their place, and gives it these words as its name. One that does not, or\ndoes not know its `state`, shows the words. In a message being written, the words are always there before the file is\ntold, and each file has its own.\n\n**What a bot shows is not trusted.** The service looked at the first bytes of a picture and at its size, and at\nnothing else."
+      "description": "A file that stands in a message: from version 9 one that a bot shows, and from version 10 a picture that the owner\nsent. For the owner's, the one character that stands for it says nothing of what it shows.\n\nWords of the message stand for it: the `length` code points of its text from `at` on, which say what it shows. A\nclient that shows the file puts it in their place, and gives it these words as its name. One that does not, or\ndoes not know its `state`, shows the words. In a message being written, the words are always there before the file is\ntold, and each file has its own.\n\n**What a bot shows is not trusted.** The service looked at the first bytes of a picture and at its size, and at\nnothing else."
     },
     "FileId": {
       "type": "string",
@@ -6837,6 +6837,11 @@
           "type": "string",
           "const": "routines",
           "description": "Every command about a routine, from `readRoutines` to `dismissRoutineNotice`. From version 8. It is of\nroutines by time alone."
+        },
+        {
+          "type": "string",
+          "const": "attachments",
+          "description": "The `attachments` of a `postMessage`, and `POST /upload`, which gives what they name. From version 10."
         },
         {
           "type": "string",

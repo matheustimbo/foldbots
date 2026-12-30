@@ -116,10 +116,7 @@ async fn the_owner_makes_renames_and_removes_a_space() {
     phone.state().await;
     let mut client = world.client("web").await;
     let state = client.state().await;
-    assert_eq!(
-        state.abilities.expect("a list").last(),
-        Some(&Ability::Spaces)
-    );
+    assert!(state.abilities.expect("a list").contains(&Ability::Spaces));
     let casa = state.spaces.expect("spaces")[0].space_id.clone();
 
     // The list comes before the answer, to every client.
@@ -266,7 +263,7 @@ async fn a_service_that_makes_no_bots_offers_no_spaces() {
         world.start().await;
         let mut client = world.client("web").await;
         let state = client.state().await;
-        assert_eq!(state.abilities, Some(list(vec![])));
+        assert_eq!(state.abilities, Some(list(vec![Ability::Attachments])));
         let casa = &state.spaces.expect("spaces")[0].space_id;
         for command in [make("Trabalho"), rename(casa, "Lar"), remove(casa)] {
             assert_eq!(client.ask(command).await, rejected(Why::NotOffered));

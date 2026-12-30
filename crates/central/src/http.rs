@@ -35,6 +35,7 @@ pub(crate) enum Route<'a> {
     Session,
     /// A device gets a file that stands in a message.
     Shown,
+    Upload,
     /// A route of the service, asked with another method than these.
     NotAllowed(&'static str),
     Unknown,
@@ -47,7 +48,8 @@ pub(crate) fn route<'a>(request: &Parts, web: Option<&'a Web>) -> Route<'a> {
         "/pair" if posts => return Route::Pair,
         "/session" if posts => return Route::Session,
         "/file" if posts => return Route::Shown,
-        "/session" | "/file" => return Route::NotAllowed("POST"),
+        "/upload" if posts => return Route::Upload,
+        "/session" | "/file" | "/upload" => return Route::NotAllowed("POST"),
         _ => {}
     }
     let file = web.and_then(|web| match path {

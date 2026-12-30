@@ -415,11 +415,18 @@ impl T3Client {
         mime_type: &str,
         bytes: Vec<u8>,
     ) -> Result<Attachment> {
+        let kind = if mime_type.starts_with("image/")
+            && central::picture::read(&bytes).is_ok_and(|p| p.media_type.as_str() == mime_type)
+        {
+            AttachmentKind::Image
+        } else {
+            AttachmentKind::File
+        };
         const CONTEXT: &str = "attachment upload";
         let size_bytes = bytes.len() as u64;
         let upload = self
             .call(CreateUploadUrl {
-                kind: AttachmentKind::File,
+                kind: kind.clone(),
                 name: name.into(),
                 mime_type: mime_type.into(),
                 size_bytes,
@@ -436,7 +443,7 @@ impl T3Client {
             .map_err(|error| http_error(CONTEXT, error))?;
         expect_success(CONTEXT, response.status())?;
         Ok(Attachment {
-            kind: AttachmentKind::File,
+            kind,
             id: upload.attachment_id,
             name: name.into(),
             mime_type: mime_type.into(),

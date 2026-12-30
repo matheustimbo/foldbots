@@ -5,6 +5,8 @@ use crate::engine::{
     Body, Denial, Engine, GoOn, Key, RawText, Refused, Report, SHOWN_WORDS_MAX, SOURCE_MAX, Turn,
     Written,
 };
+use crate::uploads::Pictures;
+use client_contract::MessageId;
 use client_contract::bounds::ID_MAX;
 use client_contract::{BotId, ChannelId, is_blank};
 use std::sync::{Arc, PoisonError};
@@ -88,6 +90,32 @@ impl Reports {
     pub async fn message(&self, bot: &BotId, key: &Key) -> Result<Written, Refused> {
         let job = |place, answer| Job::Written(bot.clone(), key.clone(), place, answer);
         self.ask(bot, job).await
+    }
+
+    /// The pictures of a message of the owner's, read when the engine is ready for them. A message may be for every
+    /// bot, so those of few are in memory at once: one more waits until the engine let go of another.
+    pub async fn pictures(&self, id: &MessageId) -> Result<Pictures, Refused> {
+        if !self
+            .read(|answer| Job::HasPictures(id.clone(), answer))
+            .await?
+        {
+            return Ok(Pictures::default());
+        }
+        let place = self.shared.pictures.clone().acquire_owned().await;
+        let place = Some(place.expect("never closed"));
+        let all = self
+            .read(|answer| Job::Pictures(id.clone(), answer))
+            .await?;
+        Ok(Pictures { all, _place: place })
+    }
+
+    async fn read<T>(&self, job: impl FnOnce(oneshot::Sender<T>) -> Job) -> Result<T, Refused> {
+        let (answer, answered) = oneshot::channel();
+        let queue = &self.shared.queue;
+        queue
+            .push(Lane::Files, job(answer))
+            .map_err(|_| Refused::Unavailable)?;
+        answered.await.map_err(|_| Refused::Unavailable)
     }
 
     /// Asks the core something of a bot, behind the reports of it that are queued.
@@ -309,6 +337,7 @@ pub(crate) mod tests {
             address: None,
             roll: Arc::default(),
             files: tokio::sync::Notify::new(),
+            pictures: Arc::new(tokio::sync::Semaphore::new(2)),
             updating: AtomicBool::new(false),
             served: RwLock::new(BTreeMap::from([(
                 bot(),

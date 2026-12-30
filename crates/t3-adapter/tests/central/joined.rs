@@ -401,6 +401,7 @@ async fn a_bot_made_from_the_app_answers_its_first_message_beside_those_of_the_f
         Ability::Channels,
         Ability::Spaces,
         Ability::Tasks,
+        Ability::Attachments,
     ];
     assert_eq!(abilities, Some(owner::list(all)));
 
@@ -1258,7 +1259,7 @@ async fn a_node_without_the_section_leaves_everything_as_it_is_today() {
     let mut owner = Owner::open(server.addr()).await;
     let state = owner.client.state().await;
     let abilities = state.abilities.map(List::into_vec).unwrap_or_default();
-    assert_eq!(abilities, [Ability::Tasks]);
+    assert_eq!(abilities, [Ability::Tasks, Ability::Attachments]);
     assert_eq!(state.computer, None);
     let make = asks_for(&mut owner.client, "Pipa", fresh("convites")).await;
     match owner.client.ask(Command::MakeBot(make)).await {

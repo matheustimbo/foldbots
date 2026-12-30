@@ -1,11 +1,13 @@
 import 'package:app/screens/talk/boxes.dart';
 import 'package:app/screens/talk/composer.dart';
+import 'package:app/screens/talk/draft.dart';
 import 'package:app/screens/talk/letter.dart';
 import 'package:app/screens/talk/request_detail.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'owner_picture_test.dart' show button, gives, tap;
 import 'talk_kit.dart';
 
 // `ui.test.tsx`, "a request" and "a request that asks one thing".
@@ -494,6 +496,26 @@ void main() {
       expect(isInField(tester), isTrue);
       await writeAndSend(tester, 'Obrigado');
       expect(postedIn(client), ['Obrigado']);
+    });
+
+    testWidgets('takes no empty field for an answer while a picture waits for a message', (tester) async {
+      final client = bento(requests: [plural()]);
+      await gives(tester, 1);
+      await openTalk(tester, client);
+      final draft = tester.state<ComposerState>(find.byType(Composer)).widget.talk.draft;
+      final asked = draft.to;
+      expect(asked, isA<AnswerTo>());
+      draft.point(const ToTalk());
+      await tester.pumpAndSettle();
+      await tap(tester, 'Adicionar imagem');
+      expect(button('Remover imagem 1'), findsOneWidget);
+      draft.point(asked);
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: find.byType(Composer), matching: find.byType(EditableText)));
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(answersIn(client), isEmpty);
+      expect(postedIn(client), isEmpty);
     });
 
     testWidgets("keeps the owner's words, and says why, when they cannot go yet", (tester) async {

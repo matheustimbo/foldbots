@@ -2,7 +2,7 @@
 // Do not edit. Run `mise run client-contract-gen`.
 
 /** The version of the contract this code was generated from. */
-export const CONTRACT_VERSION = 9;
+export const CONTRACT_VERSION = 10;
 /** The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it. */
 export const FRAME_BYTES_MAX = 2097152;
 /** The most levels of objects and arrays one frame nests, the envelope included. */
@@ -563,7 +563,15 @@ export interface PostMessage {
   readonly type: "postMessage";
   readonly channelId: ChannelId;
   readonly text: string;
-  /** Uploaded beforehand. The message carries only references. */
+  /**
+   * Pictures, each sent before with `POST /upload` by this same device, whose answer is the reference to put here
+   * as it came. Each goes in one message only. One that the service does not have for this device, or no longer, is
+   * `notFound`, and one named twice is `invalid`. Then nothing is written, and none of them is spent. With one, `text`
+   * may be blank. Takes the ability `attachments`; a service without it answers `notFound`.
+   *
+   * The message shows them as files (see [`MessageFile`](crate::MessageFile)): the service ends its text with a
+   * character of its own for each, which leaves that much less room in `text`, and one more for a line break.
+   */
   readonly attachments: readonly AttachmentRef[];
   /**
    * The bots the message is for, among those of the channel. Only they answer: the others learn
@@ -6468,7 +6476,8 @@ export function encodeRoutineWriting(v: RoutineWriting): string {
 }
 
 /**
- * A file that a bot shows in its message. From version 9.
+ * A file that stands in a message: from version 9 one that a bot shows, and from version 10 a picture that the owner
+ * sent. For the owner's, the one character that stands for it says nothing of what it shows.
  *
  * Words of the message stand for it: the `length` code points of its text from `at` on, which say what it shows. A
  * client that shows the file puts it in their place, and gives it these words as its name. One that does not, or
@@ -7788,7 +7797,7 @@ export function encodeBotFace(v: BotFace): Record<string, unknown> {
  * A service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:
  * the pages that use them begin with `readFolders` and `readBotSettings`.
  */
-export type Ability = "makeBots" | "existingFolders" | "editBots" | "changeFolder" | "pauseBots" | "removeBots" | "channels" | "spaces" | "asksFirst" | "publishOnItsOwn" | "updates" | "tasks" | "routines" | AbilityUnknown;
+export type Ability = "makeBots" | "existingFolders" | "editBots" | "changeFolder" | "pauseBots" | "removeBots" | "channels" | "spaces" | "asksFirst" | "publishOnItsOwn" | "updates" | "tasks" | "routines" | "attachments" | AbilityUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface AbilityUnknown {
   readonly raw: string;
@@ -7809,6 +7818,7 @@ export function decodeAbility(j: unknown, at = "$"): Ability {
     case "updates":
     case "tasks":
     case "routines":
+    case "attachments":
       return s;
     default:
       return { raw: s };

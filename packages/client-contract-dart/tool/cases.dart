@@ -142,6 +142,9 @@ List<Ability>? takes(Command command) {
     RunRoutine() ||
     RemoveRoutine() ||
     DismissRoutineNotice() => [AbilityKnown.routines],
+    PostMessage(:final attachments) when attachments.isNotEmpty => [
+      AbilityKnown.attachments,
+    ],
     PostMessage(:final to?) when to.isNotEmpty => [],
     _ => null,
   };

@@ -4,6 +4,7 @@ import UIKit
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var safePlace: SafePlace?
+  private var pictures: Pictures?
 
   override func application(
     _ application: UIApplication,
@@ -15,5 +16,6 @@ import UIKit
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     safePlace = SafePlace(messenger: engineBridge.applicationRegistrar.messenger())
+    pictures = Pictures(messenger: engineBridge.applicationRegistrar.messenger())
   }
 }

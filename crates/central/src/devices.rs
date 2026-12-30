@@ -341,6 +341,7 @@ fn leave(tx: &mut Tx<'_>, devices: &[ClientId], why: Left, limits: &Limits) -> S
             params![client, why.as_str(), tx.age],
         )?;
         crate::updates::forget_starts(tx, client)?;
+        crate::uploads::leave_with(tx, client)?;
     }
     making::end_those_of_the_gone(tx)?;
     changing::end_those_of_the_gone(tx)?;

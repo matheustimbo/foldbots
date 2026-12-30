@@ -274,9 +274,13 @@ final class OutgoingText {
     required this.text,
     required this.status,
     this.to,
+    this.attachments = const [],
   });
   final CommandId id;
   final String text;
+
+  /// Its pictures, whose bytes [FoldClient.fileHere] has for as long as it keeps them.
+  final List<AttachmentRef> attachments;
 
   /// The bots it is for. Null: all of the channel.
   final List<BotId>? to;
@@ -288,7 +292,8 @@ final class OutgoingText {
       other.id == id &&
       other.text == text &&
       other.status == status &&
-      sameList(other.to, to);
+      sameList(other.to, to) &&
+      sameList(other.attachments, attachments);
   @override
   int get hashCode => Object.hash(id, text, status);
 }
@@ -310,6 +315,7 @@ List<OutgoingText> outgoingTexts(ClientState state, ChannelId channelId) {
       id: part.textId,
       text: '${before?.text ?? ''}${part.text}',
       to: part.to,
+      attachments: [...?before?.attachments, ...part.attachments],
       status: status,
     );
   }

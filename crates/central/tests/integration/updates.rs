@@ -112,7 +112,10 @@ async fn a_service_without_an_updater_says_nothing_of_updates_and_knows_none_of_
     assert_eq!(welcome.contract_version, 5);
     let state = client.state().await;
     assert_eq!(state.update, None);
-    assert_eq!(state.abilities.expect("there").to_vec(), []);
+    assert_eq!(
+        state.abilities.expect("there").to_vec(),
+        [Ability::Attachments]
+    );
     let commands = commands_added_by(6, 4);
     for command in commands {
         let unknown = rejected(CommandRejection::UnknownCommand);
@@ -591,6 +594,9 @@ async fn nothing_is_taken_that_would_be_lost_if_the_new_version_goes_back() {
     let busy = rejected(CommandRejection::Busy);
     let said = envelope(post("ch_bento", "Durante"));
     assert_eq!(web.ask_with(&said).await, busy);
+    let picture = crate::files::png(2, 2, 100);
+    let upload = async |world: &World| crate::files::upload(world, "web", &picture).await.status;
+    assert_eq!(upload(&world).await, 503);
     let offer = web.update().await.offer.expect("one").offer_id;
     let mut phone = world.client("phone").await;
     let notice = phone.update().await.notices[0].notice_id.clone();
@@ -609,6 +615,7 @@ async fn nothing_is_taken_that_would_be_lost_if_the_new_version_goes_back() {
     world.start().await;
     let mut web = world.client("web").await;
     assert_eq!(web.ask_with(&said).await, ACCEPTED);
+    assert_eq!(upload(&world).await, 200);
     // No update is under way while the updater puts things right, and nobody waits for one that is gone.
     desk.repairs();
     assert_eq!(web.update().await.phase, UpdatePhase::Idle);
