@@ -18,6 +18,20 @@ private let sentMost = 512 << 10
 /// the source (including its GPS dictionary) into the destination.
 private enum PhotoError: Error { case invalid }
 
+/// The picture on white, for a JPEG has no transparency, and in the colours that every device knows: the profile of the
+/// source would go into the JPEG with it, and may name a screen or a camera.
+private func redrawn(_ picture: CGImage) -> CGImage? {
+  guard let colours = CGColorSpace(name: CGColorSpace.sRGB),
+        let canvas = CGContext(data: nil, width: picture.width, height: picture.height, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: colours, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+  else { return nil }
+  let all = CGRect(x: 0, y: 0, width: picture.width, height: picture.height)
+  canvas.setFillColor(CGColor(gray: 1, alpha: 1))
+  canvas.fill(all)
+  canvas.draw(picture, in: all)
+  return canvas.makeImage()
+}
+
 private func prepare(_ data: Data) throws -> FlutterStandardTypedData {
   guard data.count <= 10 << 20,
         let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -37,13 +51,11 @@ private func prepare(_ data: Data) throws -> FlutterStandardTypedData {
       kCGImageSourceThumbnailMaxPixelSize: min(side, max(width, height))
     ]
     let output = NSMutableData()
-    guard let pixels = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+    guard let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+          let pixels = redrawn(small),
           let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
     else { throw PhotoError.invalid }
-    CGImageDestinationAddImage(destination, pixels,
-      [kCGImageDestinationLossyCompressionQuality: 0.84,
-       // A JPEG has no transparency, and without this it would be black.
-       kCGImageDestinationBackgroundColor: CGColor(gray: 1, alpha: 1)] as CFDictionary)
+    CGImageDestinationAddImage(destination, pixels, [kCGImageDestinationLossyCompressionQuality: 0.84] as CFDictionary)
     guard CGImageDestinationFinalize(destination) else { throw PhotoError.invalid }
     if output.length <= sentMost { return FlutterStandardTypedData(bytes: output as Data) }
   }

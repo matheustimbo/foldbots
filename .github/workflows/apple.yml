@@ -1,5 +1,6 @@
 # Builds the iOS app and the Mac app of a pull request that touches them, so that a broken build is seen before the merge.
 # The scripts that build and update the app on the owner's own Mac have their cases run on one, for the same reason.
+# So has the app's own Swift: what a photo of the owner's says once it leaves an Apple device.
 # No secret, also for a fork. It is apart from ci.yml because scripts/ci-tested.sh takes no run there that left a job out.
 name: Apple apps
 
@@ -26,6 +27,7 @@ jobs:
       ios: ${{ steps.areas.outputs.ios }}
       mac: ${{ steps.areas.outputs.mac }}
       trial: ${{ steps.areas.outputs.trial }}
+      swift: ${{ steps.areas.outputs.swift }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,3 +73,15 @@ jobs:
           bash -c '[ "${BASH_VERSINFO[0]}" = 3 ]'
           apps/app/tool/mac_follow_check.sh
           apps/app/tool/mac_trial_check.sh
+
+  swift:
+    name: The app's own Swift
+    needs: plan
+    if: needs.plan.outputs.swift == 'true'
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: apps/app/tool/pictures_check.sh

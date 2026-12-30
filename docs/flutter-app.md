@@ -424,7 +424,8 @@ React app sends none.
   bounds the bytes and the pixels before it decodes, draws the picture on new ground, and writes a JPEG of at
   most 512 KiB. So neither the place where a photo was taken nor anything else that its file says leaves the device, and HEIC
   is no more. An animated picture loses its movement. `test/platform/device_web_test.dart` shows it in Chrome for a photo
-  with a place in it. Nothing shows it for `Pictures.swift` but its code: no test of this repository runs on Apple's.
+  with a place in it. `tool/pictures_check.sh` shows it for `Pictures.swift`, for a JPEG and a HEIC, on a Mac: CI runs it for a pull
+  request that touches either. The iPhone runs the same code, and no test runs it there.
 - **It asks for no right to the photo library.** The system's own picker runs outside the app and gives only what the owner chose, so
   `Info.plist` has no words for it. The Mac app has `com.apple.security.files.user-selected.read-only`, for the files they
   choose.
