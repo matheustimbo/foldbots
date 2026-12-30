@@ -41,10 +41,18 @@ bool fitsPicture(Uint8List bytes) {
         final start = p + 8;
         if (start + size > bytes.length) return false;
         if (tag(p, 'VP8X')) {
-          if (size != 10 || bytes[start] & 2 != 0) return false;
+          if (size != 10) return false;
           w = three(start + 4) + 1;
           h = three(start + 7) + 1;
           if (!fits(w, h)) return false;
+        } else if (tag(p, 'ANMF')) {
+          // The first frame of one that moves, which is all that goes. Its own picture comes after this head.
+          final width = three(start + 6) + 1, height = three(start + 9) + 1;
+          if (w == null || h == null || three(start) * 2 + width > w || three(start + 3) * 2 + height > h) return false;
+          w = width;
+          h = height;
+          p = start + 16;
+          continue;
         } else if (tag(p, 'VP8L') || tag(p, 'VP8 ')) {
           final lossless = tag(p, 'VP8L');
           final bits = data.getUint32(start + 1, Endian.little);

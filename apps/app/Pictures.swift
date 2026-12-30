@@ -61,6 +61,17 @@ private func readPhoto(_ url: URL) throws -> FlutterStandardTypedData {
   return try prepare(file.read(upToCount: (10 << 20) + 1) ?? Data())
 }
 
+#if os(macOS)
+/// A link that was copied is text.
+private let filesOnly: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+
+/// Whether a paste is of pictures and not of text. A text that was copied with a picture of it, as from a table, is text.
+private func hasPictures(_ pasteboard: NSPasteboard) -> Bool {
+  pasteboard.canReadObject(forClasses: [NSURL.self], options: filesOnly)
+    || pasteboard.availableType(from: [.png]) != nil && pasteboard.availableType(from: [.string]) == nil
+}
+#endif
+
 private final class Wait { var isOver = false }
 
 final class Pictures: NSObject {
@@ -71,17 +82,19 @@ final class Pictures: NSObject {
     super.init()
     let channel = FlutterMethodChannel(name: "foldbots/pictures", binaryMessenger: messenger)
     channel.setMethodCallHandler { [weak self] call, reply in
+      #if os(macOS)
+      if call.method == "hasPictures" { reply(hasPictures(NSPasteboard.general)); return }
+      #endif
       guard let self = self, self.pending == nil else { reply(nil); return }
       self.pending = reply
       #if os(macOS)
       if call.method == "paste" {
         let pasteboard = NSPasteboard.general
-        if let data = pasteboard.data(forType: .png) {
-          self.process { [try prepare(data)] }
-        } else if let urls = pasteboard.readObjects(
-          // A link that was copied is text, and Flutter pastes it.
-          forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+        // The files first: with one, the pasteboard may have a picture of its icon too.
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: filesOnly) as? [URL], !urls.isEmpty {
           self.files(urls)
+        } else if let data = pasteboard.data(forType: .png) {
+          self.process { [try prepare(data)] }
         } else { self.finish([]) }
         return
       }

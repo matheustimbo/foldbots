@@ -23,11 +23,13 @@ pub fn save(
         .sql
         .query_row("SELECT count(*) FROM uploads", [], |r| r.get(0))?;
     let used: i64 = tx.sql.query_row(HELD, [], |r| r.get(0))?;
-    if count >= limits.uploads_waiting as i64
-        || tx.full
-        || used.unsigned_abs() + bytes.len() as u64 > limits.files_bytes
-    {
+    if tx.full || used.unsigned_abs() + bytes.len() as u64 > limits.files_bytes {
         return Ok(None);
+    }
+    if count >= limits.uploads_waiting as i64 {
+        // What a send that failed left behind keeps nobody out. Whose it was sends it again.
+        let oldest = "DELETE FROM uploads WHERE rowid = (SELECT min(rowid) FROM uploads)";
+        tx.sql.execute(oldest, [])?;
     }
     let reference = AttachmentRef {
         attachment_id: AttachmentId(new_id("file")),

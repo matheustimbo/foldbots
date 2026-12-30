@@ -45,6 +45,43 @@ void main() {
     expect(find.byType(Composer), findsOneWidget);
   });
 
+  for (final has in [true, false]) {
+    testWidgets('on a Mac a paste is ${has ? 'the pictures alone' : 'the text, when there is no picture'}', (
+      tester,
+    ) async {
+      final bytes = (await tester.runAsync(() => painted(80, 40)))!;
+      const channel = MethodChannel('foldbots/pictures');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final asked = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        asked.add(call.method);
+        return call.method == 'hasPictures' ? has : [bytes];
+      });
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') return {'text': 'casa-da-ana.png'};
+        if (call.method == 'Clipboard.hasStrings') return {'value': true};
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+      await openTalk(tester, bento());
+      await tester.tap(find.descendant(of: find.byType(Composer), matching: find.byType(EditableText)));
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pumpAndSettle();
+      final field = tester.widget<EditableText>(
+        find.descendant(of: find.byType(Composer), matching: find.byType(EditableText)),
+      );
+      expect(field.controller.text, has ? '' : 'casa-da-ana.png');
+      expect(button('Remover imagem 1'), has ? findsOneWidget : findsNothing);
+      expect(asked, has ? ['hasPictures', 'paste'] : ['hasPictures']);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+  }
+
   testWidgets('the owner sees a sent picture in history', (tester) async {
     final client = bento(
       messages: [aMessage('mine', channel: 'c1', text: '📷', fileCount: 1)],

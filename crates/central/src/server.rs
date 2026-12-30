@@ -594,8 +594,8 @@ impl Door {
         }
         self.page(headers, called)?;
         let carried = entry::carried(headers, called);
-        if !self.shared.roll.may_know(&carried, self.clock.steady()) {
-            return Ok(entry::refuse(EntryRefusal::NotPaired));
+        if let Err(why) = (self.shared.roll).may_know(&carried, self.clock.steady()) {
+            return Ok(entry::refuse(why));
         }
         let Ok(place) = self.uploads.clone().try_acquire_owned() else {
             return Ok(entry::busy());

@@ -95,7 +95,7 @@ pub struct Limits {
     pub downloads: usize,
     /// Pictures on their way from devices at once. One more is refused with 503, and its device sends it again.
     pub uploads: usize,
-    /// Pictures the service keeps that no message has yet, of all devices. One more is refused with 507.
+    /// Pictures the service keeps that no message has yet, of all devices. With one more, the oldest goes.
     pub uploads_waiting: usize,
     /// How long such a picture waits for its message, counted while the service runs. Then it is deleted.
     pub upload_life: Duration,

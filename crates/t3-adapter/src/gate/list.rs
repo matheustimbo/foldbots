@@ -734,6 +734,9 @@ fn read<T: serde::de::DeserializeOwned>(call: &'static str, payload: Value) -> R
 pub(super) fn picture(encoded: &str) -> Result<(Vec<u8>, client_contract::Picture), Refused> {
     use base64::Engine;
     let bytes = super::BASE64.decode(encoded).map_err(|_| Refused::File)?;
+    if bytes.len() > client_contract::bounds::UPLOAD_BYTES_MAX {
+        return Err(Refused::File);
+    }
     let picture = central::picture::read(&bytes).map_err(|_| Refused::File)?;
     Ok((bytes, picture))
 }

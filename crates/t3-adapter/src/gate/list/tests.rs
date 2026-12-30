@@ -632,4 +632,13 @@ fn a_message_can_carry_only_bounded_picture_bytes_and_never_an_upload_id() {
     assert!(check(json!(vec![png; 9])).is_err());
     assert!(check(json!(["PHN2Zy8+"])).is_err());
     assert!(check(json!([{"type":"image","id":"foreign"}])).is_err());
+    // One that is longer than a device may send came from no device.
+    let long = |length: usize| {
+        use base64::Engine;
+        let mut bytes = super::super::BASE64.decode(png).expect("base64");
+        bytes.resize(length, 0);
+        json!([super::super::BASE64.encode(bytes)])
+    };
+    assert!(check(long(client_contract::bounds::UPLOAD_BYTES_MAX)).is_ok());
+    assert!(check(long(client_contract::bounds::UPLOAD_BYTES_MAX + 1)).is_err());
 }

@@ -558,10 +558,20 @@ async fn unused_uploads_have_a_count_and_a_lifetime() {
     let world = world().await;
     let mut web = world.client("web").await;
     let bytes = png(2, 2, 100);
-    for _ in 0..32 {
+    let first = uploaded(&world, "web", &bytes).await;
+    let second = uploaded(&world, "web", &bytes).await;
+    for _ in 2..32 {
         assert_eq!(upload(&world, "web", &bytes).await.status, 200);
     }
-    assert_eq!(upload(&world, "web", &bytes).await.status, 507);
+    // What a device left behind keeps no other out: the oldest goes.
+    let own = uploaded(&world, "phone", &bytes).await;
+    assert_eq!(
+        web.ask(with("", vec![first])).await,
+        rejected(Why::NotFound)
+    );
+    assert_eq!(web.ask(with("", vec![second])).await, ACCEPTED);
+    let mut phone = world.client("phone").await;
+    assert_eq!(phone.ask(with("", vec![own])).await, ACCEPTED);
     world.pass(Duration::from_secs(86401));
     let _ = web.page("ch_bento", None).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -708,7 +718,8 @@ async fn the_pictures_that_a_removed_device_did_not_send_go_with_it() {
     let remove = Command::RemoveDevice(RemoveDevice { client_id });
     assert!(matches!(web.ask(remove).await, Reply::DevicesRemoved(_)));
     drop(phone);
-    assert_eq!(upload(&world, "phone", &png(2, 2, 100)).await.status, 401);
+    let gone = upload(&world, "phone", &png(2, 2, 100)).await;
+    support::device::assert_refused(&gone, 401, EntryRefusal::DeviceRemoved);
     world.stop().await;
     assert_eq!(world.count("SELECT count(*) FROM uploads"), 1);
     world.start().await;

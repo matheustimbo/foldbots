@@ -601,7 +601,7 @@
 //! time of an answer (`answered_within`), because a phone may be slow.
 //!
 //! **Where one waits.** In the table `uploads`, for 24 hours (`upload_life`) and with its device, whichever ends first. 32 wait at
-//! once (`uploads_waiting`), and they count for what the files may take. Nobody can ask for one there, not even the
+//! once (`uploads_waiting`), and with one more the oldest goes. They count for what the files may take. Nobody can ask for one there, not even the
 //! device that sent it.
 //!
 //! **How it gets into a message.** The transaction that writes the message moves the bytes, so a kill leaves a message with all

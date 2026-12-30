@@ -270,7 +270,7 @@ class ComposerState extends State<Composer> {
 
   void _send(Sent Function(String text) send) {
     final draft = _talk.draft;
-    if (isBlank(draft.text) && _photos.isEmpty) return;
+    if (isBlank(draft.text) && (_photos.isEmpty || draft.to is! ToTalk)) return;
     _talk.log.makeRoom();
     // The face takes the message when the service accepts it: see `reactionsBetween`.
     final sent = send(draft.text.trim());
